@@ -1,12 +1,50 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import type { CommandStartedEvent } from 'mongodb';
 import type { ProjectionSourceCommit, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
-import { coordinator, fixtureCoverage, fixtureOptions, orderId, path, routed, snapshot, type State, turn } from './joinMembershipFixture';
+import { coordinator, fixtureCoverage, fixtureOptions, fixtureRecording, orderId, path, routed, snapshot, type State, turn } from './joinMembershipFixture';
 
 export async function completed(runtime: ReturnType<typeof coordinator>, commit: ProjectionSourceCommit) {
   const result = await runtime.process(commit);
   assert.equal(result.status, 'completed', JSON.stringify(result));
   return result;
+}
+
+export async function runStoredNull(store: ProjectionSourceCommitStorePort<State>, recording: boolean, commands?: CommandStartedEvent[]) {
+  const seed = turn(randomUUID(), 0, orderId, [['ordinary']]);
+  assert.equal((await store.commitProjectionSourceCommit({
+    version: 1, mode: 'atomic-all', projectionName: 'boards', projectionGeneration: 'set-generation',
+    commit: seed, progress: { strategy: 'none' }, stagedLinks: [],
+    // Seed a legal stored JSON primitive independently of this projection's object initializer.
+    finalDocuments: [{ targetDocumentId: 'A', expectedRevision: null, finalDocument: null as unknown as State }],
+    joinMembershipFences: [{ ...path, expectedRevision: null, targetDocumentIds: ['A'] }]
+  })).status, 'committed');
+  const input = turn(randomUUID(), 0, orderId, [[routed, { targets: 'missing', skip: true }]]);
+  const options = fixtureOptions({
+    joinMembershipCapability: store.joinMembershipCapability, projectionChangesCapability: store.projectionChangesCapability,
+    sourceCommitSnapshotCapability: store.sourceCommitSnapshotCapability,
+    loadProjectionSourceCommitSnapshot: store.loadProjectionSourceCommitSnapshot.bind(store),
+    async commitProjectionSourceCommit(request, observed) {
+      assert.deepEqual(request.finalDocuments.map(({ targetDocumentId, finalDocument }) =>
+        [targetDocumentId, finalDocument]), [['A', null]]);
+      const patch = request.finalDocuments[0]?.statePatch;
+      assert.equal(patch?.kind, 'ordered');
+      assert(patch?.kind === 'ordered');
+      assert.deepEqual(patch.transitions.map(({ changeType, patch }) => ({ changeType, patch })), [{ changeType: 'noop', patch: [] }]);
+      return store.commitProjectionSourceCommit(request, observed);
+    }
+  });
+  if (commands) commands.length = 0;
+  await completed(coordinator(fixtureRecording(options, recording)), input);
+  if (commands) {
+    const updates = commands.filter(({ command }) => command.update === 'views');
+    assert.equal(updates.length, 1);
+    const update = updates[0]?.command.updates?.[0]?.u?.$set;
+    assert(update && !Object.hasOwn(update, 'state'), 'A null no-op is a metadata-only write.');
+  }
+  const after = await snapshot(store, input.streamId, ['A', 'missing']);
+  assert.deepEqual(after.targets.map(({ revision, state }) => ({ revision, state })), [{ revision: 2, state: null }, { revision: null, state: null }]);
+  assert.equal(after.ownRecordSequence, 0);
 }
 
 async function expectMembers(store: ProjectionSourceCommitStorePort<State>, source: string, ids: string[]) {

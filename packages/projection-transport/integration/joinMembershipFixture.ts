@@ -105,6 +105,12 @@ export function coordinator(options: ProjectionCommitCoordinatorOptions<State>) 
   return createProjectionCommitCoordinator(options);
 }
 
+export function fixtureRecording(options: ProjectionCommitCoordinatorOptions<State>, recording: boolean): ProjectionCommitCoordinatorOptions<State> {
+  if (recording) return options;
+  return { ...options, definitions: options.definitions.map(({ projectionChanges: _, ...entry }) => entry),
+    manifest: { ...options.manifest, definitions: options.manifest.definitions.map(({ projectionChanges: _, ...entry }) => entry) } };
+}
+
 export async function fixtureCoverage(options: ProjectionCommitCoordinatorOptions<State>, commit: ProjectionSourceCommit) {
   return (await options.sourceOrder.admitForDispatch(commit, options.queueBindingId,
     createProjectionDispatchBindingProof(options.manifest))).coverage.sequence;

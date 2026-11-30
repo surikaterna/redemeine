@@ -17,7 +17,11 @@ import {
   projectionChangesResumeToken,
   validateCommitProjectionSourceCommitRelationships,
   checkProjectionSourceCommitState,
+  chargeJoinMembershipSnapshotTargets,
+  checkedJoinMembershipKey,
+  JoinTurnBudget,
   joinMembershipKey,
+  measureJoinTargetSet,
   ownProjectionState
 } from '@redemeine/projection-runtime-core';
 import type { StoredDocument } from './storedDocument';
@@ -128,11 +132,26 @@ const validateProgress = <TState>(request: CommitProjectionSourceCommitRequest<T
   return null;
 };
 
+function loadMemberships(request: LoadProjectionSourceCommitSnapshotRequest, state: V2State): ProjectionJoinMembership[] {
+  const keys = new JoinTurnBudget();
+  const results = new JoinTurnBudget();
+  keys.assertEntriesAvailable(request.links.length);
+  const rows = request.links.map(({ aggregateType, aggregateId }) => {
+    const key = checkedJoinMembershipKey(request.projectionName, request.projectionGeneration, aggregateType, aggregateId);
+    keys.add(key);
+    const row = state.memberships.get(key) ?? { aggregateType, aggregateId, revision: null, targetDocumentIds: [] };
+    chargeJoinMembershipSnapshotTargets(results, row.targetDocumentIds.length, measureJoinTargetSet(row.targetDocumentIds));
+    return row;
+  });
+  return rows.map((row) => ({ ...row, targetDocumentIds: [...row.targetDocumentIds] }));
+}
+
 export const loadV2Snapshot = <TState>(
   request: LoadProjectionSourceCommitSnapshotRequest,
   documents: Map<string, StoredDocument<TState>>,
   state: V2State
 ): ProjectionSourceCommitSnapshot<TState> => {
+  const joinMemberships = request.joinMembership ? loadMemberships(request, state) : undefined;
   const changeReceipt = snapshotChangeReceipt(request, state);
   return {
     targets: request.targetDocumentIds.map((targetDocumentId) => {
@@ -156,10 +175,7 @@ export const loadV2Snapshot = <TState>(
       const link = state.links.get(linkKey(request.projectionName, request.projectionGeneration, aggregateType, aggregateId));
       return { aggregateType, aggregateId, targetDocumentId: link?.targetDocumentId ?? null, revision: link?.revision ?? null };
     }),
-    ...(request.joinMembership ? { joinMemberships: request.links.map((source) => {
-      const row = state.memberships.get(scopedMembershipKey(request, source));
-      return { ...source, revision: row?.revision ?? null, targetDocumentIds: [...(row?.targetDocumentIds ?? [])] };
-    }) } : {}),
+    ...(joinMemberships ? { joinMemberships } : {}),
     ownRecordSequence: request.progressStrategy !== 'own_record' || request.sourceId === undefined
       ? null
       : state.ownProgress.get(ownKey(request.projectionName, request.projectionGeneration, request.sourceId)) ?? null,

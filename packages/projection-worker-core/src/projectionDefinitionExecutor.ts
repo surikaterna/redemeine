@@ -349,6 +349,13 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
     }
     conflicts += 1;
     if (conflicts > options.maxConflictRetries) return failed('conflict', outcome.reason, attempt);
+    if (setPlan) {
+      // Only the original event keys and candidates survive a discarded OCC plan.
+      links = initialLinks;
+      targets.clear();
+      confirmCapacity = false;
+      maxAttempts += expansionBudget;
+    }
   }
   return failed('conflict', 'projection retry limit exhausted', options.maxConflictRetries + 1);
 }

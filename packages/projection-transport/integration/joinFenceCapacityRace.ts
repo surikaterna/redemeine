@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createProjection, JOIN_MEMBERSHIP_FENCE_CAPACITY, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type { CommandStartedEvent } from 'mongodb';
 import { fenceRequest, seedIds } from './joinFenceWriteBudget';
-import { coordinator, fixtureCoverage, fixtureOptions, snapshot, type State, turn } from './joinMembershipFixture';
+import { coordinator, fixtureCoverage, fixtureOptions, fixtureRecording, snapshot, type State, turn } from './joinMembershipFixture';
 import { completed } from './joinMembershipScenarios';
 
 type Store = ProjectionSourceCommitStorePort<State>;
@@ -82,4 +82,93 @@ export async function runFenceCapacityRace(store: Store, prepared: boolean, scen
   assert.deepEqual(state.joinMemberships?.map((row) => row.targetDocumentIds),
     [won ? seedIds.slice(1) : seedIds, ...initial.slice(1), won ? ['new'] : []]);
   console.log(JSON.stringify({ scenario: `fence-capacity-${scenario}`, prepared, ...counts }));
+}
+
+export async function runFenceRereadRace(store: Store, prepared: boolean, recording: boolean, commands?: CommandStartedEvent[]) {
+  const seed = fenceRequest([...initial, []], key);
+  assert.equal((await store.commitProjectionSourceCommit(seed)).status, 'committed');
+  const options = optionsFor(store, false);
+  const definition = createProjection('boards', (id): State => ({ id, visits: ['old'] })).from(board, {
+    attach(draft, event, ctx) {
+      if (event.payload.cancel) { draft.visits = ['new']; return; }
+      if (draft.visits[0] === 'old') for (const { aggregateId } of links) ctx.unsubscribeFrom(order, aggregateId);
+      else ctx.unsubscribeFrom(order, 'replacement');
+      draft.visits.push('done');
+    }
+  }).join(order, { ordinary() {} }).joinRight(order, {}).deduplication({ strategy: 'own_record' }).build();
+  const configured = fixtureRecording({ ...options, definitions: [{ ...options.definitions[0]!, definition }] }, recording);
+  const input = turn(randomUUID(), 0, 'A', [['attach', { cancel: false }]], 'Board');
+  const rival = turn(randomUUID(), 0, 'A', [['attach', { cancel: true }]], 'Board');
+  const grow = fenceRequest([['extra']], key);
+  const { port, conflicts } = watchReread(store, prepared, async () => {
+    // Grow one old fence by one occurrence and move the board off the entire old group.
+    assert.equal((await store.commitProjectionSourceCommit({ ...grow, joinMembershipFences: [
+      { ...seed.joinMembershipFences!.at(-1)!, expectedRevision: 1, targetDocumentIds: ['extra'] }
+    ] })).status, 'committed');
+    await completed(coordinator(configured), rival);
+    if (commands) commands.length = 0;
+  }, commands);
+  const runtimeOptions = { ...configured, store: port };
+  const outcome = await completed(coordinator(runtimeOptions), input);
+  assert.equal(outcome.definitions[0]?.outcome.status, 'committed', 'The rival receipt must not deduplicate this turn.');
+  assert.equal(conflicts.length, 1);
+  if (commands && !prepared) assert.match(conflicts[0]!, /routing exceeds capacity/);
+  assert.equal(await fixtureCoverage(runtimeOptions, input), 0);
+  const after = await snapshot(store, input.streamId, ['A'], [{ aggregateType: 'Order', aggregateId: 'replacement' }]);
+  assert.deepEqual(after.targets[0]?.state?.visits, ['new', 'done']);
+  assert.equal(after.ownRecordSequence, 0);
+  assert.equal(after.joinMemberships?.[0]?.revision, 1);
+  await assert.rejects(snapshot(store, input.streamId, [], links), /routing exceeds capacity/);
+  assert.equal(await rereadReceipt(store, input), recording ? 'committed' : 'missing');
+  await expectGenuineRereadCapacity(runtimeOptions);
+  console.log(JSON.stringify({ scenario: 'fence-reread-capacity', backend: commands ? 'mongo' : 'memory',
+    prepared, recording, conflict: conflicts[0], genuineOverByOne: 'terminal' }));
+}
+
+async function expectGenuineRereadCapacity(options: ReturnType<typeof fixtureOptions>) {
+  // A different board still uses the genuinely over-budget group (16,384 + 1 saved occurrences).
+  const input = turn(randomUUID(), 0, 'B', [['attach', { cancel: false }]], 'Board');
+  const outcome = await coordinator(options).process(input);
+  assert(outcome.status === 'terminal', JSON.stringify(outcome));
+  assert.match(outcome.reason, /routing exceeds capacity/);
+  assert.equal(await fixtureCoverage(options, input), null);
+  const after = await snapshot(options.store, input.streamId, ['B'], []);
+  assert.equal(after.targets[0]?.revision, null);
+  assert.equal(after.ownRecordSequence, null);
+  assert.equal(await rereadReceipt(options.store, input), 'missing');
+}
+
+async function rereadReceipt(store: Store, input: ReturnType<typeof turn>) {
+  const receipt = await store.loadProjectionSourceCommitSnapshot({ projectionName: 'boards', projectionGeneration: 'set-generation',
+    targetDocumentIds: [], links: [], progressStrategy: 'none',
+    changeIdentity: { sourceId: input.streamId, commitId: input.commitId, commitSequence: input.commitSequence, collection: 'join-changes' } });
+  return receipt.changeReceipt;
+}
+
+function watchReread(store: Store, prepared: boolean, interfere: () => Promise<void>, commands?: CommandStartedEvent[]) {
+  const conflicts: string[] = [];
+  let first = true;
+  const port: Store = {
+    joinMembershipCapability: store.joinMembershipCapability, projectionChangesCapability: store.projectionChangesCapability,
+    ...(prepared ? { sourceCommitSnapshotCapability: store.sourceCommitSnapshotCapability } : {}),
+    loadProjectionSourceCommitSnapshot: store.loadProjectionSourceCommitSnapshot.bind(store),
+    async commitProjectionSourceCommit(request, observed) {
+      if (!first) {
+        assert.deepEqual(request.joinMembershipFences?.map(({ aggregateId }) => aggregateId), ['replacement']);
+        return store.commitProjectionSourceCommit(request, observed);
+      }
+      first = false;
+      assert.equal(request.joinMembershipFences?.length, links.length);
+      await interfere();
+      const rejected = await store.commitProjectionSourceCommit(request, observed);
+      assert(rejected.status === 'rejected' && rejected.category === 'conflict' && rejected.retryable, JSON.stringify(rejected));
+      conflicts.push(rejected.reason);
+      if (commands && !prepared) {
+        const receiptReads = commands.filter(({ command }) => command.find === 'changes');
+        assert.equal(receiptReads.length, request.additionalWrites ? 1 : 0);
+      }
+      return rejected;
+    }
+  };
+  return { port, conflicts };
 }

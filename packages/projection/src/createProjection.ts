@@ -84,8 +84,14 @@ class ProjectionBuilderImpl<TState> implements ProjectionBuilder<TState> {
         this._assertMirrorable(aggregate);
         const after = value.after;
         resolved[key] = (draft, event, context) => {
-          aggregate.applyToDraft(draft, event);
-          after(draft, event, context);
+          const inherited: unknown = aggregate.applyToDraft(draft, event);
+          const then = (inherited as PromiseLike<unknown> | null | undefined)?.then;
+          // Keep the first detection definitive even if an accessor changes on its next read.
+          if (typeof then === 'function') return {
+            // biome-ignore lint/suspicious/noThenProperty: Forward the captured continuation without re-reading the original.
+            then: (resolve: () => void, reject: (reason: unknown) => void) => Reflect.apply(then, inherited, [resolve, reject])
+          };
+          return after(draft, event, context);
         };
       } else if (isInheritEntry(value)) {
         this._assertMirrorable(aggregate);
