@@ -7,7 +7,7 @@ import type {
   ProjectionUuidBase64Url22
 } from '@redemeine/projection-runtime-core';
 import {
-  matchNativeProjectionCaptures, registerNativeProjectionCaptureSnapshot, validateCommitProjectionSourceCommitRelationships
+  matchNativeProjectionCaptures, prepareProjectionSeedWrite, registerNativeProjectionCaptureSnapshot, validateCommitProjectionSourceCommitRelationships
 } from '@redemeine/projection-runtime-core';
 import { BSON, type ClientSession, type TransactionOptions, type UpdateOptions } from 'mongodb';
 import type { Checkpoint, IProjectionStore, ProjectionStoreAtomicManyResult, ProjectionStoreCommitAtomicManyRequest } from './contracts';
@@ -149,6 +149,9 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   async commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>, snapshot?: ProjectionSourceCommitSnapshot<TState>
   ): Promise<CommitProjectionSourceCommitResult> {
+    const prepared = prepareProjectionSeedWrite(request);
+    if (typeof prepared === 'string') return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: prepared };
+    request = prepared;
     const malformed = validateCommitProjectionSourceCommitRelationships(request)
       ?? (request.joinMembershipFences && !this.joinMembershipCapability ? 'Join membership sets are not configured.' : null)
       ?? (request.additionalWrites && !this.options.changeCollection ? 'projection_changes collection is not configured' : null);

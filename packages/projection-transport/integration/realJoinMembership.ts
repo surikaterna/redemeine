@@ -8,7 +8,7 @@ import {
 } from '@redemeine/projection-runtime-store-mongodb';
 import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
 import { coordinator, fixtureCoverage, fixtureOptions, orderId, routed, snapshot, type State, turn } from './joinMembershipFixture';
-import { completed, runDisjointAttach, runFirstCandidateWrite, runNone, runRace, runRouting } from './joinMembershipScenarios';
+import { completed, runDisjointAttach, runFirstCandidateWrite, runNone, runRace, runRouting, runStoredNull } from './joinMembershipScenarios';
 import { runJoinMembershipCutover } from './realJoinMembershipCutover';
 import { runJoinBinding } from './realJoinBinding';
 import { runJoinInvalidRows } from './realJoinInvalidRows';
@@ -23,7 +23,7 @@ import { runCutoverTargetPresence, runLargeCutoverIdentity } from './realJoinCut
 import { runJoinApprovalCollation } from './realJoinApprovalCollation';
 import { runFenceWriteBudget } from './joinFenceWriteBudget';
 import { runSetCollationCutover } from './realJoinResourceCollation';
-import { runFenceCapacityRace } from './joinFenceCapacityRace';
+import { runFenceCapacityRace, runFenceRereadRace } from './joinFenceCapacityRace';
 import { runExpansionCapacityMatrix } from './joinExpansionCapacity';
 
 function mongoResources(db: Db, client: MongoClient) {
@@ -135,6 +135,7 @@ async function main() {
       await runFirstCandidateWrite(suite()());
       await runNone(suite()());
       await runDisjointAttach(suite());
+      for (const recording of [false, true]) await runStoredNull(suite()(), recording, suite === mongo ? commands : undefined);
       for (const kind of ['absent', 'empty', 'member', 'aba'] as const) {
         await runRace(suite(), kind, false);
         await runRace(suite(), kind, true);
@@ -166,6 +167,10 @@ async function main() {
     for (const prepared of [false, true]) {
       await runFenceWriteBudget(memory()(), prepared);
       await runFenceWriteBudget(mongo()(), prepared, commands);
+      for (const recording of [false, true]) {
+        await runFenceRereadRace(memory()(), prepared, recording);
+        await runFenceRereadRace(mongo()(), prepared, recording, commands);
+      }
       for (const scenario of ['fresh', 'cancel', 'winner-after-missing', 'none'] as const) {
         await runFenceCapacityRace(memory()(), prepared, scenario);
         await runFenceCapacityRace(mongo()(), prepared, scenario, commands);

@@ -105,11 +105,13 @@ export async function staleSeedExpansion(backend: Backend, compatibility: boolea
   try { await complete(setup, board(2)); } finally { release(); }
   const result = await pending;
   const actual = await read(backend, source, 'A');
+  console.log(JSON.stringify({ scenario: 'stale-seed-expansion', limit, compatibility, recording, genuine, seedReads, ...counts, status: result.status }));
   assert.equal(seedReads, 1);
-  assert.equal(counts.resets, Number(!genuine || recording || limit === 'results'));
+  // Prepared turns restart at the original keys after OCC, before testing fresh capacity.
+  assert.equal(counts.resets, genuine ? Number(!compatibility) + Number(recording || limit === 'results') : 1);
   assert.equal(counts.committed, genuine ? 0 : 1);
   assert.equal(counts.submissions, Number(!genuine) + Number(!compatibility));
-  assert.equal(counts.receipts, recording ? (genuine ? 2 : 1) : 0);
+  assert.equal(counts.receipts, recording ? (genuine ? 2 : Number(compatibility)) : 0);
   assert.equal(result.status, genuine ? 'terminal' : 'completed', JSON.stringify(result));
   if (result.status === 'terminal') assert.match(result.reason, /routing exceeds capacity/);
   assert.equal(actual.progress, genuine ? null : 0);
@@ -123,5 +125,4 @@ export async function staleSeedExpansion(backend: Backend, compatibility: boolea
   const baseline = limit === 'results' ? 1 : null;
   assert.deepEqual(rows.joinMemberships?.map((row) => row.revision), genuine ? [null, baseline, baseline] : [1, baseline, (baseline ?? 0) + 1]);
   assert.equal((await backend.history()).filter(({ commitId }) => commitId === commit.commitId).length, recording && !genuine ? 1 : 0);
-  console.log(JSON.stringify({ scenario: 'stale-seed-expansion', limit, compatibility, recording, genuine, seedReads, ...counts, status: result.status }));
 }

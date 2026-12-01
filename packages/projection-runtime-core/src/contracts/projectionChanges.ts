@@ -1,5 +1,5 @@
 import type { JoinSeedProvenance } from '../joinSeed';
-import { isJoinSeedProvenance } from './joinSeedProvenance';
+import { hasValidJoinSeedHistory } from './joinSeedProvenance';
 import { equalProjectionChangeJson, isPortableProjectionChangeJson } from './projectionChangeJson';
 import { isSealedProjectionCaptureRequest, matchesCapturedProjectionState } from './projectionChangeCapture';
 import { validateProjectionChangeIdentityMetadata, validateProjectionChangeWriteMetadata } from './projectionChangeMetadata';
@@ -204,14 +204,12 @@ function transitionsMatchEvents(
 ): boolean {
   let previous = -1;
   for (const transition of transitions) {
-    if (!transition || !Number.isSafeInteger(transition.eventIndex) || transition.eventIndex <= previous
+    if (!transition || !hasValidJoinSeedHistory(transition, joinSeedVersion)
+      || !Number.isSafeInteger(transition.eventIndex) || transition.eventIndex <= previous
       || events[transition.eventIndex]?.eventId !== transition.eventId || typeof transition.eventId !== 'string'
       || events[transition.eventIndex]?.eventIndex !== transition.eventIndex
       || !Array.isArray(transition.patch)
       || Object.keys(transition).some((key) => !['eventId', 'eventIndex', 'changeType', 'patch', 'joinSeeds'].includes(key))) return false;
-    if (transition.joinSeeds !== undefined && (!joinSeedVersion || !Array.isArray(transition.joinSeeds)
-      || !transition.joinSeeds.length || transition.joinSeeds.length > 64
-      || !transition.joinSeeds.every(isJoinSeedProvenance))) return false;
     previous = transition.eventIndex;
   }
   return true;

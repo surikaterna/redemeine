@@ -20,6 +20,7 @@ import { JoinMembershipStaging, membershipFences, routeStagedSetEvent } from './
 import { createReductionContext, type ReductionLinks } from './projectionReductionLinks';
 import { JoinSeedEvent, NeedsJoinSeeds, type JoinSeedInput, type JoinSeedInputs } from './joinSeedReduction';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
+import { observeThenable } from './synchronousResult';
 
 export type ProjectionReductionResult<TState> =
   | { status: 'planned'; request: CommitProjectionSourceCommitRequest<TState> }
@@ -86,13 +87,13 @@ function getDocument<TState>(
     return null;
   }
   const absent = target.state === null && target.revision === null && target.legacyOriginal === undefined;
-  const initialize = reduction.changeFeed !== undefined ? absent : target.state === null;
+  const initialize = reduction.memberships || reduction.changeFeed !== undefined ? absent : target.state === null;
   if (!absent && (reduction.validation?.load || reduction.validation?.changes) && !isPortableProjectionChangeJson(target.state)) {
     throw new Error('Projection change snapshot must be portable JSON.');
   }
   const owned = reduction.nativeSnapshot || isOwnedProjectionState(target.state) || isCertifiedProjectionSnapshotJson(target.state);
   const document: ReducedDocument<TState> = {
-    // A stored JSON null is a document in the commit-native feed.
+    // Set-mode and recorded turns distinguish stored JSON null from a missing document.
     state: initialize ? definition.initialState(targetId) : owned ? target.state as TState : clone(target.state as TState),
     revision: target.revision,
     absent,
@@ -142,10 +143,7 @@ function needsSnapshot<TState>(reduction: ReductionState<TState>): ProjectionRed
 }
 
 function requireSynchronousResult(result: unknown, callback: 'handler' | 'afterEach'): void {
-  if (!result || typeof (result as PromiseLike<unknown>).then !== 'function') return;
-  // Reject the turn now, but consume rejections from a continuation using the revoked draft.
-  void Promise.resolve(result).catch(() => undefined);
-  throw new Error(`Projection ${callback} must be synchronous.`);
+  if (observeThenable(result)) throw new Error(`Projection ${callback} must be synchronous.`);
 }
 
 function applyHandler<TState>(

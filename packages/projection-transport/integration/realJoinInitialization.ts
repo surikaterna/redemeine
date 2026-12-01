@@ -23,6 +23,8 @@ import { runJoinSeedRabbit } from './realJoinSeedRabbit';
 import { plannedSeedReadLimit } from './joinSeedReadLimit';
 import { staleSeedExpansion } from './joinSeedExpansionLimit';
 import { reattachSeededEdge } from './joinSeedReattach';
+import { seedDiscoveryProgress } from './joinSeedDiscoveryProgress';
+import { inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership } from './joinSeedReviewBoundaries';
 
 function memory(): Backend {
   const store = new InMemoryProjectionStore<State>();
@@ -43,6 +45,15 @@ function mongo(db: Db, client: MongoClient): Backend {
 }
 
 async function allCases(backend: () => Backend, client?: MongoClient) {
+  await seedDiscoveryProgress(backend(), 40, false);
+  await seedDiscoveryProgress(backend(), 40, true);
+  await seedDiscoveryProgress(backend(), 63, false);
+  await seedDiscoveryProgress(backend(), 64, false);
+  await seedDiscoveryProgress(backend(), 9, false, true);
+  await readerEvidenceBoundary(backend());
+  await seedHistoryBoundary(backend());
+  await seedHistoryOwnership(backend());
+  for (const versioned of [false, true]) await inheritedSeedHistoryField(backend(), versioned);
   await proven(backend());
   await unknown(backend());
   await failures(backend());

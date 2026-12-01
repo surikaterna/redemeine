@@ -10,6 +10,7 @@ import type {
   ProjectionStoreAtomicManyResult,
   ProjectionStoreCommitAtomicManyRequest
 } from '@redemeine/projection-runtime-core';
+import { prepareProjectionSeedWrite } from '@redemeine/projection-runtime-core';
 import { executeCommitAtomicMany } from './internal/commitAtomicMany';
 import type { StoredDocument } from './internal/storedDocument';
 import {
@@ -92,6 +93,9 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
     request: CommitProjectionSourceCommitRequest<TState>,
     snapshot?: ProjectionSourceCommitSnapshot<TState>
   ): Promise<CommitProjectionSourceCommitResult> {
+    const prepared = prepareProjectionSeedWrite(request);
+    if (typeof prepared === 'string') return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: prepared };
+    request = prepared;
     const observed = snapshot && this.joinSeedSnapshots.get(snapshot);
     const stale = observed && [...observed].some(([id, document]) => this.documents.get(id) !== document);
     const execution = commitV2(request, this.documents, this.v2, snapshot !== undefined, stale);

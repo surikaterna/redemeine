@@ -1,8 +1,21 @@
 import {
-  isJoinSeedProvenance, type JoinSeedProvenance, type ProjectionChangesReceipt
+  isJoinSeedHistory, isJoinSeedProvenance, isOwnedJoinSeedHistory, readTransitionJoinSeeds, MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION,
+  type JoinSeedProvenance, type ProjectionChangesReceipt, type ProjectionChangeTransition
 } from '@redemeine/projection-runtime-core';
 import type { MongoProjectionChangesRecord } from '../types';
-import { ReceiptBudget } from './sourceCommitReceiptBson';
+import { MongoReceiptEncodingError, ReceiptBudget } from './sourceCommitReceiptBson';
+
+function encodingSeeds(transition: ProjectionChangeTransition): readonly JoinSeedProvenance[] | undefined {
+  let seeds: unknown;
+  try { seeds = readTransitionJoinSeeds(transition); } catch {
+    throw new MongoReceiptEncodingError('Invalid projection change join seed history.');
+  }
+  if (seeds === undefined) return undefined;
+  if (!isOwnedJoinSeedHistory(seeds) || seeds.length > MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION) {
+    throw new MongoReceiptEncodingError('Invalid projection change join seed history.');
+  }
+  return seeds;
+}
 
 function descriptorKey(proof: JoinSeedProvenance): string {
   const { aggregateType, aggregateId, from, seedName, seedGeneration, documentId, position } = proof;
@@ -46,11 +59,14 @@ function encodeTargets(receipt: Extract<ProjectionChangesReceipt, { kind: 'proje
   const targets = publicTargets.map(({ transitions, ...target }, targetIndex) => {
     budget.add(targetIndex, target);
     budget.open('transitions');
-    return { ...target, transitions: transitions.map(({ joinSeeds, patch, ...transition }, transitionIndex) => {
+    return { ...target, transitions: transitions.map((input, transitionIndex) => {
+      const joinSeeds = encodingSeeds(input);
+      const { eventId, eventIndex, changeType, patch } = input;
+      const transition = { eventId, eventIndex, changeType };
       budget.add(transitionIndex, transition);
       budget.open('patch');
       patch.forEach((op, index) => budget.add(index, op));
-      const refs = joinSeeds?.map(intern);
+      const refs = joinSeeds && Array.from({ length: joinSeeds.length }, (_, index) => intern(joinSeeds[index]!));
       if (refs) budget.add('joinSeedRefs', refs);
       return { ...transition, patch, ...(refs ? { joinSeedRefs: refs } : {}) };
     }) };
@@ -63,8 +79,10 @@ const invalid = (): never => { throw new Error('Malformed MongoDB projection_cha
 function decodeDescriptors(encoding: MongoProjectionChangesRecord['seedEncoding']): readonly JoinSeedProvenance[] | undefined {
   if (encoding === undefined) return undefined;
   if (!encoding || encoding.kind !== 'interned-v1' || Object.keys(encoding).length !== 2
-    || !Array.isArray(encoding.descriptors) || !encoding.descriptors.length
-    || !encoding.descriptors.every(isJoinSeedProvenance)) return invalid();
+    || !Array.isArray(encoding.descriptors) || !encoding.descriptors.length) return invalid();
+  for (let index = 0; index < encoding.descriptors.length; index += 1) {
+    if (!Object.hasOwn(encoding.descriptors, index) || !isJoinSeedProvenance(encoding.descriptors[index])) return invalid();
+  }
   if (new Set(encoding.descriptors.map(descriptorKey)).size !== encoding.descriptors.length) return invalid();
   return encoding.descriptors;
 }
@@ -77,15 +95,18 @@ export function decodeMongoProjectionChangesReceipt(row: MongoProjectionChangesR
   const used = new Set<number>();
   const targets = receipt.targets.map(({ transitions, ...target }) => ({
     ...target, transitions: transitions.map(({ joinSeedRefs, joinSeeds, ...transition }) => {
-      if (joinSeeds !== undefined && (descriptors || !Array.isArray(joinSeeds) || !joinSeeds.length
-        || joinSeeds.length > 64 || !joinSeeds.every(isJoinSeedProvenance))) return invalid();
+      if (joinSeeds !== undefined && (descriptors || !isJoinSeedHistory(joinSeeds) || joinSeedRefs !== undefined)) return invalid();
       if (joinSeedRefs === undefined) return { ...transition, ...(joinSeeds ? { joinSeeds } : {}) };
-      if (!descriptors || !Array.isArray(joinSeedRefs) || !joinSeedRefs.length || joinSeedRefs.length > 64) return invalid();
-      const expanded = joinSeedRefs.map((index) => {
+      if (!descriptors || !Array.isArray(joinSeedRefs) || !joinSeedRefs.length
+        || joinSeedRefs.length > MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION) return invalid();
+      const expanded: JoinSeedProvenance[] = [];
+      for (let offset = 0; offset < joinSeedRefs.length; offset += 1) {
+        if (!Object.hasOwn(joinSeedRefs, offset)) return invalid();
+        const index = joinSeedRefs[offset]!;
         if (!Number.isSafeInteger(index) || index < 0 || index >= descriptors.length) return invalid();
         used.add(index);
-        return descriptors[index]!;
-      });
+        expanded.push(descriptors[index]!);
+      }
       return { ...transition, joinSeeds: expanded };
     })
   }));

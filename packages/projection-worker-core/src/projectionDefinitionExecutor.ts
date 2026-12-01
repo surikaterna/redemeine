@@ -1,15 +1,7 @@
-import type {
-  CommitProjectionSourceCommitCommitted,
-  CommitProjectionSourceCommitRequest,
-  ProjectionChangesReceipt,
-  ProjectionSourceCommit,
-  ProjectionSourceCommitSnapshot,
-  ProjectionSourceCommitStorePort
-} from '@redemeine/projection-runtime-core';
+import type { CommitProjectionSourceCommitCommitted, CommitProjectionSourceCommitRequest, ProjectionChangesReceipt,
+  ProjectionSourceCommit, ProjectionSourceCommitSnapshot, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import {
-  isCanonicalProjectionUuid,
-  checkedJoinMembershipKey,
-  JOIN_MEMBERSHIP_FENCE_CAPACITY,
+  isCanonicalProjectionUuid, checkedJoinMembershipKey, JOIN_MEMBERSHIP_FENCE_CAPACITY,
   ProjectionJoinCapacityError,
   ProjectionJoinMembershipResultCapacityError,
   ProjectionJoinMembershipValidationError,
@@ -351,7 +343,10 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
       links.length > initialLinks.length, seeds, readSet);
     readSet = undefined;
     if (outcome.kind === 'read_seeds') {
+      const loaded = seeds!.loaded.size;
       const decision = await resumeSeedRead(options, commit, seeds!, outcome.inputs, attempt, reused);
+      // Each newly acquired input can expose another membership discovery, independently of OCC.
+      maxAttempts += seeds!.loaded.size - loaded;
       if (!decision) {
         if (reuse) readSet = outcome.readSet;
         continue;
@@ -391,6 +386,13 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
     }
     conflicts += 1;
     if (conflicts > options.maxConflictRetries) return failed('conflict', outcome.reason, attempt);
+    if (setPlan) {
+      // Only the original event keys and candidates survive a discarded OCC plan.
+      links = initialLinks;
+      targets.clear();
+      confirmCapacity = false;
+      maxAttempts += expansionBudget;
+    }
   }
   return failed('conflict', 'projection retry limit exhausted', options.maxConflictRetries + 1);
 }

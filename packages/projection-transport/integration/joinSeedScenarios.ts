@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { validateProjectionSourceCommit, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import { createProjectionCommitCoordinator, type ProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import { orderId, turn } from './joinMembershipFixture';
-import { evidence, fixtureRuntime, read, snapshotFixture, type Backend, type State, viewFixture } from './joinSeedFixture';
+import { evidence, fixtureRuntime, generation, read, snapshotFixture, type Backend, type State, viewFixture } from './joinSeedFixture';
 
 export const root = (id: string, seed: boolean, cancel = false) => turn(randomUUID(), 0, id, [['attach', { seed, cancel }]], 'Board');
 export const order = (source: string, sequence: number, events: Parameters<typeof turn>[3]) => turn(source, sequence, orderId, events);
@@ -196,6 +196,7 @@ export async function providerRace(backend: Backend) {
 export async function conflict(backend: Backend, fallback: boolean) {
   const streamId = randomUUID();
   const underlying = backend.store();
+  const winner = turn(randomUUID(), 0, 'a', [['attach']], 'Board');
   let commits = 0;
   let reads = 0;
   const store: ProjectionSourceCommitStorePort<State> = {
@@ -204,8 +205,21 @@ export async function conflict(backend: Backend, fallback: boolean) {
     sourceCommitSnapshotCapability: fallback ? undefined : underlying.sourceCommitSnapshotCapability,
     loadProjectionSourceCommitSnapshot: (req) => underlying.loadProjectionSourceCommitSnapshot(req),
     async commitProjectionSourceCommit(req, snapshot) {
-      if (++commits === 1) return { version: 1, status: 'rejected', category: 'conflict', retryable: true, reason: 'fixture conflict' };
-      return underlying.commitProjectionSourceCommit(req, snapshot);
+      commits += 1;
+      if (commits === 1) {
+        const competing = await backend.store().commitProjectionSourceCommit({
+          version: 1, mode: 'atomic-all', projectionName: 'boards', projectionGeneration: generation, commit: winner,
+          finalDocuments: [{ targetDocumentId: 'a', expectedRevision: null, finalDocument: { total: 99, effects: ['winner'] } }],
+          stagedLinks: [], progress: { strategy: 'none' }
+        });
+        assert.equal(competing.status, 'committed', JSON.stringify(competing));
+      }
+      const observed = await underlying.commitProjectionSourceCommit(req, snapshot);
+      if (commits === 1) {
+        assert.equal(observed.status, 'rejected', JSON.stringify(observed));
+        if (observed.status === 'rejected') assert.equal(observed.category, 'conflict', JSON.stringify(observed));
+      }
+      return observed;
     }
   };
   const fixture = fixtureRuntime(backend, viewFixture(async () => {
@@ -217,8 +231,9 @@ export async function conflict(backend: Backend, fallback: boolean) {
   assert.equal(reads, 1);
   assert.equal(commits, 2);
   const { states, row, progress } = await read(backend, streamId, 'a');
-  assert.deepEqual(states[0], { total: 1, effects: ['assign:unseeded', 'view:covered', 'after:1'] });
+  assert.deepEqual(states[0], { total: 1, effects: ['winner', 'assign:unseeded', 'view:covered', 'after:1'] });
   assert.equal(row.revision, 1);
   assert.equal(progress, 0);
   assert.equal((await backend.history()).length, 1);
+  console.log(JSON.stringify({ scenario: 'actual-seed-occ', fallback, commits, conflicts: 1, reads, retained: states[0]?.total, progress }));
 }

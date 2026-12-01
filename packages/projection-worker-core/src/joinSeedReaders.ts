@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  freezeJoinSeedProvenance, freezePortableProjectionChangeJson, isJoinSeedBinding, isJoinSeedDeployment, isJoinSeedProvenance,
-  isPortableProjectionChangeJson, validateJoinInitializers,
+  freezeJoinSeedProvenance, isJoinSeedBinding, isJoinSeedDataRecord, isJoinSeedDeployment, isJoinSeedProvenance,
+  validateJoinInitializers,
   type JoinSeed, type JoinSeedDeployment, type JoinSeedKey, type JoinSeedProvenance,
   type ReadonlySeed
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
+import { JoinSeedStateValidationError, snapshotJoinSeedState } from './joinSeedState';
 
 export interface JoinSeedRead<TState> {
   readonly state: ReadonlySeed<TState>;
@@ -60,32 +61,31 @@ export function assertJoinSeedConfiguration<T>(
 }
 
 export const SEED_TIMEOUT_MS = 5_000;
-const MAX_SEED_BYTES = 1024 * 1024;
+const invalidSeed = (): SeedReadOutcome => ({ status: 'terminal', reason: 'Invalid join seed identity, coverage or state.' });
 
 type SeedReadOutcome =
   | { status: 'loaded'; seed: JoinSeedRead<unknown>; bytes: number }
   | { status: 'transient' | 'terminal'; reason: string };
 
-function checkSeed(result: JoinSeedRead<unknown> | null, config: JoinSeedDeployment, aggregateId: string): SeedReadOutcome {
+function checkSeed(result: unknown, config: JoinSeedDeployment, aggregateId: string): SeedReadOutcome {
   if (result == null) return { status: 'transient', reason: 'Join seed is not available.' };
+  if (!isJoinSeedDataRecord(result) || !Object.hasOwn(result, 'state') || !Object.hasOwn(result, 'provenance')) return invalidSeed();
+  const rawState = result.state;
   const p = result.provenance;
-  const proof = p?.position === undefined ? { ...p, position: { kind: 'unknown' } } : p;
-  if (!isJoinSeedProvenance(proof) || !p || p.aggregateType !== config.aggregateType || p.aggregateId !== aggregateId
-    || p.from !== config.from || p.seedName !== config.seedName || p.seedGeneration !== config.seedGeneration
-    || !isPortableProjectionChangeJson(result.state)) {
-    return { status: 'terminal', reason: 'Invalid join seed identity, coverage or state.' };
-  }
-  if (config.policy === 'proven' && proof.position.kind === 'unknown') {
+  if (!isJoinSeedDataRecord(p)) return invalidSeed();
+  const missingPosition = !Object.hasOwn(p, 'position') || p.position === undefined;
+  const proof = missingPosition ? { ...p, position: { kind: 'unknown' } } : p;
+  if (!isJoinSeedProvenance(proof) || proof.aggregateType !== config.aggregateType || proof.aggregateId !== aggregateId
+    || proof.from !== config.from || proof.seedName !== config.seedName || proof.seedGeneration !== config.seedGeneration) return invalidSeed();
+  const provenance = freezeJoinSeedProvenance(proof);
+  const captured = snapshotJoinSeedState(rawState);
+  if (config.policy === 'proven' && provenance.position.kind === 'unknown') {
     return { status: 'transient', reason: 'Join seed is missing required source coverage.' };
   }
-  if (config.policy === 'bestEffort' && p.position?.kind !== 'unknown') {
+  if (config.policy === 'bestEffort' && (missingPosition || provenance.position.kind !== 'unknown')) {
     return { status: 'terminal', reason: 'Best-effort join seed reader must report explicit unknown coverage.' };
   }
-  const bytes = Buffer.byteLength(JSON.stringify(result.state));
-  if (bytes > MAX_SEED_BYTES) return { status: 'terminal', reason: 'Join seed state exceeds capacity.' };
-  const state = structuredClone(result.state);
-  if (!freezePortableProjectionChangeJson(state)) return { status: 'terminal', reason: 'Invalid detached join seed state.' };
-  return { status: 'loaded', bytes, seed: Object.freeze({ state, provenance: freezeJoinSeedProvenance(p) }) };
+  return { status: 'loaded', bytes: captured.bytes, seed: Object.freeze({ state: captured.state, provenance }) };
 }
 
 export async function readJoinSeed(reader: JoinSeedReader, aggregateId: string, remainingMs: number): Promise<SeedReadOutcome> {
@@ -107,7 +107,7 @@ export async function readJoinSeed(reader: JoinSeedReader, aggregateId: string, 
   }
   try {
     return checkSeed(result, reader.deployment, aggregateId);
-  } catch {
-    return { status: 'terminal', reason: 'Invalid join seed reader result.' };
+  } catch (error) {
+    return { status: 'terminal', reason: error instanceof JoinSeedStateValidationError ? error.message : 'Invalid join seed reader result.' };
   }
 }

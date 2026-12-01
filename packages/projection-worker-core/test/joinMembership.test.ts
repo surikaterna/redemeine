@@ -1,8 +1,10 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { createProjection } from '@redemeine/projection';
-import { createProjection as coreProjection, MAX_JOIN_TURN_KEYS, selectJoinTargets, type ProjectionEvent } from '@redemeine/projection-runtime-core';
+import { createProjection, inherit } from '@redemeine/projection';
+import { createProjection as coreProjection, MAX_JOIN_TARGETS, MAX_JOIN_TURN_KEYS, ProjectionJoinMembershipResultCapacityError,
+  selectJoinTargets, type ProjectionEvent } from '@redemeine/projection-runtime-core';
 import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import { coordinator, definition, fixtureCoverage, fixtureOptions, orderId, snapshot, type State, turn } from '../../projection-transport/integration/joinMembershipFixture';
+import { coordinator, definition, fixtureCoverage, fixtureOptions, fixtureRecording, orderId, snapshot, type State, turn } from '../../projection-transport/integration/joinMembershipFixture';
+import { fenceRequest, seedIds } from '../../projection-transport/integration/joinFenceWriteBudget';
 
 const source = '00000000-0000-4000-8000-000000000010';
 const root = { aggregateType: 'Board', initialState: {}, pure: { eventProjectors: {} } };
@@ -104,7 +106,7 @@ test('event candidates are computed once across OCC retry and not recomputed on 
   })).mockImplementation(commit);
   const runtime = coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: projection }] });
   const input = turn(source, 0, orderId, [['wire.added', { target: 'A' }], ['wire.added', { target: 'B' }]]);
-  expect(await runtime.process(input)).toMatchObject({ status: 'completed', definitions: [{ outcome: { attempts: 2 } }] });
+  expect(await runtime.process(input)).toMatchObject({ status: 'completed', definitions: [{ outcome: { attempts: 3 } }] });
   expect(await runtime.process(input)).toMatchObject({ status: 'completed', definitions: [{ outcome: { status: 'deduplicated' } }] });
   expect(select).toHaveBeenCalledTimes(2);
   expect((await snapshot(store, source, ['A', 'B'])).targets.map((doc) => doc.state?.visits)).toEqual([['applied'], ['applied']]);
@@ -160,4 +162,95 @@ test('over-budget routing fails before loading any view keys', async () => {
   const result = await runtime.process(turn(source, 0, orderId, Array.from({ length: 17 }, () => ['wire.added'])));
   expect(result).toMatchObject({ status: 'terminal', reason: 'Joined turn routing exceeds capacity.' });
   expect(loads.mock.calls.every(([request]) => request.targetDocumentIds.length === 0)).toBe(true);
+});
+
+function oneShotThenable(onRead: () => void, onRejection: () => void, adopt: boolean) {
+  let seen = false;
+  const result = {
+    // biome-ignore lint/suspicious/noThenProperty: The getter is callable only on its first observation.
+    get then() {
+      onRead();
+      if (seen) return undefined;
+      seen = true;
+      return function (this: unknown, resolve: (value: unknown) => void, reject: (error: Error) => void) {
+        expect(this).toBe(result);
+        queueMicrotask(() => {
+          onRejection();
+          const error = new Error('late thenable rejection');
+          if (adopt) resolve(Promise.reject(error));
+          else reject(error);
+        });
+      };
+    }
+  };
+  return result;
+}
+
+async function expectComposedRejection(prepared: boolean, recording: boolean, pending: 'extension' | 'inherited' | 'bare' | 'hook',
+  kind: 'thenable' | 'promise' | 'adoption') {
+  const store = new InMemoryProjectionStore<State>();
+  const write = jest.spyOn(store, 'commitProjectionSourceCommit');
+  const options = fixtureRecording(fixtureOptions(prepared ? store : {
+    joinMembershipCapability: store.joinMembershipCapability, projectionChangesCapability: store.projectionChangesCapability,
+    loadProjectionSourceCommitSnapshot: store.loadProjectionSourceCommitSnapshot.bind(store),
+    commitProjectionSourceCommit: store.commitProjectionSourceCommit.bind(store)
+  }), recording);
+  const late = jest.fn();
+  const onRead = jest.fn();
+  const invalid = () => kind !== 'promise' ? oneShotThenable(onRead, late, kind === 'adoption') : Promise.resolve().then(() => {
+    late();
+    throw new Error('late promise rejection');
+  });
+  const afterEach = jest.fn(() => pending === 'hook' ? invalid() : undefined);
+  const before = jest.fn((draft: State) => {
+    draft.visits.push('inherited');
+    return pending === 'inherited' || pending === 'bare' ? invalid() : undefined;
+  });
+  const after = jest.fn((draft: State) => {
+    expect(draft.visits).toEqual(['inherited']);
+    return pending === 'extension' ? invalid() : undefined;
+  });
+  const board = { ...root, initialState: { id: '', visits: [] }, applyToDraft: before, pure: { eventProjectors: { direct() {} } } };
+  const projection = createProjection('boards').mirror(board, { direct: pending === 'bare' ? inherit : inherit.extend(after) })
+    .join(order, { add() {} }).joinRight(order, {}).hooks({ afterEach })
+    .deduplication({ strategy: 'own_record' }).buildCommitDefinition();
+  const input = turn(source, 0, 'B', [['direct']], 'Board');
+  const runtime = coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: projection }] });
+  expect(await runtime.process(input)).toMatchObject({
+    status: 'terminal', reason: `Projection ${pending === 'hook' ? 'afterEach' : 'handler'} must be synchronous.`
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(before).toHaveBeenCalledTimes(1);
+  expect(after).toHaveBeenCalledTimes(pending === 'extension' || pending === 'hook' ? 1 : 0);
+  expect(onRead).toHaveBeenCalledTimes(kind === 'promise' ? 0 : 1);
+  expect(late).toHaveBeenCalledTimes(1);
+  expect(afterEach).toHaveBeenCalledTimes(pending === 'hook' ? 1 : 0);
+  expect(write).not.toHaveBeenCalled();
+  expect(await fixtureCoverage(options, input)).toBeNull();
+  expect(await snapshot(store, source, ['B'])).toMatchObject({
+    targets: [{ revision: null, state: null }], ownRecordSequence: null, joinMemberships: [{ revision: null }]
+  });
+  expect(store.getProjectionChanges()).toEqual([]);
+}
+
+describe.each([true, false])('prepared=%s public composition', (prepared) => {
+  describe.each([true, false])('recording=%s', (recording) => {
+    test.each([
+      ['inherited', 'thenable'], ['extension', 'thenable'], ['bare', 'thenable'], ['inherited', 'promise'], ['extension', 'promise'],
+      ['inherited', 'adoption'], ['extension', 'adoption'], ['hook', 'adoption']
+    ] as const)('rejects invalid %s result (%s) without persistence or escaped rejection', (pending, kind) =>
+      expectComposedRejection(prepared, recording, pending, kind));
+  });
+});
+
+test('charges repeated target IDs in different rows to one in-memory snapshot budget', async () => {
+  const store = new InMemoryProjectionStore<State>();
+  const exact = fenceRequest(Array.from({ length: MAX_JOIN_TURN_KEYS / MAX_JOIN_TARGETS }, () => seedIds));
+  const extra = fenceRequest([seedIds.slice(0, 1)], 'extra');
+  expect((await store.commitProjectionSourceCommit(exact)).status).toBe('committed');
+  expect((await store.commitProjectionSourceCommit(extra)).status).toBe('committed');
+  const links = exact.joinMembershipFences!.map(({ aggregateType, aggregateId }) => ({ aggregateType, aggregateId }));
+  expect((await snapshot(store, source, [], links)).joinMemberships).toHaveLength(links.length);
+  await expect(snapshot(store, source, [], [...links, { aggregateType: 'Order', aggregateId: 'extra-0' }]))
+    .rejects.toThrow(ProjectionJoinMembershipResultCapacityError);
 });

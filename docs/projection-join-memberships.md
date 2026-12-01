@@ -40,7 +40,7 @@ For a fresh turn, the coordinator evaluates the event-local selectors once and b
 
 Even without contention, a typical fresh set-mode MongoDB turn has two batched snapshot-read transactions (routing discovery, then the coherent turn read) and one write transaction. The original scalar/direct paths are unchanged. In addition to the per-event and per-row bounds below, set-mode routing is limited to 16,384 entries and 8 MiB of key bytes per discovery input (raw selector results, distinct routed targets, saved IDs, or snapshot key batches). The raw-selector budget spans all handled events in a definition's turn and charges every returned ID before deduplication, including duplicate IDs. The same work ceilings apply separately to staged subscribe/unsubscribe calls per reduction, including no-ops.
 
-The stores apply the same ceilings to the final scoped fence keys and, separately, to all final target occurrences across those fences. An ID repeated in two rows counts twice; unchanged fenced rows count too. Adds and removals are accounted for in the final sets, so a canceled attach does not consume final target capacity. An oversized turn cannot commit documents, memberships, progress or a receipt.
+The stores apply the same ceilings to snapshot membership results and to the final scoped fence keys and target occurrences. An ID repeated in two rows counts twice; unchanged fenced rows count too. Adds and removals are accounted for in the final sets, so a canceled attach does not consume final target capacity. An oversized turn cannot commit documents, memberships, progress or a receipt. After a write conflict, the worker replans from the original event keys and candidates, without keys discovered from abandoned document state. Repeated conflicts exhaust the retry budget rather than becoming a terminal capacity error.
 
 If expanded discovery keys or their combined membership results exceed the turn limit after routing changes, the worker can discard the accumulated keys and recompute from event zero once, even with recording off. The reset does not enlarge the snapshot or staging budgets, refund seed reads, or extend the seed deadline.
 
@@ -131,7 +131,10 @@ This is a native coordinator feature, not supported by legacy daemons or
 `testProjection`.
 
 `readOne(aggregateId, signal)` returns either `null` (not available yet) or
-`{ state, provenance }`. Provenance names the `aggregateType`, `aggregateId`,
+`{ state, provenance }`. Use plain data fields, not accessors, for the result,
+state, provenance and position. The initializer receives the same detached,
+immutable state the worker validates and measures. Provenance names the
+`aggregateType`, `aggregateId`,
 `from`, `seedName`, `seedGeneration`, logical `documentId` (the aggregate ID in
 v1), and `position`. Use the projection's definition name as `seedName` for
 `projection`, and the aggregate type for `snapshot`. A reader must honor one
@@ -204,7 +207,7 @@ treated as conflicts or blindly reapplied. Write only to the draft.
 If a reused plan would run out of seed reads, the worker checks reliable
 history and confirms the need on a fresh snapshot before rejecting it.
 Already issued reads still count against the same limit and deadline.
-Within that attempt it reuses the detached seed;
+The turn reuses any successfully read seed across discovery and OCC;
 if an uncommitted turn is delivered again it can read a newer value. It
 atomically persists the winning target changes,
 membership and provenance, source progress, and configured change history.
@@ -214,7 +217,8 @@ re-reading today's seed.
 MongoDB stores new receipts with seed provenance as `seedEncoding.kind:
 'interned-v1'`: one descriptor per distinct provenance and ordered indexes
 on the transitions that applied it. Public receipts keep ordered inline
-`joinSeeds`; `decodeMongoProjectionChangesReceipt` expands stored rows and
+`joinSeeds` (up to 64 descriptors per transition, independent of the provider
+call limit); `decodeMongoProjectionChangesReceipt` expands stored rows and
 also accepts older inline rows. The 16 MiB check applies to the exact
 physical BSON receipt including `_id` and outcome metadata, before any
 turn mutations. A prepared over-limit result is checked against a coherent

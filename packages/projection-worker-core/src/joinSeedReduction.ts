@@ -9,6 +9,7 @@ import type { Draft } from 'immer';
 import type { JoinSeedReader, JoinSeedRead } from './joinSeedReaders';
 import { findSortedTarget, hasSortedTarget } from './joinMembershipReduction';
 import { sourceEventToProjectionEvent } from './projectionCommitRouting';
+import { observeThenable } from './synchronousResult';
 
 export interface JoinSeedInput {
   readonly key: string;
@@ -150,6 +151,6 @@ function runInitializer<T>(
   const result: unknown = registration.initialize(draft, seed.state,
     Object.freeze({ event: detachedEvent, targetDocumentId, provenance: seed.provenance, coverage }));
   if (result === undefined) return;
-  if (result && typeof (result as PromiseLike<unknown>).then === 'function') void Promise.resolve(result).catch(() => undefined);
+  observeThenable(result);
   throw new Error('Projection .onJoinInitialize() must be synchronous and may only mutate the draft.');
 }

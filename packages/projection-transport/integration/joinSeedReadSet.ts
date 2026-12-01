@@ -105,7 +105,7 @@ export async function staleUnchangedTarget(backend: Backend) {
     await complete(fixture.start(), changeB(41)); // only B changes; the Order read set's membership is untouched
   } finally { release(); }
   await main;
-  assert.deepEqual(counts, { snapshots: 3, writeAttempts: 2, receiptOnly: 0 });
+  assert.deepEqual(counts, { snapshots: 4, writeAttempts: 2, receiptOnly: 0 }); // OCC rediscovers the original candidates.
   assert.deepEqual((await read(backend, source, 'A', 'B')).states.map((state) => state?.total), [8, 41]);
 }
 

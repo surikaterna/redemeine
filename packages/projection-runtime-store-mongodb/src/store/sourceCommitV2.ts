@@ -9,6 +9,7 @@ import type {
 import {
   projectionChangesHistoryFailure,
   ProjectionJoinCapacityError,
+  ProjectionJoinMembershipResultCapacityError,
   ProjectionJoinMembershipValidationError,
   ProjectionPersistedJoinMembershipError,
   joinMembershipKey,
@@ -279,13 +280,14 @@ async function runSourceCommit<TState>(
 async function resolveMembershipReadRejection(request: CommitProjectionSourceCommitRequest,
   options: Pick<MongoProjectionStoreOptions, 'changeCollection'>,
   error: ProjectionPersistedJoinMembershipError | ProjectionJoinCapacityError): Promise<CommitProjectionSourceCommitResult> {
-  if (!request.additionalWrites || request.progress.strategy === 'none') return terminal(error.message);
+  // The old fences can overflow before we even get to compare their revisions.
+  const rejection = error instanceof ProjectionJoinMembershipResultCapacityError ? conflict(error.message) : terminal(error.message);
+  if (!request.additionalWrites || request.progress.strategy === 'none') return rejection;
   // The write transaction did not apply. A different worker may already have committed this exact turn.
   try {
     const receipt = await readSourceCommitChange(request, options.changeCollection, { applicationId: undefined });
-    // Valid rows can exceed the combined read budget because membership changed after planning.
     return receipt?.status === 'committed' ? { ...receipt, replayed: true }
-      : receipt ?? (error instanceof ProjectionJoinCapacityError ? conflict(error.message) : terminal(error.message));
+      : receipt ?? rejection;
   } catch {
     return { version: 1, status: 'rejected', category: 'transient', retryable: true, reason: 'Unable to verify projection_changes receipt.' };
   }

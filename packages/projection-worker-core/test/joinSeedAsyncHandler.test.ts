@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, jest, test } from '@jest/globals';
 import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import { fixtureRuntime, read, type Backend, type State, viewFixture } from '../../projection-transport/integration/joinSeedFixture';
+import { evidence, fixtureRuntime, read, type Backend, type State, viewFixture } from '../../projection-transport/integration/joinSeedFixture';
 import { order } from '../../projection-transport/integration/joinSeedScenarios';
 
 test.each([false, true])('rejects a promise-returning handler with a staged seed (compatibility=%s)', async (compatibility) => {
@@ -41,5 +41,43 @@ test.each([false, true])('rejects a promise-returning handler with a staged seed
   expect(await read(backend, source, 'A')).toMatchObject({
     row: { revision: null, targetDocumentIds: [] }, states: [null], progress: null
   });
+  expect(await backend.history()).toEqual([]);
+});
+
+test.each([false, true])('initializer thenable is observed once and never writes (compatibility=%s)', async (compatibility) => {
+  const store = new InMemoryProjectionStore<State>();
+  if (compatibility) Object.defineProperty(store, 'sourceCommitSnapshotCapability', { value: undefined });
+  const backend: Backend = { store: () => store, history: async () => store.getProjectionChanges() };
+  const source = randomUUID();
+  const { definition, reader } = viewFixture(async (id) => ({ state: { booking: { total: 25 } },
+    provenance: evidence(id, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 }) }));
+  const registration = definition.joinInitializers![0]!;
+  const hook = jest.fn();
+  const write = jest.spyOn(store, 'commitProjectionSourceCommit');
+  const resumed = jest.fn();
+  const probes: number[] = [];
+  const fixture = fixtureRuntime(backend, { reader, definition: { ...definition, hooks: { afterEach: hook },
+    joinInitializers: [{ ...registration, initialize(draft) {
+      draft.total = 999;
+      const call = probes.push(0) - 1;
+      return Object.defineProperty({}, 'then', { get() {
+        probes[call] = probes[call]! + 1;
+        if (probes[call] !== 1) return undefined;
+        return (_resolve: unknown, reject: (error: Error) => void) => {
+          resumed();
+          reject(new Error('late initializer rejection'));
+        };
+      } });
+    } }] } });
+  expect(await fixture.start().process(order(source, 0, [['assign', { to: 'A', amount: 5 }]]))).toMatchObject({
+    status: 'terminal', reason: 'Projection .onJoinInitialize() must be synchronous and may only mutate the draft.'
+  });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(probes).toEqual(compatibility ? [1] : [1, 1]); // Native refreshes terminal results from a reused read set.
+  expect(resumed).toHaveBeenCalledTimes(probes.length);
+  expect(hook).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  expect(fixture.coverage.has(source)).toBe(false);
+  expect(await read(backend, source, 'A')).toMatchObject({ row: { revision: null }, states: [null], progress: null });
   expect(await backend.history()).toEqual([]);
 });
