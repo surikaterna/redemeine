@@ -24,6 +24,12 @@ export class NeedsJoinSeeds extends Error {
   }
 }
 
+export class NeedsJoinSeedMemberships extends Error {
+  constructor() {
+    super('Join initialization requires a membership snapshot.');
+  }
+}
+
 export interface JoinSeedInputs {
   readonly readers: ReadonlyMap<string, JoinSeedReader>;
   readonly loaded: ReadonlyMap<string, JoinSeedRead<unknown>>;
@@ -54,7 +60,7 @@ function assertDeployment(proof: JoinSeedProvenance, reader: JoinSeedReader | un
 interface EdgeChange<T> {
   readonly key: string;
   readonly initial: JoinSeedProvenance | undefined;
-  present: boolean;
+  present: boolean | undefined;
   retainedProof: JoinSeedProvenance | undefined;
   requested?: { input: JoinSeedInput; initializer: JoinSeedRegistration<T> };
 }
@@ -94,13 +100,13 @@ export class JoinSeedEvent<T> {
     const requested = initializer && reader ? {
       input: { key, aggregateId: id, reader, ...(sameSource ? { expectedStreamId: commit.streamId } : {}) }, initializer
     } : undefined;
-    return () => { if (row) this.stage(key, row, target, subscribe, requested); };
+    return () => this.stage(key, row, target, subscribe, requested);
   }
 
-  private stage(key: string, row: ProjectionJoinMembership, target: string, subscribe: boolean, requested: EdgeChange<T>['requested']): void {
+  private stage(key: string, row: ProjectionJoinMembership | undefined, target: string, subscribe: boolean, requested: EdgeChange<T>['requested']): void {
     let change = this.changes.get(key);
     if (!change) {
-      const present = hasSortedTarget(row.targetDocumentIds, target);
+      const present = row && hasSortedTarget(row.targetDocumentIds, target);
       const initial = edgeProof(row, target);
       change = { key, initial, present, retainedProof: initial };
       this.changes.set(key, change);
@@ -108,15 +114,18 @@ export class JoinSeedEvent<T> {
     if (!subscribe) {
       change.retainedProof = undefined;
       delete change.requested;
-    } else if (!change.present && requested) change.requested = requested;
+    } else if (change.present !== true && requested) change.requested = requested;
     change.present = subscribe;
   }
 
   finish(draft: Draft<T>): void {
-    const { seeds, event, commit, target } = this.settings;
+    const { seeds, event, commit, target, memberships } = this.settings;
     const missing: JoinSeedInput[] = [];
-    for (const { requested } of this.changes.values()) {
-      if (requested && !seeds.loaded.has(requested.input.key)) missing.push(requested.input);
+    for (const { key, requested } of this.changes.values()) {
+      if (!requested) continue;
+      // Even a cached seed must not run until the edge is known to need it.
+      if (!memberships.has(key)) throw new NeedsJoinSeedMemberships();
+      if (!seeds.loaded.has(key)) missing.push(requested.input);
     }
     if (missing.length) throw new NeedsJoinSeeds(missing);
     for (const change of this.changes.values()) {

@@ -3,6 +3,7 @@ import type {
   CommitProjectionSourceCommitRequest,
   ProjectionChangeTransition,
   ProjectionJoinMembership,
+  ProjectionJoinSource,
   ProjectionSourceCommit,
   ProjectionSourceCommitSnapshot,
   ProjectionSourceCommitStatePatch,
@@ -18,14 +19,15 @@ import { produce, type Draft } from 'immer';
 import { linksByKey, routeEvent, type RoutedEvent, type SetRoutingEntry } from './projectionCommitRouting';
 import { JoinMembershipStaging, membershipFences, routeStagedSetEvent } from './joinMembershipReduction';
 import { createReductionContext, type ReductionLinks } from './projectionReductionLinks';
-import { JoinSeedEvent, NeedsJoinSeeds, type JoinSeedInput, type JoinSeedInputs } from './joinSeedReduction';
+import { JoinSeedEvent, NeedsJoinSeedMemberships, NeedsJoinSeeds, type JoinSeedInput, type JoinSeedInputs } from './joinSeedReduction';
+import { discoverSiblingKeys } from './joinSeedSiblingDiscovery';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
 import { observeThenable } from './synchronousResult';
 
 export type ProjectionReductionResult<TState> =
   | { status: 'planned'; request: CommitProjectionSourceCommitRequest<TState> }
   | { status: 'deduplicated' }
-  | { status: 'needs_snapshot'; targetIds: readonly string[]; links: readonly { aggregateType: string; aggregateId: string }[] }
+  | { status: 'needs_snapshot'; targetIds: readonly string[]; links: readonly ProjectionJoinSource[]; siblingLinks?: readonly ProjectionJoinSource[] }
   | { status: 'needs_join_seeds'; inputs: readonly JoinSeedInput[] }
   | { status: 'terminal'; reason: string; invalidMembershipInput?: true }
   | { status: 'membership_capacity'; reason: string };
@@ -51,6 +53,8 @@ interface ReductionState<TState> extends ReductionLinks {
   commit: ProjectionSourceCommit;
   snapshotTargets: ReadonlyMap<string, ProjectionSourceCommitSnapshot<TState>['targets'][number]>;
   missingTargets: Set<string>;
+  probeSiblings?: boolean;
+  siblingLinks?: readonly ProjectionJoinSource[];
 }
 
 export interface ProjectionStateValidation {
@@ -86,23 +90,30 @@ function getDocument<TState>(
     reduction.missingTargets.add(targetId);
     return null;
   }
+  const document = createReducedDocument(definition, reduction, target);
+  reduction.documents.set(targetId, document);
+  return document;
+}
+
+function createReducedDocument<TState>(
+  definition: ProjectionCommitDefinitionInput<TState>, reduction: ReductionState<TState>,
+  target: ProjectionSourceCommitSnapshot<TState>['targets'][number]
+): ReducedDocument<TState> {
   const absent = target.state === null && target.revision === null && target.legacyOriginal === undefined;
   const initialize = reduction.memberships || reduction.changeFeed !== undefined ? absent : target.state === null;
   if (!absent && (reduction.validation?.load || reduction.validation?.changes) && !isPortableProjectionChangeJson(target.state)) {
     throw new Error('Projection change snapshot must be portable JSON.');
   }
   const owned = reduction.nativeSnapshot || isOwnedProjectionState(target.state) || isCertifiedProjectionSnapshotJson(target.state);
-  const document: ReducedDocument<TState> = {
+  return {
     // Set-mode and recorded turns distinguish stored JSON null from a missing document.
-    state: initialize ? definition.initialState(targetId) : owned ? target.state as TState : clone(target.state as TState),
+    state: initialize ? definition.initialState(target.targetDocumentId) : owned ? target.state as TState : clone(target.state as TState),
     revision: target.revision,
     absent,
     transitions: [],
     ...(initialize && !absent ? { patchFallback: 'unrepresentable-patch' } : {}),
     ...(target.legacyOriginal ? { legacyOriginal: target.legacyOriginal } : {})
   };
-  reduction.documents.set(targetId, document);
-  return document;
 }
 
 function createProgress<TState>(
@@ -138,12 +149,20 @@ function needsSnapshot<TState>(reduction: ReductionState<TState>): ProjectionRed
   return {
     status: 'needs_snapshot',
     targetIds: [...reduction.missingTargets].sort(),
-    links: [...reduction.missingLinks.values()]
+    links: [...reduction.missingLinks.values()],
+    ...(reduction.siblingLinks?.length ? { siblingLinks: reduction.siblingLinks } : {})
   };
 }
 
 function requireSynchronousResult(result: unknown, callback: 'handler' | 'afterEach'): void {
   if (observeThenable(result)) throw new Error(`Projection ${callback} must be synchronous.`);
+}
+
+function seedEventFor<TState>(definition: ProjectionCommitDefinitionInput<TState>, reduction: ReductionState<TState>,
+  routed: RoutedEvent<TState>, target: string, event: ProjectionSourceEvent): JoinSeedEvent<TState> | undefined {
+  if (!reduction.seeds || !reduction.memberships || !definition.joinInitializers) return undefined;
+  return new JoinSeedEvent({ event, commit: reduction.commit, target, memberships: reduction.memberships.rows,
+    initializers: definition.joinInitializers, seeds: reduction.seeds }, routed.savedMembers !== undefined);
 }
 
 function applyHandler<TState>(
@@ -156,10 +175,7 @@ function applyHandler<TState>(
   creating: boolean,
   attached?: Set<string>
 ): ProjectionChangeTransition | undefined {
-  const seedEvent = reduction.seeds && reduction.memberships && definition.joinInitializers
-    ? new JoinSeedEvent({ event: sourceEvent, commit: reduction.commit, target: targetId,
-      memberships: reduction.memberships.rows, initializers: definition.joinInitializers, seeds: reduction.seeds }, routed.savedMembers !== undefined)
-    : undefined;
+  const seedEvent = seedEventFor(definition, reduction, routed, targetId, sourceEvent);
   const recipe = (draft: Draft<TState>): void => {
     requireSynchronousResult(routed.handler(draft, routed.event, createReductionContext(reduction, targetId, attached, seedEvent)), 'handler');
     seedEvent?.finish(draft);
@@ -222,18 +238,35 @@ function applyEvents<TState>(
       for (const id of routed.targetIds) if (!reduction.snapshotTargets.has(id)) reduction.missingTargets.add(id);
       if (reduction.missingTargets.size) return;
     }
-    for (const targetId of routed.targetIds) {
-      if (!canApplyToTarget(definition, snapshot, targetId, sourceKey, commit.commitSequence)) {
-        if (reduction.changeFeed !== undefined) {
-          reduction.previouslyAppliedTarget = true;
-          return;
-        }
-        continue;
-      }
-      const document = getDocument(definition, reduction, targetId);
-      if (document) applyTargetEvent(definition, reduction, document, routed, targetId, sourceEvent);
-    }
+    applyRoutedTargets(definition, snapshot, reduction, sourceKey, routed, sourceEvent);
+    if (reduction.previouslyAppliedTarget) return;
     reduction.memberships?.finishEvent();
+  }
+}
+
+function applyRoutedTargets<TState>(
+  definition: ProjectionCommitDefinitionInput<TState>, snapshot: ProjectionSourceCommitSnapshot<TState>,
+  reduction: ReductionState<TState>, sourceKey: ProjectionUuidBase64Url22, routed: RoutedEvent<TState>, event: ProjectionSourceEvent
+): void {
+  for (const [index, targetId] of routed.targetIds.entries()) {
+    if (!canApplyToTarget(definition, snapshot, targetId, sourceKey, reduction.commit.commitSequence)) {
+      if (reduction.changeFeed === undefined) continue;
+      reduction.previouslyAppliedTarget = true;
+      return;
+    }
+    const document = getDocument(definition, reduction, targetId);
+    if (!document) continue;
+    try {
+      applyTargetEvent(definition, reduction, document, routed, targetId, event);
+    } catch (error) {
+      if (error instanceof NeedsJoinSeedMemberships && reduction.probeSiblings && reduction.memberships
+        && index + 1 < routed.targetIds.length) {
+        reduction.siblingLinks = discoverSiblingKeys(reduction.memberships, routed, index + 1,
+          (id) => (reduction.documents.get(id) ?? createReducedDocument(definition, reduction, reduction.snapshotTargets.get(id)!)).state,
+          (id) => seedEventFor(definition, reduction, routed, id, event)!);
+      }
+      throw error;
+    }
   }
 }
 
@@ -291,7 +324,8 @@ export function reduceProjectionSourceCommit<TState>(
   baselineSequence?: number,
   projectionChanges?: string,
   validation?: ProjectionStateValidation,
-  setRouting?: { memberships: Map<string, ProjectionJoinMembership>; events: readonly (SetRoutingEntry<TState> | null)[]; seeds?: JoinSeedInputs }
+  setRouting?: { memberships: Map<string, ProjectionJoinMembership>; events: readonly (SetRoutingEntry<TState> | null)[];
+    seeds?: JoinSeedInputs; probeSiblings?: boolean }
 ): ProjectionReductionResult<TState> {
   if (Boolean(definition.joinMembership) !== Boolean(setRouting)) {
     return { status: 'terminal', reason: 'Set-v1 reduction requires a validated membership snapshot.' };
@@ -319,6 +353,7 @@ export function reduceProjectionSourceCommit<TState>(
     membershipReads: new Set(),
     ...(setRouting ? { memberships: new JoinMembershipStaging(setRouting.memberships), setEvents: setRouting.events } : {}),
     ...(setRouting?.seeds ? { seeds: setRouting.seeds } : {}),
+    ...(setRouting?.probeSiblings ? { probeSiblings: true } : {}),
     missingTargets: new Set(), missingLinks: new Map(),
     ...(isNativeProjectionCaptureSnapshot(snapshot) ? { nativeSnapshot: snapshot } : {}),
     ...(validation ? { validation } : {}),
@@ -328,6 +363,10 @@ export function reduceProjectionSourceCommit<TState>(
     applyEvents(definition, commit, snapshot, reduction, sourceKey);
   } catch (error) {
     if (error instanceof NeedsJoinSeeds) return needsSnapshot(reduction) ?? { status: 'needs_join_seeds', inputs: error.inputs };
+    if (error instanceof NeedsJoinSeedMemberships) {
+      const missing = needsSnapshot(reduction);
+      if (missing) return missing;
+    }
     const reason = error instanceof Error ? error.message : 'projection handler threw';
     if (error instanceof ProjectionJoinCapacityError) return { status: 'membership_capacity', reason };
     return { status: 'terminal', reason, ...(error instanceof ProjectionJoinMembershipValidationError ? { invalidMembershipInput: true } : {}) };

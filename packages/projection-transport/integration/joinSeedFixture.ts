@@ -7,7 +7,7 @@ import {
 } from '@redemeine/projection-runtime-core';
 import {
   bindJoinSeedReader, createProjectionCommitCoordinator, joinSeedDeployments,
-  type JoinSeedRead, type JoinSeedReader, type ProjectionCommitRegistryDefinition
+  type JoinSeedRead, type JoinSeedReader, type ProjectionCommitRegistryInput
 } from '@redemeine/projection-worker-core';
 import { manifest, orderId } from './joinMembershipFixture';
 import { createProjection as createPublicProjection, joinInitializer as publicInitializer } from '../../projection/src';
@@ -99,7 +99,7 @@ export interface Backend {
   history(): Promise<readonly ProjectionChangesRecord[]>;
 }
 
-export function fixtureRuntime(backend: Backend, fixture: { definition: ProjectionCommitRegistryDefinition<State>['definition'];
+export function fixtureRuntime<TDefinition extends ProjectionCommitRegistryInput<State>['definition']>(backend: Backend, fixture: { definition: TDefinition;
   reader: JoinSeedReader }, recording = true) {
   const coverage = new Map<string, number>();
   const m = manifest('seed-queue');

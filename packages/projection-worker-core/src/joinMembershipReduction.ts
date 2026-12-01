@@ -82,10 +82,15 @@ const targetId = (id: string) => id;
 export const hasSortedTarget = (ids: readonly string[], id: string): boolean => findSortedTarget(ids, id, targetId) !== undefined;
 
 export class JoinMembershipStaging {
-  private readonly budget = new JoinTurnBudget();
   private readonly changed = new Map<string, Set<string>>();
 
-  constructor(readonly rows: Map<string, ProjectionJoinMembership>) {}
+  constructor(readonly rows: Map<string, ProjectionJoinMembership>, private readonly budget = new JoinTurnBudget()) {}
+
+  discovery(): JoinMembershipStaging {
+    // The suspended reduction will never resume. Siblings can spend its remaining
+    // budget, but must not publish changes to the event-start membership rows.
+    return new JoinMembershipStaging(this.rows, this.budget);
+  }
 
   stage(missing: Map<string, ProjectionJoinSource>, source: ProjectionJoinSource, target: string, subscribe: boolean): string {
     const key = checkedJoinMembershipKey(source.aggregateType, source.aggregateId);

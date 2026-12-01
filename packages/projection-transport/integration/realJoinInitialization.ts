@@ -24,6 +24,8 @@ import { plannedSeedReadLimit } from './joinSeedReadLimit';
 import { staleSeedExpansion } from './joinSeedExpansionLimit';
 import { reattachSeededEdge } from './joinSeedReattach';
 import { seedDiscoveryProgress } from './joinSeedDiscoveryProgress';
+import { seedHandlerOrdering } from './joinSeedHandlerOrdering';
+import { seedSiblingOrdering } from './joinSeedSiblingOrdering';
 import { inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership } from './joinSeedReviewBoundaries';
 
 function memory(): Backend {
@@ -65,6 +67,12 @@ async function allCases(backend: () => Backend, client?: MongoClient) {
   await recoverSeedReceipt(backend(), false);
   await recoverSeedReceipt(backend(), true);
   for (const compat of [false, true]) {
+    for (const mode of ['success', 'sibling-error', 'hook-error', 'optional-read-error'] as const) {
+      await seedSiblingOrdering(backend(), compat, mode);
+    }
+    for (const mode of ['active', 'cancel', 'throw', 'multiple', 'forward-first'] as const) {
+      await seedHandlerOrdering(backend(), compat, mode);
+    }
     await reattachSeededEdge(backend(), compat);
     for (const recording of [false, true]) for (const limit of ['keys', 'results'] as const) {
       for (const genuine of [false, true]) await staleSeedExpansion(backend(), compat, recording, genuine, limit);

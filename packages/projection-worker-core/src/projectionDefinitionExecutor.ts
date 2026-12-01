@@ -1,12 +1,10 @@
 import type { CommitProjectionSourceCommitCommitted, CommitProjectionSourceCommitRequest, ProjectionChangesReceipt,
   ProjectionSourceCommit, ProjectionSourceCommitSnapshot, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import {
-  isCanonicalProjectionUuid, checkedJoinMembershipKey, JOIN_MEMBERSHIP_FENCE_CAPACITY,
+  isCanonicalProjectionUuid, JOIN_MEMBERSHIP_FENCE_CAPACITY,
   ProjectionJoinCapacityError,
   ProjectionJoinMembershipResultCapacityError,
   ProjectionJoinMembershipValidationError,
-  JoinTurnBudget,
-  joinMembershipKey,
   matchProjectionChangesReceipt,
   ownProjectionState,
   projectionChangesIdentity,
@@ -21,6 +19,7 @@ import { linksByKey, planSetRouting, routeEvent, routingLinkRequests, type SetRo
 import { reduceProjectionSourceCommit, type ProjectionReductionResult, type ProjectionStateValidation } from './projectionCommitReducer';
 import type { ProjectionLaneScheduler } from './targetLaneScheduler';
 import { collectSetTargets, observedMemberships } from './joinMembershipReduction';
+import { checkLinkBudget, ProjectionSnapshotDiscovery } from './projectionSnapshotDiscovery';
 import {
   checkDeferredReceipt, exactReceipt, failed, hasNativeSnapshots, loadFailure, loadSnapshot,
   recordsReliableReceipt, replayOutcome, resolveMembershipReadFailure
@@ -69,27 +68,10 @@ async function capacityRejection<TState>(options: ProjectionDefinitionExecutorOp
   return { kind: 'done', outcome: failed('terminal', reason, attempt) };
 }
 
-function mergeLinks(
-  current: readonly { aggregateType: string; aggregateId: string }[],
-  additions: readonly { aggregateType: string; aggregateId: string }[],
-  setMode: boolean
-): readonly { aggregateType: string; aggregateId: string }[] {
-  const key = ({ aggregateType, aggregateId }: typeof current[number]) => setMode
-    ? joinMembershipKey(aggregateType, aggregateId) : `${aggregateType}\u0000${aggregateId}`;
-  const links = new Map(current.map((link) => [key(link), link]));
-  for (const link of additions) links.set(key(link), link);
-  return [...links.values()];
-}
-
 function setMemberships<TState>(snapshot: ProjectionSourceCommitSnapshot<TState>,
   links: readonly { aggregateType: string; aggregateId: string }[]) {
   if (snapshot.links.length) throw new Error('Mixed scalar and set membership snapshot.');
   return observedMemberships(snapshot.joinMemberships, links);
-}
-
-function checkLinkBudget(links: readonly { aggregateType: string; aggregateId: string }[], name: string, generation: string) {
-  const budget = new JoinTurnBudget();
-  for (const link of links) budget.add(checkedJoinMembershipKey(name, generation, link.aggregateType, link.aggregateId));
 }
 
 type CapacityResult =
@@ -102,6 +84,7 @@ type AttemptResult<TState> =
   | { kind: 'retarget'; targets: Set<string> }
   | { kind: 'read_seeds'; inputs: readonly JoinSeedInput[]; readSet?: ProjectionSourceCommitSnapshot<TState> }
   | { kind: 'refresh_read_set' }
+  | { kind: 'retry_without_siblings' }
   | { kind: 'conflict'; reason: string };
 
 function matchesReceiptTargets(receipt: ProjectionChangesReceipt, request: CommitProjectionSourceCommitRequest): boolean {
@@ -167,7 +150,7 @@ async function executeAttempt<TState>(
   options: ProjectionDefinitionExecutorOptions<TState>,
   commit: ProjectionSourceCommit,
   targets: ReadonlySet<string>,
-  links: readonly { aggregateType: string; aggregateId: string }[],
+  discovery: ProjectionSnapshotDiscovery,
   attempt: number,
   setPlan: SetPlan<TState> | undefined,
   confirmCapacity: boolean,
@@ -175,6 +158,7 @@ async function executeAttempt<TState>(
   seeds?: JoinSeedTurn,
   readSet?: ProjectionSourceCommitSnapshot<TState>
 ): Promise<AttemptResult<TState>> {
+  const { links } = discovery;
   const keys = [...targets].map((target) => laneKey(options.definition.name, options.generation, target));
   return options.lanes.run(keys, async () => {
     const native = hasNativeSnapshots(options) && !confirmCapacity;
@@ -182,6 +166,7 @@ async function executeAttempt<TState>(
     try {
       snapshot = readSet ?? await loadSnapshot(options, commit, [...targets].sort(), links, native ? 'turn' : 'legacy');
     } catch (error) {
+      if (discovery.hasSiblingLinks) return { kind: 'retry_without_siblings' };
       if (error instanceof ProjectionJoinCapacityError) return capacityRejection(options, commit, error.message, attempt, confirmCapacity,
         expandedLinks && error instanceof ProjectionJoinMembershipResultCapacityError);
       if (error instanceof ProjectionJoinMembershipValidationError) {
@@ -199,7 +184,8 @@ async function executeAttempt<TState>(
     }
     if (replay) return { kind: 'done', outcome: replay };
     return reduceAttempt(options, commit, snapshot, targets, links, {
-      attempt, setPlan, confirmCapacity, native, expandedLinks, ...(seeds ? { seeds } : {}), reused: readSet !== undefined
+      attempt, setPlan, confirmCapacity, native, expandedLinks, ...(seeds ? { seeds } : {}), reused: readSet !== undefined,
+      discovery
     });
   });
 }
@@ -208,9 +194,9 @@ async function reduceAttempt<TState>(
   options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
   snapshot: ProjectionSourceCommitSnapshot<TState>, targets: ReadonlySet<string>, links: ReturnType<typeof routingLinkRequests>,
   settings: { attempt: number; setPlan: SetPlan<TState> | undefined; confirmCapacity: boolean; native: boolean;
-    expandedLinks: boolean; seeds?: JoinSeedTurn; reused: boolean }
+    expandedLinks: boolean; seeds?: JoinSeedTurn; reused: boolean; discovery: ProjectionSnapshotDiscovery }
 ): Promise<AttemptResult<TState>> {
-  const { attempt, setPlan, confirmCapacity, native, expandedLinks, seeds, reused } = settings;
+  const { attempt, setPlan, confirmCapacity, native, expandedLinks, seeds, reused, discovery } = settings;
   let reduction: ProjectionReductionResult<TState>;
   try {
     const memberships = setPlan ? setMemberships(snapshot, links) : undefined;
@@ -219,8 +205,11 @@ async function reduceAttempt<TState>(
       if ([...currentTargets].some((id) => !targets.has(id))) return { kind: 'retarget', targets: currentTargets };
     }
     reduction = reduceProjectionSourceCommit(options.definition, options.generation, commit, snapshot, options.baselineSequence,
-      options.projectionChanges, options.stateValidation, setPlan && memberships ? { events: setPlan, memberships, ...(seeds ? { seeds } : {}) } : undefined);
+      options.projectionChanges, options.stateValidation, setPlan && memberships ? {
+        events: setPlan, memberships, ...(seeds ? { seeds, probeSiblings: discovery.enabled } : {})
+      } : undefined);
   } catch (error) {
+    if (discovery.hasSiblingLinks) return { kind: 'retry_without_siblings' };
     if (error instanceof ProjectionJoinMembershipResultCapacityError) {
       return capacityRejection(options, commit, error.message, attempt, confirmCapacity, expandedLinks);
     }
@@ -288,7 +277,7 @@ export async function executeProjectionDefinition<TState>(
     && (options.alreadyCovered || commit.commitSequence <= (options.baselineSequence ?? -1));
   let initial: ProjectionSourceCommitSnapshot<TState> = { targets: [], links: [], ownRecordSequence: null };
   let confirmCapacity = false;
-  try { if (setMode) checkLinkBudget(links, options.definition.name, options.generation); } catch (error) {
+  try { if (setMode) checkLinkBudget(links, { name: options.definition.name, generation: options.generation }); } catch (error) {
     return failed('terminal', (error as Error).message, 0);
   }
   try {
@@ -331,7 +320,8 @@ export async function executeProjectionDefinition<TState>(
 async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
   targets: Set<string>, initialLinks: ReturnType<typeof routingLinkRequests>, setPlan: SetPlan<TState> | undefined,
   confirmCapacity: boolean, seeds?: JoinSeedTurn): Promise<ProjectionDefinitionCommitOutcome> {
-  let links = initialLinks;
+  const discovery = new ProjectionSnapshotDiscovery(initialLinks, { name: options.definition.name, generation: options.generation },
+    Boolean(setPlan), Boolean(seeds));
   const expansionBudget = (commit.events.length * 2) + 2;
   let maxAttempts = options.maxConflictRetries + expansionBudget + (seeds ? MAX_JOIN_SEED_READS + 1 : 0);
   let conflicts = 0;
@@ -339,9 +329,15 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
   let reuse = true;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const reused = readSet !== undefined;
-    let outcome = await executeAttempt(options, commit, targets, links, attempt, setPlan, confirmCapacity,
-      links.length > initialLinks.length, seeds, readSet);
+    let outcome = await executeAttempt(options, commit, targets, discovery, attempt, setPlan, confirmCapacity,
+      discovery.links.length > initialLinks.length, seeds, readSet);
     readSet = undefined;
+    if (outcome.kind === 'retry_without_siblings') {
+      // Speculative lookups must not take precedence over an earlier real callback or failure.
+      discovery.withoutSiblings();
+      maxAttempts += 1;
+      continue;
+    }
     if (outcome.kind === 'read_seeds') {
       const loaded = seeds!.loaded.size;
       const decision = await resumeSeedRead(options, commit, seeds!, outcome.inputs, attempt, reused);
@@ -359,10 +355,8 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
       continue;
     }
     if (outcome.kind === 'expand') {
-      const nextLinks = mergeLinks(links, outcome.reduction.links, Boolean(setPlan));
       try {
-        if (setPlan) checkLinkBudget(nextLinks, options.definition.name, options.generation);
-        links = nextLinks;
+        discovery.expand(outcome.reduction.links, outcome.reduction.siblingLinks);
         for (const target of outcome.reduction.targetIds) targets.add(target);
         continue;
       } catch (error) {
@@ -381,14 +375,14 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
       reuse = false;
       maxAttempts += expansionBudget;
       targets.clear();
-      links = initialLinks;
+      discovery.reset();
       continue;
     }
     conflicts += 1;
     if (conflicts > options.maxConflictRetries) return failed('conflict', outcome.reason, attempt);
     if (setPlan) {
       // Only the original event keys and candidates survive a discarded OCC plan.
-      links = initialLinks;
+      discovery.reset();
       targets.clear();
       confirmCapacity = false;
       maxAttempts += expansionBudget;
