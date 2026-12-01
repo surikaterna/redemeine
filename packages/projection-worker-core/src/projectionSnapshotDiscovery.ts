@@ -4,6 +4,18 @@ import { checkedJoinMembershipKey, JoinTurnBudget, joinMembershipKey, Projection
 type Links = readonly ProjectionJoinSource[];
 type Scope = { name: string; generation: string };
 
+// Only charge extra growth passes beyond the original retry allowance.
+const EXTRA_DISCOVERY_MS = 5_000;
+
+export class ExtraDiscoveryTime {
+  private elapsed = 0;
+
+  charge(startedAt: number | undefined): boolean {
+    if (startedAt !== undefined) this.elapsed += performance.now() - startedAt;
+    return this.elapsed < EXTRA_DISCOVERY_MS;
+  }
+}
+
 function mergeLinks(current: Links, additions: Links, setMode: boolean): Links {
   const key = ({ aggregateType, aggregateId }: ProjectionJoinSource) => setMode
     ? joinMembershipKey(aggregateType, aggregateId) : `${aggregateType}\u0000${aggregateId}`;
@@ -34,11 +46,13 @@ export class ProjectionSnapshotDiscovery {
 
   reset(): void { this.links = this.required = this.initial; }
 
-  expand(required: Links, siblings: Links = []): void {
+  expand(required: Links, siblings: Links = []): boolean {
     const next = mergeLinks(this.required, required, this.setMode);
     if (this.setMode) checkLinkBudget(next, this.scope);
+    const grew = this.setMode && next.length > this.required.length;
     this.links = this.enabled ? this.includeSiblings(next, siblings) : next;
     this.required = next;
+    return grew;
   }
 
   private includeSiblings(required: Links, siblings: Links): Links {

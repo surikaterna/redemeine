@@ -94,12 +94,12 @@ export function evidence(aggregateId: string, from: 'projection' | 'snapshot', p
     seedGeneration: 'producer-g1', position };
 }
 
-export interface Backend {
-  store(): ProjectionSourceCommitStorePort<State>;
+export interface Backend<TState = State> {
+  store(): ProjectionSourceCommitStorePort<TState>;
   history(): Promise<readonly ProjectionChangesRecord[]>;
 }
 
-export function fixtureRuntime<TDefinition extends ProjectionCommitRegistryInput<State>['definition']>(backend: Backend, fixture: { definition: TDefinition;
+export function fixtureRuntime<TState, TDefinition extends ProjectionCommitRegistryInput<TState>['definition']>(backend: Backend<TState>, fixture: { definition: TDefinition;
   reader: JoinSeedReader }, recording = true) {
   const coverage = new Map<string, number>();
   const m = manifest('seed-queue');

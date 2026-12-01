@@ -23,20 +23,21 @@ import { runJoinSeedRabbit } from './realJoinSeedRabbit';
 import { plannedSeedReadLimit } from './joinSeedReadLimit';
 import { staleSeedExpansion } from './joinSeedExpansionLimit';
 import { reattachSeededEdge } from './joinSeedReattach';
+import { retainedFanout, type RetainedFanoutState } from './joinSeedRetainedFanout';
 import { seedDiscoveryProgress } from './joinSeedDiscoveryProgress';
 import { seedHandlerOrdering } from './joinSeedHandlerOrdering';
 import { seedSiblingOrdering } from './joinSeedSiblingOrdering';
 import { inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership } from './joinSeedReviewBoundaries';
 
-function memory(): Backend {
-  const store = new InMemoryProjectionStore<State>();
+function memory<TState = State>(): Backend<TState> {
+  const store = new InMemoryProjectionStore<TState>();
   return { store: () => store, history: async () => store.getProjectionChanges() };
 }
 
-function mongo(db: Db, client: MongoClient): Backend {
+function mongo<TState = State>(db: Db, client: MongoClient): Backend<TState> {
   const changes = db.collection<MongoProjectionChangesRecord>('changes');
   const store = () => new MongoProjectionStore({
-    collection: db.collection<ProjectionDocumentRecord<State>>('boards'),
+    collection: db.collection<ProjectionDocumentRecord<TState>>('boards'),
     joinMembershipCollection: db.collection<ProjectionJoinMembershipRecord>('memberships'),
     linkCollection: db.collection('legacy_scalar'), dedupeCollection: db.collection('progress'),
     changeCollection: changes, mongoClient: client
@@ -44,6 +45,14 @@ function mongo(db: Db, client: MongoClient): Backend {
   return { store, history: async () => (await changes.find({ kind: 'projection_changes' }).toArray())
     .map(decodeMongoProjectionChangesReceipt)
     .filter((entry) => entry.kind === 'projection_changes') };
+}
+
+async function retainedFanoutCases(backend: () => Backend<RetainedFanoutState>, mongo: boolean) {
+  for (const compatibility of [false, true]) {
+    for (const kind of ['iso', 'date', 'date-occ'] as const) {
+      await retainedFanout(backend(), compatibility, mongo, kind);
+    }
+  }
 }
 
 async function allCases(backend: () => Backend, client?: MongoClient) {
@@ -175,6 +184,7 @@ async function latestAggregateSnapshot(db: Db, client: MongoClient) {
 }
 
 async function main() {
+  await retainedFanoutCases(memory, false);
   await allCases(memory);
   console.log('Join initialization: in-memory scenarios passed.');
   const uri = process.env.REDEMEINE_MONGO_URI;
@@ -190,6 +200,7 @@ async function main() {
   }
   try {
     mongoVersion = (await client.db('admin').command({ buildInfo: 1 })).version;
+    await retainedFanoutCases(() => mongo(db(), client), true);
     await allCases(() => mongo(db(), client), client);
     await rollback(db(), client);
     await coherentProducer(db(), client);

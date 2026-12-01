@@ -19,7 +19,7 @@ import { linksByKey, planSetRouting, routeEvent, routingLinkRequests, type SetRo
 import { reduceProjectionSourceCommit, type ProjectionReductionResult, type ProjectionStateValidation } from './projectionCommitReducer';
 import type { ProjectionLaneScheduler } from './targetLaneScheduler';
 import { collectSetTargets, observedMemberships } from './joinMembershipReduction';
-import { checkLinkBudget, ProjectionSnapshotDiscovery } from './projectionSnapshotDiscovery';
+import { checkLinkBudget, ExtraDiscoveryTime, ProjectionSnapshotDiscovery } from './projectionSnapshotDiscovery';
 import {
   checkDeferredReceipt, exactReceipt, failed, hasNativeSnapshots, loadFailure, loadSnapshot,
   recordsReliableReceipt, replayOutcome, resolveMembershipReadFailure
@@ -323,11 +323,15 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
   const discovery = new ProjectionSnapshotDiscovery(initialLinks, { name: options.definition.name, generation: options.generation },
     Boolean(setPlan), Boolean(seeds));
   const expansionBudget = (commit.events.length * 2) + 2;
-  let maxAttempts = options.maxConflictRetries + expansionBudget + (seeds ? MAX_JOIN_SEED_READS + 1 : 0);
-  let conflicts = 0;
+  let allowance = options.maxConflictRetries + expansionBudget + (seeds ? MAX_JOIN_SEED_READS + 1 : 0);
+  const extraDiscovery = new ExtraDiscoveryTime();
+  let conflicts = 0, attempt = 0, ordinaryPasses = 0;
   let readSet: ProjectionSourceCommitSnapshot<TState> | undefined;
   let reuse = true;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  while (ordinaryPasses < allowance) {
+    attempt += 1;
+    ordinaryPasses += 1;
+    const startedAt = setPlan && attempt >= allowance ? performance.now() : undefined;
     const reused = readSet !== undefined;
     let outcome = await executeAttempt(options, commit, targets, discovery, attempt, setPlan, confirmCapacity,
       discovery.links.length > initialLinks.length, seeds, readSet);
@@ -335,14 +339,14 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
     if (outcome.kind === 'retry_without_siblings') {
       // Speculative lookups must not take precedence over an earlier real callback or failure.
       discovery.withoutSiblings();
-      maxAttempts += 1;
+      allowance += 1;
       continue;
     }
     if (outcome.kind === 'read_seeds') {
       const loaded = seeds!.loaded.size;
       const decision = await resumeSeedRead(options, commit, seeds!, outcome.inputs, attempt, reused);
       // Each newly acquired input can expose another membership discovery, independently of OCC.
-      maxAttempts += seeds!.loaded.size - loaded;
+      allowance += seeds!.loaded.size - loaded;
       if (!decision) {
         if (reuse) readSet = outcome.readSet;
         continue;
@@ -356,7 +360,11 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
     }
     if (outcome.kind === 'expand') {
       try {
-        discovery.expand(outcome.reduction.links, outcome.reduction.siblingLinks);
+        if (discovery.expand(outcome.reduction.links, outcome.reduction.siblingLinks)) {
+          // Each epoch grows only up to the validated key/byte cap. Optional probes earn nothing.
+          if (!extraDiscovery.charge(startedAt)) return failed('transient', 'Additional membership discovery time exhausted.', attempt);
+          ordinaryPasses -= 1;
+        }
         for (const target of outcome.reduction.targetIds) targets.add(target);
         continue;
       } catch (error) {
@@ -373,7 +381,7 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
     if (outcome.kind === 'confirm_capacity') {
       confirmCapacity = true;
       reuse = false;
-      maxAttempts += expansionBudget;
+      allowance += expansionBudget;
       targets.clear();
       discovery.reset();
       continue;
@@ -385,8 +393,8 @@ async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorO
       discovery.reset();
       targets.clear();
       confirmCapacity = false;
-      maxAttempts += expansionBudget;
+      allowance += expansionBudget;
     }
   }
-  return failed('conflict', 'projection retry limit exhausted', options.maxConflictRetries + 1);
+  return failed('transient', 'Projection replan budget exhausted without sufficient membership progress.', attempt);
 }
