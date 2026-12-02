@@ -10,8 +10,8 @@ import {
   type ProjectionSourceEvent,
   isProjectionGreenfieldIdentifier,
   JoinTurnBudget,
-  projectionGreenfieldMemberKey,
-  selectJoinCandidates
+  normalizeJoinCandidateResult,
+  projectionGreenfieldMemberKey
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
 import { handlerCandidates, sourceEventToProjectionEvent } from './projectionCommitRouting';
@@ -85,7 +85,7 @@ export function normalizeGreenfieldRegistry<T>(definitions: readonly ProjectionC
 }
 
 function directTargets<T>(definition: GreenfieldDefinition<T>, event: ProjectionEvent): readonly string[] {
-  const result = definition.definition.identity(structuredClone(event));
+  const result = definition.definition.identity(event);
   requireSynchronousResult(result, 'identity');
   if (typeof result === 'string') return [result];
   if (!Array.isArray(result)) throw new Error('Projection identity must return target IDs synchronously.');
@@ -104,13 +104,15 @@ function planGreenfieldEvent<T>(
   const key = handlerCandidates(source.type, source.aggregateType).find((key) => Object.hasOwn(stream.handlers, key));
   const handler = key && stream.handlers[key];
   if (!key || !handler) return undefined;
-  const event = sourceEventToProjectionEvent(source);
+  // The coordinator owns a deeply frozen commit; only the shallow callback wrapper is new.
+  const event = Object.freeze(sourceEventToProjectionEvent(source));
   if (direct) return { event, source, handler, candidates: directTargets(registration, event) };
   const binding = { aggregateType: source.aggregateType, aggregateId: source.aggregateId };
   const memberKey = projectionGreenfieldMemberKey(scope, binding);
   memberships.set(memberKey, binding);
   const selectors = join?.candidateSelectors;
-  const candidates = selectJoinCandidates(event, selectors && Object.hasOwn(selectors, key) ? selectors[key] : undefined, budget);
+  const selector = selectors && Object.hasOwn(selectors, key) ? selectors[key] : undefined;
+  const candidates = normalizeJoinCandidateResult(selector?.(event), budget);
   return { event, source, handler, memberKey, candidates };
 }
 

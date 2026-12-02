@@ -76,7 +76,7 @@ function applyVisit<T>(
 ): void {
   const { eventIndex } = route.source;
   const staged = stageContext(definition, id, eventIndex);
-  const event = structuredClone(route.event);
+  const { event } = route;
   const before = view.state;
   let capture: ReturnType<typeof captureProjectionSourceEvent<T>>;
   try {

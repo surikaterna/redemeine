@@ -66,6 +66,7 @@ function definitionResult<T>(entry: GreenfieldDefinition<T>, outcome: Definition
  * admission; after unresolved, it must not dispatch again without definitive store resolution.
  * Identities, selectors, initializers, handlers and hooks must be synchronous, deterministic
  * and side-effect-free outside staged draft/context edits. A plan may never be published.
+ * The event envelope, payload and metadata received by callbacks are immutable.
  */
 export function createGreenfieldProjectionCommitCoordinator<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionCommitCoordinatorOptions<TStates>
