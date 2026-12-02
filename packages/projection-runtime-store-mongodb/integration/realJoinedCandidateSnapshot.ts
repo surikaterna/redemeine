@@ -187,6 +187,9 @@ async function observeSkewRace(ctx: ReturnType<typeof fixture>, client: MongoCli
 async function checkWriteSkew(db: Db, client: MongoClient, recording: boolean) {
   const name = `skew_${recording}`;
   const ctx = fixture(db, client, name);
+  // Both writers must contend on document keys, not on implicit collection creation.
+  await Promise.all([ctx.views, ctx.options.joinMembershipCollection, ctx.options.changeCollection]
+    .map(({ collectionName }) => db.createCollection(collectionName)));
   const a = request(name, 'left', 'A', 'B');
   const b = request(name, 'right', 'B', 'A');
   const { writeA, writeB, commands } = await observeSkewRace(ctx, client, a, b, recording);
