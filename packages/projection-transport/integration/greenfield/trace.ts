@@ -74,6 +74,7 @@ function commandEvidence(capture: Capture, db: string, writeSeen: boolean, wire?
     : replySize(end.reply as Document, viewFind);
   return {
     namespace: `${databaseName}.${collection}`, collection, command: commandName, roles,
+    transactional: command.autocommit === false,
     writeItems: items.length, requestBsonBytes: exchange?.request.bsonBytes ?? BSON.calculateObjectSize(command), replyBsonBytes: bytes,
     fullViewReadBsonBytes: retainedRows, requestMongoWireBytes: exchange?.request.bytes ?? 0, replyMongoWireBytes: exchange?.reply?.bytes ?? 0
   };
@@ -169,6 +170,10 @@ export function requireCommands(sample: Sample, expected: readonly string[]) {
   const actual = sample.commands.map(({ collection, command, roles, writeItems }) =>
     `${collection}.${command}:${Object.keys(roles).sort().map((key) => `${key}=${roles[key]}`).join(',')}/${writeItems}`);
   assert.deepEqual(actual, expected);
+  const snapshot = expected.includes('$cmd.commitTransaction:read-proof=1/0');
+  for (const command of sample.commands) {
+    if (command.command === 'find') assert.equal(command.transactional, snapshot, 'Decision read transaction scope');
+  }
 }
 
 export function summary(samples: readonly Sample[]) {
