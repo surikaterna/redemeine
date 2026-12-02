@@ -21,6 +21,7 @@ export interface GreenfieldProjectionServiceOptions<TStates extends readonly unk
   /** One pre-provisioned permanent local directory for these exclusive namespaces, not per process. */
   readonly ownerDirectory: string;
   readonly rabbitUrl: string;
+  /** Named replica-set discovery URI (`replicaSet` required; no direct or load-balanced connection). */
   readonly mongoUri: string;
   readonly database: string;
   readonly engineCollection?: string;
@@ -186,7 +187,7 @@ export async function openGreenfieldProjectionService<const TStates extends read
   let client: MongoClient | undefined;
   try {
     client = openMongo(mongoUri, observeMongo);
-    const store = new MongoGreenfieldProjectionStore({
+    const store = MongoGreenfieldProjectionStore.forExclusiveSerializedOwner({
       client, database, ...(engineCollection !== undefined && { engineCollection }), ...(timeoutMS !== undefined && { timeoutMS }),
       projections: definitions.map(({ definition, generation, viewCollection, projectionChanges }) => ({
         projectionName: definition.name, projectionGeneration: generation, viewCollection,

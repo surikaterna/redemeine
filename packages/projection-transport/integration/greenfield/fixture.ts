@@ -46,12 +46,13 @@ export async function awaitEvidence<T>(check: () => T | undefined | Promise<T | 
   throw new Error(`Timed out: ${label}`);
 }
 
-export function wire(sequence: number, event: string, payload: ProjectionJsonObject = {}, primary = false) {
+export function wire(sequence: number, event: string, payload: ProjectionJsonObject = {}, primary = false, aggregateId?: string) {
   const binding = primary ? SAIL : ORDER;
   const id = randomUUID();
   return { id, body: Buffer.from(JSON.stringify({
     id, partitionId: PARTITION, streamId: primary ? SAIL_SOURCE : ORDER_SOURCE, commitSequence: sequence,
-    events: [{ ...binding, id: randomUUID(), version: sequence, type: event, payload, timestamp: '2026-12-02T00:00:00Z' }]
+    events: [{ ...binding, ...(aggregateId !== undefined && { aggregateId }), id: randomUUID(),
+      version: sequence, type: event, payload, timestamp: '2026-12-02T00:00:00Z' }]
   })) };
 }
 

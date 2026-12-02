@@ -11,13 +11,14 @@ const engine = (op: string, members: number, cursors = 0) => {
 const proof = '$cmd.commitTransaction:read-proof=1/0';
 const commit = '$cmd.commitTransaction:write-commit=1/0';
 const receipt = 'changes.insert:history=1/1';
+export const epochFence = 'engine.find:epoch=1/0';
 
 export function gates([placement, history]: Mode) {
   const inline = placement === 'in_document';
   const cursors = (n: number) => inline ? [] : [engine('find', 0, n)];
   const snapshot = (n: number, joined: boolean) => [
     ...(joined ? [engine('find', 1)] : []), view('find', n), ...cursors(n),
-    ...(joined || !inline ? [proof] : [])
+    ...(!joined && !inline ? [proof] : [])
   ];
   const writes = (n: number, edit?: 'replace' | 'clear') => [
     view('update', n, inline),
@@ -27,7 +28,7 @@ export function gates([placement, history]: Mode) {
     ...(!inline || history || edit || n > 1 ? [commit] : [])
   ];
   const attach = (replacement: boolean) => [view('find', 1), ...cursors(1), engine('find', 1),
-    ...(replacement ? ['views.find:view-existence=1/0'] : []), proof, ...writes(1, 'replace')];
+    ...(replacement ? ['views.find:view-existence=1/0'] : []), ...writes(1, 'replace')];
   return {
     direct: [...snapshot(1, false), ...writes(1)],
     duplicate: snapshot(1, false),
@@ -35,7 +36,7 @@ export function gates([placement, history]: Mode) {
     replace: attach(true),
     single: [...snapshot(1, true), ...writes(1)],
     clear: [...snapshot(1, true), ...writes(1, 'clear')],
-    empty: [engine('find', 1), proof],
+    empty: [engine('find', 1)],
     sailing: [...snapshot(3, true), ...writes(3, 'replace')],
     newRecipient: [...snapshot(3, true), ...writes(1, 'replace')],
     duplicateSailing: snapshot(2, true)

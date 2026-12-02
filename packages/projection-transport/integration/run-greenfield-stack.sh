@@ -54,5 +54,5 @@ REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION" GREENFIELD_TEST_DIRECTORY="$WO
 GREENFIELD_MEASURED="${GREENFIELD_MEASURED:-100}" GREENFIELD_RECEIPT="$RECEIPT" GREENFIELD_REVISION="$(git rev-parse HEAD)" GREENFIELD_STRACE="$STRACE" \
 GREENFIELD_DIRTY="$(if [[ -n "$(git status --porcelain)" ]]; then printf true; else printf false; fi)" \
   timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/greenfield/realGreenfieldStack.ts
-printf 'PR #183 receipt: %s\n' "$RECEIPT"
+printf 'Greenfield receipt: %s\n' "$RECEIPT"
 sha256sum "$RECEIPT"

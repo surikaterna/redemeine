@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { BSON, type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, type Document } from 'mongodb';
+import { BSON, type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, type Document, Timestamp } from 'mongodb';
 import type { GreenfieldMongoObservers, LeanRabbitDeliveryTiming } from '../../src/greenfield';
 import type { RabbitSettlementEvent } from '../../src/rabbitWorker';
 import type { MongoWire } from './mongoWire';
@@ -57,7 +57,10 @@ function commandEvidence(capture: Capture, db: string, writeSeen: boolean, wire?
     assert.equal(command.writeConcern.w, 'majority');
     assert.equal(command.writeConcern.j, true);
   }
-  if (commandName === 'find' && command.autocommit !== false) assert.equal(command.readConcern.level, 'majority');
+  if (commandName === 'find' && command.autocommit !== false) {
+    assert.equal(command.readConcern.level, roles.epoch ? 'linearizable' : 'majority');
+    assert.equal(command.$readPreference?.mode ?? 'primary', 'primary');
+  }
   const viewFind = collection.startsWith('views') && commandName === 'find' && !command.projection;
   const exchange = wire?.exchanges.get(requestId);
   if (wire) {
@@ -69,6 +72,7 @@ function commandEvidence(capture: Capture, db: string, writeSeen: boolean, wire?
     : replySize(end.reply as Document, viewFind);
   return {
     namespace: `${databaseName}.${collection}`, collection, command: commandName, roles,
+    transactional: command.autocommit === false,
     writeItems: items.length, requestBsonBytes: exchange?.request.bsonBytes ?? BSON.calculateObjectSize(command), replyBsonBytes: bytes,
     fullViewReadBsonBytes: retainedRows, requestMongoWireBytes: exchange?.request.bytes ?? 0, replyMongoWireBytes: exchange?.reply?.bytes ?? 0
   };
@@ -77,6 +81,7 @@ function commandEvidence(capture: Capture, db: string, writeSeen: boolean, wire?
 function markRoles(collection: string, command: string, body: Document, items: Document[], writeSeen: boolean, add: (role: string) => void) {
   if (collection === '$cmd') return add(writeSeen ? 'write-commit' : 'read-proof');
   if (collection === 'engine') {
+    if (command === 'find' && body.filter._id === '__greenfield_causal_epoch__') return add('epoch');
     const keys = command === 'find' ? ids(body.filter) : items.map(({ q }) => q._id as string);
     for (const key of keys) add(engineRole(key));
     return;
@@ -100,6 +105,8 @@ export class Trace {
   readonly commands = new Map<string, Capture>();
   readonly settled: { event: RabbitSettlementEvent; timing: LeanRabbitDeliveryTiming }[] = [];
   wire?: MongoWire;
+  private operationTime?: Timestamp;
+  private ownerSession?: Uint8Array;
 
   readonly onSettlement = (timing: LeanRabbitDeliveryTiming) => {
     this.settled.push({ event: timing.event, timing });
@@ -127,11 +134,31 @@ export class Trace {
     const commands = this.drain().map((entry) => {
       assert(entry.at >= timing.received && entry.at <= timing.settlementCall, 'Unexpected owner Mongo I/O outside delivery');
       const evidence = commandEvidence(entry, db, writeSeen, this.wire);
+      this.requireCausalContinuity(entry, !!evidence.roles.epoch);
       writeSeen ||= evidence.writeItems !== 0;
       return evidence;
     });
     assert.equal(this.wire?.exchanges.size ?? 0, 0, 'Unlisted application traffic on the Mongo wire');
     return { ms: timing.settlementCall - timing.received, rabbitBodyBytes: timing.bodyBytes, commands };
+  }
+
+  private requireCausalContinuity({ start, end }: Capture, epoch: boolean) {
+    const { lsid, readConcern } = start.command;
+    if (!epoch) {
+      assert(lsid);
+      const identity = BSON.serialize(lsid);
+      this.ownerSession ??= identity;
+      assert.deepEqual(identity, this.ownerSession, 'read/write owner must reuse its explicit session');
+      if (this.operationTime && readConcern) {
+        assert(readConcern.afterClusterTime instanceof Timestamp && readConcern.afterClusterTime.greaterThanOrEqual(this.operationTime),
+          `Missing causal floor for ${start.commandName}`);
+      }
+    } else assert.equal(readConcern.afterClusterTime, undefined);
+    if (end && 'reply' in end) {
+      const { operationTime: time } = end.reply as Document;
+      assert(time instanceof Timestamp);
+      if (!this.operationTime || time.greaterThan(this.operationTime)) this.operationTime = time;
+    }
   }
 }
 
@@ -141,6 +168,10 @@ export function requireCommands(sample: Sample, expected: readonly string[]) {
   const actual = sample.commands.map(({ collection, command, roles, writeItems }) =>
     `${collection}.${command}:${Object.keys(roles).sort().map((key) => `${key}=${roles[key]}`).join(',')}/${writeItems}`);
   assert.deepEqual(actual, expected);
+  const snapshot = expected.includes('$cmd.commitTransaction:read-proof=1/0');
+  for (const command of sample.commands) {
+    if (command.command === 'find') assert.equal(command.transactional, snapshot, 'Decision read transaction scope');
+  }
 }
 
 export function summary(samples: readonly Sample[]) {
