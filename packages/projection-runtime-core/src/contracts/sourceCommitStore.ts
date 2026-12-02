@@ -1,4 +1,4 @@
-import type { ProjectionSourceCommit } from './sourceCommit';
+import { isCanonicalProjectionUuid, type ProjectionSourceCommit } from './sourceCommit';
 import { assertJoinIdentifier, JoinTurnBudget, type ProjectionJoinMembership, type ProjectionJoinMembershipFence, validateJoinMembershipFences } from './joinMembership';
 import type { ProjectionUuidBase64Url22 } from './uuidCodec';
 import {
@@ -77,6 +77,8 @@ export interface CommitProjectionSourceCommitRequest<TState = unknown> {
   version: 1;
   /** Coordinator-managed set turns require the originating store's exact read snapshot at commit. */
   mode: 'atomic-all' | 'atomic-all-joined-witnessed';
+  /** Opaque identity of the exact snapshot read used by the reducer. Required only in witnessed mode. */
+  readonly joinedCommitReadId?: string;
   projectionName: string;
   projectionGeneration: string;
   commit: ProjectionSourceCommit;
@@ -140,10 +142,13 @@ export interface ProjectionSourceCommitStorePort<TState = unknown> {
 export function validateCommitProjectionSourceCommitRelationships<TState>(
   request: CommitProjectionSourceCommitRequest<TState>
 ): string | null {
-  const allowed = ['version', 'mode', 'projectionName', 'projectionGeneration', 'commit', 'finalDocuments', 'stagedLinks', 'progress', 'additionalWrites', 'validateStateChanges', 'joinMembershipFences', 'absentCandidateDocumentIds'];
+  const allowed = ['version', 'mode', 'projectionName', 'projectionGeneration', 'commit', 'finalDocuments', 'stagedLinks', 'progress', 'additionalWrites', 'validateStateChanges', 'joinMembershipFences', 'absentCandidateDocumentIds', 'joinedCommitReadId'];
   if (Object.keys(request).some((key) => !allowed.includes(key))) return 'unsupported source commit request fields';
   if (request.mode !== 'atomic-all' && request.mode !== 'atomic-all-joined-witnessed') return 'unsupported source commit mode';
-  if (request.mode === 'atomic-all-joined-witnessed' && request.joinMembershipFences === undefined) return 'Witnessed commits require set-v1 membership fences.';
+  if (request.mode === 'atomic-all-joined-witnessed') {
+    if (request.joinMembershipFences === undefined) return 'Witnessed commits require set-v1 membership fences.';
+    if (!isCanonicalProjectionUuid(request.joinedCommitReadId)) return 'Witnessed commits require an original read identity.';
+  } else if (request.joinedCommitReadId !== undefined) return 'Read identity requires witnessed commit mode.';
   if (request.validateStateChanges !== undefined && request.validateStateChanges !== true) return 'invalid state validation flag';
   if (request.joinMembershipFences !== undefined) {
     if (request.stagedLinks.length || request.progress.strategy === 'in_document') return 'Join membership sets cannot use scalar links or in_document.';
@@ -237,8 +242,10 @@ export interface ProjectionSourceCommitSnapshot<TState = unknown> {
   joinMemberships?: readonly ProjectionJoinMembership[];
   /** The originating adapter participates in atomic candidate absence fencing, including on fallback commits. */
   joinCandidateAbsenceCapability?: 'atomic-absence-v1';
-  /** The store enforces original read evidence for atomic-all-joined-witnessed commits. */
-  joinedCommitEvidenceCapability?: 'required-original-v1';
+  /** The store enforces that atomic-all-joined-witnessed commits are bound to their exact originating read. */
+  joinedCommitEvidenceCapability?: 'read-bound-original-v2';
+  /** A new opaque identity for each successful set snapshot, even for repeated reads of the same turn. */
+  readonly joinedCommitReadId?: string;
   ownRecordSequence: number | null;
   changeReceipt?: ProjectionChangesReceiptStatus;
 }

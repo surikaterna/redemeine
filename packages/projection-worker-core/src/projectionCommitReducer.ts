@@ -12,7 +12,7 @@ import type {
   ProjectionUuidBase64Url22
 } from '@redemeine/projection-runtime-core';
 import {
-  captureProjectionSourceEvent, isCertifiedProjectionSnapshotJson, isNativeProjectionCaptureSnapshot, isOwnedProjectionState, isPortableProjectionChangeJson,
+  captureProjectionSourceEvent, isCanonicalProjectionUuid, isCertifiedProjectionSnapshotJson, isNativeProjectionCaptureSnapshot, isOwnedProjectionState, isPortableProjectionChangeJson,
   joinMembershipKey, MISSING_PROJECTION_CHANGES_HISTORY, ProjectionJoinCapacityError, ProjectionJoinMembershipValidationError,
   projectionUuidToBase64Url22, sealProjectionCaptureRequest
 } from '@redemeine/projection-runtime-core';
@@ -46,6 +46,7 @@ interface ReductionState<TState> {
   touched: Set<string>;
   links: Map<string, RoutingLinkState>;
   memberships?: JoinMembershipStaging;
+  joinedCommitReadId?: string;
   setEvents?: readonly (SetRoutingEntry<TState> | null)[];
   membershipReads: Set<string>;
   snapshotTargets: ReadonlyMap<string, ProjectionSourceCommitSnapshot<TState>['targets'][number]>;
@@ -313,6 +314,7 @@ function createRequest<TState>(
   return sealProjectionCaptureRequest({
     version: 1, mode: reduction.memberships ? 'atomic-all-joined-witnessed' : 'atomic-all',
     projectionName: definition.name, projectionGeneration: generation,
+    ...(reduction.joinedCommitReadId ? { joinedCommitReadId: reduction.joinedCommitReadId } : {}),
     commit, finalDocuments, stagedLinks: [...reduction.stagedLinks.values()],
     ...(reduction.memberships ? { joinMembershipFences: membershipFences(
       [...reduction.membershipReads].sort().map((key) => reduction.memberships!.rows.get(key)!)) } : {}),
@@ -365,11 +367,14 @@ export function reduceProjectionSourceCommit<TState>(
     return projectionChanges !== undefined
       ? { status: 'terminal', reason: MISSING_PROJECTION_CHANGES_HISTORY } : { status: 'deduplicated' };
   }
+  const joinedCommitReadId = setRouting ? snapshot.joinedCommitReadId : undefined;
+  if (setRouting && !isCanonicalProjectionUuid(joinedCommitReadId)) return { status: 'terminal', reason: 'Joined commit requires an original read identity.' };
   const sourceKey = projectionUuidToBase64Url22(commit.streamId);
   const reduction: ReductionState<TState> = {
     documents: new Map(), touched: new Set(), links: linksByKey(snapshot.links), stagedLinks: new Map(),
     snapshotTargets: new Map(snapshot.targets.map((target) => [target.targetDocumentId, target])),
     membershipReads: new Set(),
+    ...(joinedCommitReadId ? { joinedCommitReadId } : {}),
     ...(setRouting ? { memberships: new JoinMembershipStaging(setRouting.memberships), setEvents: setRouting.events } : {}),
     missingTargets: new Set(), missingLinks: new Map(),
     ...(isNativeProjectionCaptureSnapshot(snapshot) ? { nativeSnapshot: snapshot } : {}),

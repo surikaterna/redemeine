@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   isCanonicalProjectionUuid, JoinTurnBudget, joinMembershipKey, projectionUuidToBase64Url22,
@@ -102,7 +103,6 @@ async function readDiscoveredSourceSnapshot<TState>(
   return {
     snapshot: { targets: entries.map(([id, row]) => documentTarget(id, row)), links: [], joinMemberships, ownRecordSequence,
       joinCandidateAbsenceCapability: 'atomic-absence-v1',
-      joinedCommitEvidenceCapability: 'required-original-v1',
       ...(changeReceipt ? { changeReceipt } : {}) },
     rows: new Map(entries),
     ...(ownRecord?.v2WriteId !== undefined ? { ownWriteId: ownRecord.v2WriteId } : {})
@@ -140,8 +140,7 @@ export async function readMongoSourceSnapshot<TState>(
     : null;
   const targets = entries.map(([id, row]) => documentTarget(id, row));
   const snapshot = { targets, links, ownRecordSequence: ownRecord?.commitSequence ?? null,
-    ...(joinMemberships ? { joinMemberships, joinCandidateAbsenceCapability: 'atomic-absence-v1' as const,
-      joinedCommitEvidenceCapability: 'required-original-v1' as const } : {}) };
+    ...(joinMemberships ? { joinMemberships, joinCandidateAbsenceCapability: 'atomic-absence-v1' as const } : {}) };
   const changeReceipt = needsReceipt(request, snapshot) ? await readSnapshotChangeReceipt(request, options.changeCollection, session) : undefined;
   return { snapshot: { ...snapshot, ...(changeReceipt ? { changeReceipt } : {}) }, rows: new Map(entries),
     ...(ownRecord?.v2WriteId !== undefined ? { ownWriteId: ownRecord.v2WriteId } : {}) };
@@ -175,6 +174,10 @@ export function protectSourceSnapshot<TState>(
 ): NativeSourceSnapshot<TState> | undefined {
   const captureEligible = request.prepareSourceCommit === true && [...loaded.rows.values()].every(canCaptureRow);
   if (!captureEligible && !request.joinMembership) return undefined;
+  if (request.joinMembership) {
+    loaded.snapshot.joinedCommitEvidenceCapability = 'read-bound-original-v2';
+    Object.defineProperty(loaded.snapshot, 'joinedCommitReadId', { value: randomUUID(), enumerable: true });
+  }
   const rows = new Map([...loaded.rows].map(([id, row]) => [id, row ? {
     ...row, ...(Object.hasOwn(row, 'checkpoint') ? { checkpoint: structuredClone(row.checkpoint!) } : {})
   } : null]));
@@ -189,6 +192,7 @@ export function protectSourceSnapshot<TState>(
 
 export function matchesSourceSnapshot<TState>(request: CommitProjectionSourceCommitRequest<TState>, loaded: NativeSourceSnapshot<TState>): boolean {
   const scope = loaded.request;
+  if (request.mode === 'atomic-all-joined-witnessed' && request.joinedCommitReadId !== loaded.snapshot.joinedCommitReadId) return false;
   if (request.projectionName !== scope.projectionName || request.projectionGeneration !== scope.projectionGeneration
     || Boolean(request.joinMembershipFences) !== Boolean(scope.joinMembership)
     || request.progress.strategy !== scope.progressStrategy

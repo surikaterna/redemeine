@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { joinMembershipKey, type CommitProjectionSourceCommitRequest, type LoadProjectionSourceCommitSnapshotRequest,
   type ProjectionSourceCommitSnapshot } from '@redemeine/projection-runtime-core';
 import type { StoredDocument } from './storedDocument';
@@ -8,14 +9,15 @@ export function observeJoinedCommit<T>(scope: LoadProjectionSourceCommitSnapshot
   documents: Documents<T>) {
   const targets = new Map(snapshot.targets.map(({ targetDocumentId }) => [targetDocumentId, documents.get(targetDocumentId)]));
   const memberships = new Map(snapshot.joinMemberships?.map((row) => [joinMembershipKey(row.aggregateType, row.aggregateId), row.revision]));
-  return { scope: structuredClone(scope), targets, memberships };
+  return { readId: randomUUID(), scope: structuredClone(scope), targets, memberships };
 }
 
 export type JoinedCommitEvidence<T> = ReturnType<typeof observeJoinedCommit<T>>;
 
 export function matchesJoinedCommit<T>(request: CommitProjectionSourceCommitRequest<T>, evidence: JoinedCommitEvidence<T>): boolean {
   const { scope, targets, memberships } = evidence;
-  if (scope.projectionName !== request.projectionName || scope.projectionGeneration !== request.projectionGeneration
+  if (request.joinedCommitReadId !== evidence.readId
+    || scope.projectionName !== request.projectionName || scope.projectionGeneration !== request.projectionGeneration
     || scope.progressStrategy !== request.progress.strategy
     || (request.progress.strategy === 'own_record' && scope.sourceId !== request.progress.source.sourceId)) return false;
   if (request.additionalWrites && request.progress.strategy !== 'none') {

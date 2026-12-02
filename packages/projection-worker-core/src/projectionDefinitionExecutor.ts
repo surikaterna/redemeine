@@ -197,7 +197,7 @@ async function executeAttempt<TState>(
     }
     const replay = replayOutcome(options, commit, snapshot, attempt, native);
     if (replay) return { kind: 'done', outcome: replay };
-    if (setPlan && snapshot.joinedCommitEvidenceCapability !== 'required-original-v1') return { kind: 'done', outcome:
+    if (setPlan && snapshot.joinedCommitEvidenceCapability !== 'read-bound-original-v2') return { kind: 'done', outcome:
       await checkDeferredReceipt(options, commit, attempt) ?? failed('terminal', 'Store does not support required joined commit evidence.', attempt) };
     return reduceAttempt(options, commit, snapshot, targets, links, { attempt, setPlan, confirmCapacity, native, expandedLinks });
   });

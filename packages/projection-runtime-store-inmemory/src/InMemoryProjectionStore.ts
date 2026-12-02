@@ -78,10 +78,11 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>> {
     const snapshot = loadV2Snapshot(request, this.documents, this.v2);
-    if (request.joinMembership) {
-      snapshot.joinedCommitEvidenceCapability = 'required-original-v1';
-      this.joinedEvidence.set(snapshot, observeJoinedCommit(request, snapshot, this.documents));
-    }
+    if (!request.joinMembership) return snapshot;
+    const evidence = observeJoinedCommit(request, snapshot, this.documents);
+    snapshot.joinedCommitEvidenceCapability = 'read-bound-original-v2';
+    Object.defineProperty(snapshot, 'joinedCommitReadId', { value: evidence.readId, enumerable: true });
+    this.joinedEvidence.set(snapshot, evidence);
     return snapshot;
   }
 

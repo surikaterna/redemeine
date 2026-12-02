@@ -92,6 +92,10 @@ test('expansion and an OCC conflict discard the prepared routing snapshot withou
   expect(select).toHaveBeenCalledTimes(1);
   expect(load.mock.calls.map(([r]) => [r.joinedTargetDiscovery !== undefined, r.links.map(({ aggregateId }) => aggregateId)]))
     .toEqual([[true, [orderId]], [false, [orderId, 'new-order']], [false, [orderId]], [false, [orderId]], [false, [orderId, 'new-order']]]);
+  const [first, retry] = write.mock.calls;
+  expect(first?.[0].joinedCommitReadId).toBe(first?.[1]?.joinedCommitReadId);
+  expect(retry?.[0].joinedCommitReadId).toBe(retry?.[1]?.joinedCommitReadId);
+  expect(retry?.[0].joinedCommitReadId).not.toBe(first?.[0].joinedCommitReadId);
   expect((await snapshot(native, source, ['A'])).targets[0]?.state?.visits).toEqual(['routed']);
 });
 
@@ -126,15 +130,23 @@ test('a set-v1 store without negotiated absence support cannot receive an unsafe
   expect(write).not.toHaveBeenCalled();
 });
 
-test.each([true, false])('joined forwarding requires the original snapshot, forwarded=%s', async (forward) => {
+test.each(['original', 'missing', 'second-read'] as const)('joined forwarding requires the original snapshot: %s', async (evidence) => {
   const { options, load, native, write } = fixture();
-  write.mockImplementation((request, observed) => native.commitProjectionSourceCommit(request, forward ? observed : undefined));
+  const forward = evidence === 'original';
+  write.mockImplementation(async (request, observed) => {
+    if (evidence !== 'second-read') return native.commitProjectionSourceCommit(request, forward ? observed : undefined);
+    const later = await load.getMockImplementation()!(load.mock.calls[0]![0]);
+    expect(later.joinedCommitReadId).toBeDefined();
+    expect(later.joinedCommitReadId).not.toBe(observed?.joinedCommitReadId);
+    return native.commitProjectionSourceCommit(request, later);
+  });
   const source = randomUUID();
   const result = await executeProjectionDefinition({ ...options, projectionChanges: 'views' },
     turn(source, 0, orderId, [[routed, { targets: ['A'], to: 'A' }]]));
   expect(result).toMatchObject(forward ? { status: 'committed' }
     : { status: 'terminal', reason: 'Joined commit requires the original snapshot from this store.' });
   expect(write.mock.calls[0]?.[0].mode).toBe('atomic-all-joined-witnessed');
+  expect(write.mock.calls[0]?.[0].joinedCommitReadId).toBe(write.mock.calls[0]?.[1]?.joinedCommitReadId);
   expect(write.mock.calls[0]?.[1]).toBe(await load.mock.results[0]?.value);
   const durable = await snapshot(native, source, ['A']);
   expect(durable.ownRecordSequence).toBe(forward ? 0 : null);

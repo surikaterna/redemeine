@@ -42,13 +42,14 @@ function request(name: string, order: string, created: string, absent: string): 
   };
 }
 
-function load(store: MongoProjectionStore<State>, plan: Request, events: string[], recording = false) {
+function load(store: MongoProjectionStore<State>, plan: Request, events: string[], recording = false, prepared = true) {
   const { projectionName, projectionGeneration, commit } = plan;
   return store.loadProjectionSourceCommitSnapshot({
     projectionName, projectionGeneration, sourceId: commit.streamId, progressStrategy: 'own_record',
-    links: [{ aggregateType: 'Order', aggregateId: commit.events[0].aggregateId }], targetDocumentIds: [],
-    joinMembership: 'set-v1', prepareSourceCommit: true,
-    joinedTargetDiscovery: { eventTargetDocumentIds: events, commitSequence: commit.commitSequence },
+    links: [{ aggregateType: 'Order', aggregateId: commit.events[0].aggregateId }],
+    joinMembership: 'set-v1',
+    ...(prepared ? { targetDocumentIds: [], prepareSourceCommit: true,
+      joinedTargetDiscovery: { eventTargetDocumentIds: events, commitSequence: commit.commitSequence } } : { targetDocumentIds: events }),
     ...(recording ? { changeIdentity: { sourceId: commit.streamId, commitId: commit.commitId, commitSequence: commit.commitSequence,
       collection: 'views' } } : {})
   });
@@ -327,14 +328,16 @@ async function checkSidecarReadiness(db: Db, client: MongoClient) {
   assert.deepEqual(await sidecar.findOne({ _id: key }), before, 'restart must not rotate an existing fence');
 }
 
-async function checkJoinedEvidenceContract(db: Db, client: MongoClient) {
-  const plan = request('evidence_contract', 'left', 'A', 'B');
+async function checkJoinedEvidenceContract(db: Db, client: MongoClient, prepared: boolean) {
+  const plan = request(`evidence_contract_${prepared}`, 'left', 'A', 'B');
   const { store, options, views } = fixture(db, client, plan.projectionName);
-  const original = await load(store, plan, ['A', 'B'], true);
-  assert.equal(original.joinedCommitEvidenceCapability, 'required-original-v1');
-  const witnessed = seal({ ...plan, mode: 'atomic-all-joined-witnessed' }, original, true);
+  const original = await load(store, plan, ['A', 'B'], true, prepared);
+  const other = await load(store, plan, ['A', 'B'], true, prepared);
+  assert.equal(original.joinedCommitEvidenceCapability, 'read-bound-original-v2');
+  assert(original.joinedCommitReadId && other.joinedCommitReadId && original.joinedCommitReadId !== other.joinedCommitReadId);
+  const witnessed = seal({ ...plan, mode: 'atomic-all-joined-witnessed', joinedCommitReadId: original.joinedCommitReadId }, original, true);
   const { joinedCommitEvidenceCapability: _, ...detached } = structuredClone(original);
-  for (const evidence of [undefined, detached]) {
+  for (const evidence of [undefined, detached, other]) {
     const rejected = await store.commitProjectionSourceCommit(witnessed, evidence);
     assert(rejected.status === 'rejected' && rejected.category === 'terminal' && /original snapshot/.test(rejected.reason), JSON.stringify(rejected));
     assert.equal(await views.countDocuments(), 0);
@@ -348,7 +351,8 @@ async function checkJoinedEvidenceContract(db: Db, client: MongoClient) {
 }
 
 export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoClient) {
-  await checkJoinedEvidenceContract(db, client);
+  await checkJoinedEvidenceContract(db, client, true);
+  await checkJoinedEvidenceContract(db, client, false);
   await checkSidecarReadiness(db, client);
   await checkDiscoveryRetry(db, client);
   await checkCoherentDiscovery(db, client);

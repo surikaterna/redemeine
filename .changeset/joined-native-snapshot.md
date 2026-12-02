@@ -10,3 +10,5 @@ Load joined memberships and their candidate projection documents in one MongoDB 
 Initialize joined Mongo stores before consumption to verify sidecar write access without rotating the fence. Joined fallback commits preserve the original incarnation of each target even when another document in the same turn requires legacy adoption; a replaced document triggers a reload instead of a stale write.
 
 Set-v1 adapters must support `atomic-all-joined-witnessed` and forward the original same-store snapshot unchanged. Missing commit evidence or negotiation is rejected rather than treated as a raw `atomic-all` write.
+
+Witnessed plans carry the exact read's opaque ID. A different genuine read of the same turn cannot substitute for the read used to reduce the plan.
