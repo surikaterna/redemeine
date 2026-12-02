@@ -233,6 +233,8 @@ export interface ProjectionSourceCommitSnapshot<TState = unknown> {
   joinMemberships?: readonly ProjectionJoinMembership[];
   /** The originating adapter participates in atomic candidate absence fencing, including on fallback commits. */
   joinCandidateAbsenceCapability?: 'atomic-absence-v1';
+  /** Forward this original set snapshot at commit, even when optimized capture is disabled. */
+  joinedDocumentIdentityCapability?: 'original-incarnation-v1';
   ownRecordSequence: number | null;
   changeReceipt?: ProjectionChangesReceiptStatus;
 }

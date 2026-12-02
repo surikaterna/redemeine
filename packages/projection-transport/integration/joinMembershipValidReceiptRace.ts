@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import type { CommitProjectionSourceCommitResult, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import type { CommitProjectionSourceCommitResult, ProjectionSourceCommitSnapshot, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import { coordinator, fixtureCoverage, fixtureOptions, orderId, snapshot, type State, turn } from './joinMembershipFixture';
 import { completed } from './joinMembershipScenarios';
 
@@ -9,12 +9,17 @@ type Store = ProjectionSourceCommitStorePort<State>;
 
 function observeAttempt(store: Store, compatibility: boolean, intervene: () => Promise<void>) {
   const outcomes: CommitProjectionSourceCommitResult[] = [];
+  let original: ProjectionSourceCommitSnapshot<State> | undefined;
   const port: Store = {
     joinMembershipCapability: store.joinMembershipCapability, projectionChangesCapability: store.projectionChangesCapability,
     ...(compatibility ? {} : { sourceCommitSnapshotCapability: store.sourceCommitSnapshotCapability }),
-    loadProjectionSourceCommitSnapshot: store.loadProjectionSourceCommitSnapshot.bind(store),
+    async loadProjectionSourceCommitSnapshot(request) {
+      const observed = await store.loadProjectionSourceCommitSnapshot(request);
+      original = !compatibility || observed.joinedDocumentIdentityCapability === 'original-incarnation-v1' ? observed : undefined;
+      return observed;
+    },
     async commitProjectionSourceCommit(request, observed) {
-      assert.equal(observed === undefined, compatibility);
+      assert.equal(observed, original);
       if (outcomes.length === 0) {
         assert.deepEqual(request.finalDocuments.map(({ targetDocumentId }) => targetDocumentId), ['A']);
         await intervene();

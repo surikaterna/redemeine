@@ -153,14 +153,16 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
       ?? (this.options.joinMembershipCollection && !this.documentFence && request.finalDocuments.some(({ expectedRevision }) => expectedRevision === null)
         ? 'Joined document presence fencing is not configured.' : null)
       ?? (request.additionalWrites && !this.options.changeCollection ? 'projection_changes collection is not configured' : null);
-    if (malformed) {
-      return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: malformed };
+    if (malformed) return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: malformed };
+    const candidate = snapshot && this.sourceSnapshots.get(snapshot);
+    const original = candidate && matchesSourceSnapshot(request, candidate);
+    if (snapshot?.joinedDocumentIdentityCapability && !original) {
+      return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: 'Joined commit requires the original snapshot from this store.' };
     }
     const writeId = randomUUID();
     try {
       await this.initializeProjectionSourceCommitStore();
-      const candidate = snapshot && this.sourceSnapshots.get(snapshot);
-      const observed = snapshot && candidate && matchesSourceSnapshot(request, candidate)
+      const observed = snapshot && original
         ? { loaded: candidate, captures: candidate.captureEligible ? matchNativeProjectionCaptures(request, candidate.snapshot, snapshot) : undefined }
         : undefined;
       const result = await commitMongoV2(request, this.options, this.createTransactionExecutor(), writeId, observed, snapshot !== undefined, this.documentFence);

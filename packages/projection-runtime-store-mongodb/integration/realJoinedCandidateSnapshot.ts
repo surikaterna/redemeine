@@ -221,6 +221,8 @@ async function checkCandidateAppears(db: Db, client: MongoClient, recording: boo
   const plan = request(`candidate_appears_${recording}`, 'left', 'A', 'B');
   const { store, options, views } = fixture(db, client, plan.projectionName);
   const stale = await load(store, plan, ['A', 'B'], recording);
+  const copied = await store.commitProjectionSourceCommit(seal(plan, stale, recording), structuredClone(stale));
+  assert(copied.status === 'rejected' && copied.category === 'terminal' && /original snapshot/.test(copied.reason), JSON.stringify(copied));
   // A rival which didn't route on a negative candidate need not have used any other shared fence.
   await views.insertOne({ _id: 'B', state: { visits: 42 }, updatedAt: now, v2Revision: 1, v2WriteId: randomUUID() });
   const rejected = await store.commitProjectionSourceCommit(seal(plan, stale, recording), stale);
