@@ -8,6 +8,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./greenfield": {
+      "types": "./dist/greenfield.d.ts",
+      "import": "./dist/greenfield.js"
     }
   },
   "files": [
@@ -18,6 +22,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.integration.json --noEmit",
     "test": "pnpm exec jest --config ../../jest.config.js --roots packages/projection-transport/test",
     "test:real-stack": "bash integration/run-real-stack.sh",
+    "test:greenfield-stack": "bash integration/run-greenfield-stack.sh",
     "test:real-join-memberships": "tsx integration/realJoinMembership.ts",
     "bench:source-progress": "bash integration/run-source-progress-benchmark.sh",
     "lint": "tsc --noEmit"

@@ -8,7 +8,9 @@ export type {
 } from './types';
 export * from './contracts/joinMembership';
 export * from './contracts/dispatchBinding';
-export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets } from './joinCandidateRouting';
+export * from './contracts/greenfieldCommitStore';
+export { validateProjectionGreenfieldSourceCommit } from './contracts/greenfieldSourceCommit';
+export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets, normalizeJoinCandidateResult } from './joinCandidateRouting';
 export type {
   ProjectionDedupeWarningPolicy,
   ProjectionInDocumentDeduplication,

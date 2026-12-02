@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source ../../scripts/projection-mongo-version.sh
+PORT="${REDEMEINE_MONGO_PORT:-27134}"
+CONTAINER="redemeine-greenfield-$RANDOM-$PORT"
+cleanup() {
+  local result=$?
+  if [[ "$result" != 0 ]]; then
+    for port in "$PORT" "$((PORT + 1))" "$((PORT + 2))"; do
+      docker exec "$CONTAINER" sh -c 'grep -Ei "rollback|election|sync source|stepdown" "$1" | tail -35' -- "/tmp/log-$port" >&2 || true
+    done
+  fi
+  docker rm -fv "$CONTAINER" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+docker run --detach --name "$CONTAINER" --network host "$MONGO_IMAGE" bash -ec '
+  for port in "$1" "$(($1 + 1))" "$(($1 + 2))"; do
+    mkdir -p "/tmp/db-$port"
+    mongod --fork --logpath "/tmp/log-$port" --dbpath "/tmp/db-$port" \
+      --port "$port" --bind_ip 127.0.0.1 --replSet greenfield --wiredTigerCacheSizeGB 0.25 \
+      --setParameter enableTestCommands=1 --setParameter diagnosticDataCollectionEnabled=false
+  done
+  tail -f /dev/null
+' -- "$PORT" >/dev/null
+
+for i in $(seq 1 60); do
+  if docker exec "$CONTAINER" test -d "/tmp/db-$((PORT + 2))"; then
+    if docker exec "$CONTAINER" mongosh --port "$((PORT + 2))" --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; then
+      break
+    fi
+  fi
+  if [[ "$i" == 60 ]]; then docker logs "$CONTAINER" >&2; exit 1; fi
+  sleep 1
+done
+
+docker exec "$CONTAINER" mongosh --port "$PORT" --quiet --eval \
+  "rs.initiate({_id:'greenfield',members:[
+    {_id:0,host:'127.0.0.1:${PORT}',priority:1},
+    {_id:1,host:'127.0.0.1:$((PORT+1))',priority:1},
+    {_id:2,host:'127.0.0.1:$((PORT+2))',priority:1}
+  ],settings:{catchUpTimeoutMillis:0,chainingAllowed:false}})" >/dev/null
+
+REDEMEINE_MONGO_URI="mongodb://127.0.0.1:$PORT,127.0.0.1:$((PORT+1)),127.0.0.1:$((PORT+2))/?replicaSet=greenfield" \
+  REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION" pnpm exec tsx integration/greenfield/realGreenfieldMongo.ts

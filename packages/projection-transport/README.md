@@ -2,6 +2,26 @@
 
 Private nonsharded transport adapters for commit-native projections.
 
+## Greenfield single-owner service
+
+Use `openGreenfieldProjectionService` from `@redemeine/projection-transport/greenfield`.
+It composes the dedicated Rabbit consumer, ordered lean coordinator, and majority Mongo store;
+no legacy setup, routine source, or side store is required. The
+[greenfield runbook](../../docs/architecture/greenfield-projection-service.md) covers the host
+owner directory, exact conditions for restarting, and exceptional recovery. Do not use the
+accepted-baseline procedure below for this service.
+
+Run `pnpm run test:projection-greenfield` from the repository root for the integrated
+[qualification](../../docs/architecture/greenfield-projection-qualification.md). To test
+only the lower-level Rabbit adapter with a typed dispatch stub:
+
+```sh
+RABBIT_URL=amqp://guest:guest@127.0.0.1:5672 \
+  pnpm --dir packages/projection-transport exec tsx --tsconfig tsconfig.integration.json integration/realLeanRabbit.ts
+```
+
+## Legacy accepted-baseline adapter
+
 - Tapeworm is pinned to `0.6.0`. The range reader requires an indexed
   `readCommitRangeByCommitSequence` capability that guarantees complete commit boundaries. It
   deliberately does not fall back to `queryStream(fromEventSequence)`, because Tapeworm may slice

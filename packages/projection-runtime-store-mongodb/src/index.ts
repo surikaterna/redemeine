@@ -37,6 +37,8 @@ export type {
 export { OWN_PROGRESS_INDEX } from './store/sourceCommitReadiness';
 
 export { MongoProjectionStore } from './MongoProjectionStore';
+export { MongoGreenfieldProjectionStore, type MongoGreenfieldCommitResolution } from './MongoGreenfieldProjectionStore';
+export type { MongoGreenfieldProjectionRegistration, MongoGreenfieldProjectionStoreOptions } from './greenfield/namespaces';
 export { MongoProjectionLinkStore, toLinkId } from './MongoProjectionLinkStore';
 export {
   patch6902ToMongoUpdatePlan

@@ -42,7 +42,15 @@ export type {
   ProjectionDefinitionCommitOutcome,
   ProjectionDefinitionCommitResult
 } from './commitCoordinatorContracts';
+export type {
+  ProjectionCommitDispatch,
+  ProjectionCommitDispatchOutcome,
+  ProjectionDispatchDefinitionOutcome,
+  ProjectionDispatchDefinitionResult
+} from './commitDispatchContracts';
 export { createProjectionCommitCoordinator } from './createProjectionCommitCoordinator';
+export { createGreenfieldProjectionCommitCoordinator } from './createGreenfieldProjectionCommitCoordinator';
+export type { GreenfieldProjectionCommitCoordinatorOptions } from './createGreenfieldProjectionCommitCoordinator';
 export { reduceProjectionSourceCommit } from './projectionCommitReducer';
 export type { ProjectionReductionResult, ProjectionStateValidation } from './projectionCommitReducer';
 export { createProjectionLaneScheduler } from './targetLaneScheduler';

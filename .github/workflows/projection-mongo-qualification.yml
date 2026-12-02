@@ -18,7 +18,7 @@ jobs:
   qualify:
     name: Projection suites (MongoDB ${{ matrix.mongo }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +46,24 @@ jobs:
         env:
           REDEMEINE_ZYFY4_RECEIPT_PATH: ${{ runner.temp }}/transport.json
         run: pnpm run test:projection-real-stack
+      - name: Run greenfield Rabbit and MongoDB smoke
+        timeout-minutes: 12
+        env:
+          GREENFIELD_MEASURED: '6'
+          GREENFIELD_RECEIPT: ${{ runner.temp }}/greenfield.json
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends strace
+          fi
+          pnpm run test:projection-greenfield
+          test -s "$GREENFIELD_RECEIPT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: projection-greenfield-mongo-${{ matrix.mongo }}-receipt
+          path: ${{ runner.temp }}/greenfield.json
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: projection-mongo-${{ matrix.mongo }}-receipts
