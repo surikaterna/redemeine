@@ -107,3 +107,18 @@ Between these checkouts, production code and measured vectors did not change. Th
 - Workspace `pnpm exec turbo run build typecheck test --force --continue`: 53/53 uncached; transport 19 suites / 144 tests. `pnpm run lint`: 27/27 Turbo tasks, two existing Biome warnings.
 - Runtime dependency boundaries, installed projection contract consumer, `pnpm run test:release:simple` (39 tests), and the packed transport's private `./greenfield` JS/type paths passed. `changeset status --since 196a5a4` recognizes the additive private transport minor. `pnpm run docs:build` passed with the existing Path-Aware Routing anchor warning.
 - Standalone real Mongo persistence/rollback gates passed on replica sets for 6.0.27 and 8.0.14; the lower-level Rabbit-only test also passed on 4.1.4. The Rabbit-only test uses a stub dispatch and is not substitute evidence for the integrated service.
+
+## Clean-paused handoff requalification
+
+At clean implementation revision `3eee83448d1f30a6dea1451bdc749cabcade468f`, Node 24.20.0 / pnpm 11.9.0 ran both the hosted-equivalent smoke (6 + 10) and the full measurement run (100 + 10) against RabbitMQ 4.1.4 and each three-member Mongo replica set. This was a local run of the workflow commands, not a hosted check result.
+
+| MongoDB | Smoke receipt SHA-256 | Full receipt SHA-256 |
+|---|---|---|
+| 6.0.27 | `83325c132cbaa2668aca0f443782ca453e0247ecd839cae40c5423fa79ba74f5` | `b5c3857ff609f5bfb9a1272df15f7a145547ab05e72cc738ceb20bd8a62f13a1` |
+| 8.0.14 | `bfc19a7613db866f239508f47138a4c370849f40b689b8211550d881e271e233` | `7b2a665af39a119db0c13bedd282ff370e0c4769137311affa9ce77586865577` |
+
+All 32 ordered signatures in all four receipts matched the original PR #183 measurements. The two full receipts also matched every per-command role/count/item total and Mongo BSON, OP_MSG, and Rabbit byte total exactly. Inline/off direct versus Sailing `[A,B]`→`[A,C]` p50/p95/p99 ms: Mongo 6 `2.095/2.461/2.679` vs `3.630/4.070/4.337`; Mongo 8 `1.838/2.092/2.128` vs `3.750/4.105/4.342`. These are descriptive local timings, not throughput, broker confirmation, or a comparison with #182.
+
+The original unavailable-reader audit repro now permits a replacement after clean shutdown. The integrated gate confirms zero Rabbit/Mongo connections on failure and clean handoff, no Rabbit connection while a successor runs a positive offline interval, explicit live re-enable, and normal target-local ACK on replay. A safe partial-definition failure also handed off paused and replayed from the first definition only after an explicit retry. The unresolved mutation and real process-loss gates still refuse restart; a stale clean pause cannot override a held active file. On the healthy host path `strace` saw the one extra startup lookup, the same three successful epoch opens/fsyncs and one unlink, and no warm-delivery file calls.
+
+The local Mongo 6/8 matrix runs also passed the two unchanged hosted legacy aliases (`test:projection-mongo-real` and `test:projection-real-stack`). Workspace build/typecheck/test (53/53; transport 19 suites / 147 tests), lint, runtime boundaries, packed contract consumer, private subpath metadata, Changesets, docs build and `actionlint` passed. The release/policy test suite passed 40/40 including the new artifact and workflow-boundary assertions.

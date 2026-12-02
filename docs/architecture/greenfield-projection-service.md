@@ -40,7 +40,12 @@ const service = await openGreenfieldProjectionService<[{ count: number }]>({
   }],
   observePause: (pause) => { console.error('Projection admission paused:', pause); }
 });
-if (!service.paused) await service.start();
+if (service.paused) {
+  // An unattended launcher must return the pause cleanly, not exit with a held epoch.
+  await service.shutdown();
+} else {
+  await service.start();
+}
 ```
 
 Attach joined bindings to the definition itself and choose `own_record` if separate target markers are desired. Add `projectionChanges: 'changes'` to the registration to record per-application state patches. The service derives whether the definition has **any** joined binding (including bindings used only for edits). It doesn't take an operator flag that can accidentally bypass membership storage. Configure the dead-letter queue/binding with your broker tooling; service startup declares the DLX and consumer queue and consumes with prefetch one. Use dedicated credentials and route operational alerts for pauses and consumer cancellation; observers are telemetry and must not mutate engine state.
@@ -61,6 +66,6 @@ Attach joined bindings to the definition itself and choose `own_record` if separ
 
 ## External I/O
 
-Startup performs local epoch open/exclusive create, marker/directory sync, and one lookup for an inherited pause. Rabbit handshake, DLX/queue declarations, prefetch and consume run only on `start()`; **no Mongo network activity** until a delivery or explicit recovery reaches the store. A warm successful delivery performs the Mongo commands required by its plan and one Rabbit `basic.ack`; no owner-file I/O and no source, transport metadata, approvals, coverage, or standalone progress writes. Driver hello/authentication/heartbeats and broker heartbeats are connection-level I/O; TLS and hostname/SRV may add trust-file or DNS I/O. Only explicit recovery calls the optional reader. Unpaused, unpaused-to-unpaused shutdown adds no writes, syncs or database/broker work to the prior clean path. Handoffs that write, change or remove a pause do local I/O only during shutdown.
+Startup performs local epoch open/exclusive create, marker/directory sync, and one lookup for an inherited pause. Rabbit handshake, DLX/queue declarations, prefetch and consume run only on `start()`; **no Mongo network activity** until a delivery or explicit recovery reaches the store. A warm successful delivery performs the Mongo commands required by its plan and one Rabbit `basic.ack`; no owner-file I/O and no source, transport metadata, approvals, coverage, or standalone progress writes. Driver hello/authentication/heartbeats and broker heartbeats are connection-level I/O; TLS and hostname/SRV may add trust-file or DNS I/O. Only explicit recovery calls the optional reader. An unpaused owner without an inherited pause performs the same clean shutdown I/O as before. Handoffs that write, change or remove a pause do local I/O only during shutdown.
 
 Run the [real-stack qualification](greenfield-projection-qualification.md) before relying on these delivery guarantees.
