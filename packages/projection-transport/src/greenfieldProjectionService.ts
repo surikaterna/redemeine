@@ -186,7 +186,7 @@ export async function openGreenfieldProjectionService<const TStates extends read
   let client: MongoClient | undefined;
   try {
     client = openMongo(mongoUri, observeMongo);
-    const store = new MongoGreenfieldProjectionStore({
+    const store = MongoGreenfieldProjectionStore.forExclusiveSerializedOwner({
       client, database, ...(engineCollection !== undefined && { engineCollection }), ...(timeoutMS !== undefined && { timeoutMS }),
       projections: definitions.map(({ definition, generation, viewCollection, projectionChanges }) => ({
         projectionName: definition.name, projectionGeneration: generation, viewCollection,

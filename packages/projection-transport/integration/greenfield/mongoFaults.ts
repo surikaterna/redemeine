@@ -4,8 +4,10 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { BSON, type CommandStartedEvent, type MongoClient } from 'mongodb';
 import { pauseReplication } from '../../../projection-runtime-store-mongodb/integration/greenfield/topology';
+import type { GreenfieldProjectionService } from '../../src/greenfield';
 import { awaitEvidence, count, definition, type Fixture, marker, type Mode, ORDER, ORDER_SOURCE, type Row, viewRows, wire } from './fixture';
 import { gates } from './gates';
+import { joinedMode, joinedRegistration, joinedState, seedJoined } from './joinedCausality';
 import { mongoWire } from './mongoWire';
 import { requireCommands } from './trace';
 
@@ -104,15 +106,20 @@ async function lateDuringTurn(f: Fixture, mode: Mode, direct: boolean, mongoUri:
   await service.shutdown();
 }
 
-export async function processDeath(f: Fixture, control: MongoClient, duringUnknown: boolean) {
-  const registration = definition(['in_document', false], 'direct');
-  await viewRows(f.db, registration, ORDER.aggregateId);
-  const child = fork(fileURLToPath(new URL('./ownerChild.ts', import.meta.url)), [], {
+function forkOwner(f: Fixture, duringUnknown: boolean, joined = false) {
+  return fork(fileURLToPath(new URL('./ownerChild.ts', import.meta.url)), [], {
     execArgv: ['--import', 'tsx'],
     env: { ...process.env, TSX_TSCONFIG_PATH: 'tsconfig.integration.json',
       GREENFIELD_CHILD_OWNER: f.options.ownerDirectory, GREENFIELD_CHILD_QUEUE: f.queue,
+      GREENFIELD_CHILD_JOINED: joined ? 'yes' : 'no',
       GREENFIELD_CHILD_KILL_AFTER_COMMIT: duringUnknown ? 'no' : 'yes' }
   });
+}
+
+export async function processDeath(f: Fixture, control: MongoClient, duringUnknown: boolean) {
+  const registration = definition(['in_document', false], 'direct');
+  await viewRows(f.db, registration, ORDER.aggregateId);
+  const child = forkOwner(f, duringUnknown);
   const exit = once(child, 'exit');
   let topology: Fault | undefined;
   try {
@@ -143,4 +150,83 @@ export async function processDeath(f: Fixture, control: MongoClient, duringUnkno
   await awaitEvidence(async () => (await marker(f.db, registration, ORDER.aggregateId)) === 0 || undefined, 'original writes after client/process loss');
   assert.equal(await count(f.db, registration), 1);
   await assert.rejects(f.open([registration]), /owner active or unclean/);
+}
+
+export async function joinedLatePublication(f: Fixture, control: MongoClient) {
+  await seedJoined(f);
+  await f.db.createCollection('changes');
+  let fault: Promise<Fault> | undefined;
+  const { primary } = await control.db('admin').command({ hello: 1 });
+  const relay = await mongoWire(primary, () => {
+    if (fault) return undefined;
+    fault = pauseReplication(control);
+    return fault.then(() => undefined);
+  });
+  try {
+    const service = await f.open([joinedRegistration], { mongoUri: relay.uri, timeoutMS: 6000 });
+    const original = await blockJoinedPublication(f, service, () => fault);
+    await resolveJoinedPublication(f, service, original);
+  } finally { await relay.close(); }
+}
+
+async function blockJoinedPublication(f: Fixture, service: GreenfieldProjectionService, fault: () => Promise<Fault> | undefined) {
+  try {
+    await service.start();
+    await f.publish(wire(0, 'amended', { targets: ['A', 'C'] }));
+    await awaitEvidence(() => service.paused, 'unresolved joined publication', 35_000);
+    assert.equal(service.paused?.kind, 'unresolved', JSON.stringify(service.paused));
+    assert.deepEqual(f.trace.settled, []);
+    await joinedState(f, ['A', 'B'], 0);
+    await service.stop();
+    const original = f.trace.drain().map(({ start }) => start);
+    assert.deepEqual(original.slice(0, 7).map(({ commandName }) => commandName),
+      ['find', 'find', 'find', 'find', 'update', 'update', 'insert']);
+    const writes = original.slice(4);
+    assertSameOperation(writes);
+    assert(writes.length > 3 && writes.slice(3).every(({ commandName }) => commandName === 'commitTransaction'));
+    await assert.rejects(service.resumeDelivery(), /not established/);
+    await assert.rejects(f.open([joinedRegistration]), /owner active or unclean/);
+    assert.deepEqual(f.trace.drain(), []);
+    return writes;
+  } finally {
+    const topology = await fault();
+    await topology?.resume().finally(() => topology.close());
+  }
+}
+
+async function resolveJoinedPublication(f: Fixture, service: GreenfieldProjectionService, original: readonly CommandStartedEvent[]) {
+  await service.resolvePendingCommit();
+  const resolved = f.trace.drain().map(({ start }) => start);
+  assert(resolved.length && resolved.every(({ commandName }) => commandName === 'commitTransaction'));
+  assertSameOperation([...original, ...resolved]);
+  await service.start();
+  const replay = await awaitEvidence(() => f.trace.settled.shift(), 'joined redelivery after original commit proof');
+  assert.equal(replay.event.kind, 'ack');
+  assert(replay.timing.redelivered);
+  requireCommands(f.trace.sample(f.db.databaseName, replay.timing), gates(joinedMode).duplicateSailing);
+  await joinedState(f, ['A', 'C'], 1);
+  await service.shutdown();
+}
+
+export async function joinedProcessDeath(f: Fixture) {
+  await seedJoined(f);
+  const child = forkOwner(f, false, true);
+  const exit = once(child, 'exit');
+  try {
+    const [ready] = await Promise.race([once(child, 'message'), exit]);
+    assert.equal(ready, 'ready');
+    const message = wire(0, 'amended', { targets: ['A', 'C'] });
+    await f.publish(message);
+    assert.deepEqual(await exit, [null, 'SIGKILL']);
+    await f.mark(true);
+    await assert.rejects(f.open([joinedRegistration]), /owner active or unclean/);
+    const requeued = await awaitEvidence(async () => (await f.rabbit.get(f.queue, { noAck: false })) || undefined, 'joined broker redelivery');
+    assert(requeued.fields.redelivered);
+    assert.deepEqual(requeued.content, message.body);
+    f.rabbit.nack(requeued, false, true);
+    await joinedState(f, ['A', 'C'], 1);
+  } finally {
+    child.kill('SIGKILL');
+    await exit;
+  }
 }

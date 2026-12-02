@@ -3,6 +3,7 @@ import {
   ProjectionGreenfieldSnapshotError, type ProjectionGreenfieldSnapshotRequest, type ProjectionGreenfieldWriteOutcome
 } from '@redemeine/projection-runtime-core';
 import type { ClientSession, FindOptions } from 'mongodb';
+import { JoinedCausalEpoch } from './greenfield/causalEpoch';
 import { type MongoGreenfieldProjectionStoreOptions, type Namespaces, registerNamespaces } from './greenfield/namespaces';
 import { SnapshotRead } from './greenfield/snapshot';
 import { type Acknowledgement, acknowledgeTransaction, majority, message, rejectedBody, stageTransaction, type Unresolved, VersionConflict } from './greenfield/transactions';
@@ -20,9 +21,21 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
   private readonly session: ClientSession;
   private readonly timeoutMS: number;
   private readonly capacity = new ViewCapacityProofs();
+  private joinedEpoch?: JoinedCausalEpoch;
   private active = false;
   private closed = false;
   private pending?: { kind: 'update' | 'commit'; failure: Unresolved };
+
+  /**
+   * Only for a host that excludes other writers and serializes whole turns (read,
+   * callback, write, and recovery) for the lifetime of the owner, including handoff.
+   * Use the ordinary constructor for multi-command snapshot isolation.
+   */
+  static forExclusiveSerializedOwner(options: MongoGreenfieldProjectionStoreOptions): MongoGreenfieldProjectionStore {
+    const store = new MongoGreenfieldProjectionStore(options);
+    store.joinedEpoch = new JoinedCausalEpoch(options.client.db(options.database));
+    return store;
+  }
 
   constructor(options: MongoGreenfieldProjectionStoreOptions) {
     if (!options.client.options.retryWrites) throw new Error('Greenfield Mongo requires retryWrites on the owner client.');
@@ -44,20 +57,7 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
       if (request.progressPlacement !== 'in_document' && request.progressPlacement !== 'own_record') {
         throw new ProjectionGreenfieldSnapshotError('Unknown greenfield Mongo progress placement.');
       }
-      const options: FindOptions = { session: this.session, timeoutMS: this.timeoutMS, readPreference: 'primary' };
-      if (ns.directOnly && request.progressPlacement === 'in_document' && request.targetDocumentIds.length <= 1) {
-        const read = new SnapshotRead(ns, request, { ...options, readConcern: { level: 'majority' } });
-        const result = await read.run(callback);
-        this.capacity.confirm(read.observed);
-        return result;
-      }
-      const read = new SnapshotRead(ns, request, options);
-      const result = await stageTransaction(this.session, this.timeoutMS, () => read.run(callback));
-      const outcome = await acknowledgeTransaction(this.session, this.timeoutMS);
-      // This transaction was read-only; a failed commit proof cannot publish any engine mutations.
-      if (outcome.status !== 'committed') throw new Error(outcome.reason);
-      this.capacity.confirm(read.observed);
-      return result;
+      return await this.read(ns, request, callback);
     } finally {
       this.active = false;
     }
@@ -102,6 +102,30 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
   private enter(): void {
     if (this.active || this.closed) throw new Error('Greenfield Mongo store is busy or closed.');
     this.active = true;
+  }
+
+  private async read<T>(ns: Namespaces, request: ProjectionGreenfieldSnapshotRequest,
+    callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>): Promise<T> {
+    const directPoint = ns.directOnly && request.progressPlacement === 'in_document' && request.targetDocumentIds.length <= 1;
+    const epoch = ns.directOnly ? undefined : this.joinedEpoch;
+    if (epoch) await epoch.establish(this.session, ns.engine.collectionName, this.timeoutMS);
+    const majorityRead = directPoint || epoch !== undefined;
+    const options: FindOptions = {
+      session: this.session, timeoutMS: this.timeoutMS, readPreference: 'primary',
+      ...(majorityRead && { readConcern: { level: 'majority' } })
+    };
+    const read = new SnapshotRead(ns, request, options);
+    const result = majorityRead ? await read.run(callback) : await this.readAtSnapshot(() => read.run(callback));
+    this.capacity.confirm(read.observed);
+    return result;
+  }
+
+  private async readAtSnapshot<T>(body: () => Promise<T>): Promise<T> {
+    const result = await stageTransaction(this.session, this.timeoutMS, body);
+    const outcome = await acknowledgeTransaction(this.session, this.timeoutMS);
+    // This transaction was read-only; a failed commit proof cannot publish any engine mutations.
+    if (outcome.status !== 'committed') throw new Error(outcome.reason);
+    return result;
   }
 
   private async write(plan: ProjectionGreenfieldCommitPlan): Promise<ProjectionGreenfieldWriteOutcome> {

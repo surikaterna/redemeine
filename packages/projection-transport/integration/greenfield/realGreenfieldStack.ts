@@ -6,7 +6,8 @@ import { benchmarkDirect, benchmarkSailing, benchmarkSingle } from './benchmark'
 import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './brokerFaults';
 import { fixture, modes, required } from './fixture';
 import { hostIo } from './hostIo';
-import { latePublication, processDeath } from './mongoFaults';
+import { epochFailure, joinedElectionAndHandoff, readFailure } from './joinedCausality';
+import { joinedLatePublication, joinedProcessDeath, latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
@@ -58,13 +59,19 @@ async function main() {
     await run('drain', (f) => drainOwnership(f, mongo));
     await run('death_after_majority', (f) => processDeath(f, mongo, false));
     await run('death_before_majority', (f) => processDeath(f, mongo, true));
+    await run('joined_epoch_failure', (f) => epochFailure(f, mongo));
+    await run('joined_read_failure', (f) => readFailure(f, mongo));
+    await run('joined_late_publication', (f) => joinedLatePublication(f, mongo));
+    await run('joined_death_after_majority', joinedProcessDeath);
+    await run('joined_election_handoff', (f) => joinedElectionAndHandoff(f, mongo));
     console.log('Clean startup, paused offline handoff, partial definition retry, exclusive drain and SIGKILL gates passed.');
     await writeFile(required('GREENFIELD_RECEIPT'), `${JSON.stringify({
-      bead: 'redemeine-50t2.5', pr: 183, revision: required('GREENFIELD_REVISION'), dirty: required('GREENFIELD_DIRTY') !== 'false',
+      bead: 'redemeine-9hxs.1', pr: 184, revision: required('GREENFIELD_REVISION'), dirty: required('GREENFIELD_DIRTY') !== 'false',
       versions: { node: process.version, mongo: version, rabbit: rabbitVersion },
       warmup, measured, benchmarks, host,
       realSemantics: ['pristineStartup', 'deadLetter', 'lostAck', 'exceptionalRecovery', 'cleanPausedRecovery', 'latePublication',
-        'partialDefinitions', 'drainOwnership', 'processDeathAfterMajority', 'processDeathBeforeMajority']
+        'partialDefinitions', 'drainOwnership', 'processDeathAfterMajority', 'processDeathBeforeMajority',
+        'joinedEpochFailure', 'joinedReadFailure', 'joinedLatePublication', 'joinedProcessDeath', 'joinedElectionAndHandoff']
     }, null, 2)}\n`, { flag: 'wx' });
   } finally {
     await Promise.all([mongo.close(), rabbit.close()]);
