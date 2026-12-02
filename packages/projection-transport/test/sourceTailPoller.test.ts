@@ -124,6 +124,38 @@ test.each([0, 4])('B=%s none dispatches only retained validated old commits', as
   expect(failures).toEqual(['historical_commit_unavailable']);
 });
 
+test('trusted mode only authorizes configured post-B payloads in the current healthy bootstrap', async () => {
+  const record = { lastAcceptedSequence: 0, manifestId: 'manifest', queueBindingId: 'orders', sourceId,
+    strategyScope: [{ strategy: 'none' }] } as AcceptedBaseline;
+  const probeRegisteredSource = jest.fn(async () => ({ record, highWatermark: 0 }));
+  const transport = { initialize: async () => undefined, probeRegisteredSource,
+    readQueueBinding: async () => ({ queueId: 'orders', manifestId: 'manifest' }),
+    loadCoveredThrough: async () => null, verifyJoinedCutover: async () => undefined } as unknown as MongoProjectionTransportStore;
+  const readCompleteRange = jest.fn(async () => ({ status: 'complete' as const,
+    commits: [{ commit: commit(0), encodedByteLength: 100 }], encodedByteLength: 100, continuationAfterSequence: 0, hasMore: false }));
+  const reader = { initialize: async () => undefined, readCompleteRange } as unknown as TapewormMongoRangeReader;
+  const poller = new SourceTailPoller({ queueId: 'orders', sourceIds: [sourceId], transport, reader,
+    coordinator: {} as ProjectionCommitCoordinator, intervalMs: 10, maxBytes: 1000, maxCommits: 1, maxPages: 1,
+    rabbitPayloadTrust: 'persisted-complete', onFailure: () => undefined });
+  await expect(poller.resolveNotification(commit(1))).rejects.toThrow('beyond the indexed');
+  await poller.bootstrap();
+  probeRegisteredSource.mockClear();
+  const authorized = await poller.resolveNotification(commit(1));
+  expect(await authorized.dispatchTrusted?.(async () => 'processed')).toBe('processed');
+  expect(probeRegisteredSource).not.toHaveBeenCalled();
+  expect(readCompleteRange).not.toHaveBeenCalled();
+  const old = await poller.resolveNotification(commit(0));
+  expect(old.dispatchTrusted).toBeUndefined();
+  expect(readCompleteRange).toHaveBeenCalledTimes(1);
+  await expect(poller.resolveNotification({ ...commit(1), streamId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }))
+    .rejects.toThrow('Unconfigured Rabbit source');
+  expect(() => authorized.dispatchTrusted?.(async () => null)).toThrow('tail is unavailable');
+  await poller.stop();
+  await poller.bootstrap();
+  expect(() => authorized.dispatchTrusted?.(async () => null)).toThrow('tail is unavailable');
+  await poller.stop();
+});
+
 test.each(['bootstrap', 'page'] as const)('stop joins in-flight %s without dispatch or alert', async (phase) => {
   let release!: () => void;
   let entered!: () => void;

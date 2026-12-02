@@ -32,11 +32,12 @@ the producer or its availability. Rabbit is a latency/redelivery optimization, *
 that every commit was published. Before consume and again on reconnect, bounded complete indexed
 pages from B+1 through H pass through the normal coordinator with coverage advanced only after
 all definitions finish. A paced poll of the same configured sources continues during operation:
-new commits can be picked up even when no Rabbit notification arrives. Every direct Rabbit
-delivery above B, including an already-covered redelivery, must match a complete indexed
-authoritative source commit before dispatch; a missing/mismatched notification is retried and
-alerted, never folded or ACKed as supplied by the broker. Normal bounded-page continuation is
-paced progress, not an alert. Poll errors, source stalls, expired
+new commits can be picked up even when no Rabbit notification arrives. In the default
+`SourceTailPoller` mode (`rabbitPayloadTrust: 'indexed'`), every Rabbit delivery above B,
+including an already-covered redelivery, must match the complete indexed source commit before
+dispatch. A missing/mismatched notification is retried and alerted, never folded or ACKed as
+supplied by the broker. Normal bounded-page continuation is paced progress, not an alert.
+Poll errors, source stalls, expired
 history and incompatible queue topology stop healthy admission/ACK and require alert/recovery;
 retries are bounded and paced. A network outage longer than source retention may invalidate the
 guarantee. Conditional post-cutover delivery requires an accurate B, immutable retained complete
@@ -44,6 +45,22 @@ source commits until consumed, continuing indexed polling and *actual* old-write
 Stopping cancels the consumer and joins in-flight deliveries before stopping the poller. A
 delivery stopped before coordinator dispatch is requeued; an already-started durable commit may
 ACK before shutdown completes. An uncertain settlement can redeliver (`none` may repeat).
+
+`rabbitPayloadTrust: 'persisted-complete'` is an explicit opt-in for a queue restricted to
+trusted publishers (including any relay or retry publisher). Before publishing, the producer
+must durably persist the same immutable commit in the configured indexed Tapeworm partition
+and stream, then publish the whole, unmodified commit, including all events in order and the
+matching Rabbit `messageId`. Queue/DLX assertions, valid JSON and matching IDs do **not** prove
+this. Do not opt in for a shared/untrusted queue, partial or transformed payloads, or a
+publisher that can publish before persistence: an incorrect post-B payload can be folded and
+durably cover a sequence. Polling is recovery, not verification of the bytes already folded.
+
+After indexed bootstrap, the opt-in trusts the post-B payload for dispatch without looking
+up that commit or writing source-probe telemetry on the delivery path. Admission still
+checks the durable registry binding, source cutoff and joined adoption/approval; coverage
+still advances by expected-predecessor CAS only after definitions complete. Missing
+predecessors are read from bounded complete indexed ranges. Indexed polling, startup/rebind
+and historical handling are unchanged by the opt-in.
 
 The first accepted commit is B+1 (B=-1 -> 0; B=0 -> 1). Gap catch-up reads only complete indexed
 commits from B+1 onward in bounded pages. Deliveries at or below B never bootstrap catch-up or

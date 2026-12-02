@@ -4,6 +4,7 @@ import type { ProjectionSourceCommit } from '@redemeine/projection-runtime-core'
 import type { ProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import type { MongoProjectionTransportStore } from './mongoTransportStore';
 import type { TapewormMongoRangeReader } from './tapewormMongoRangeReader';
+import { withTrustedRabbitDispatch } from './trustedRabbitDispatch';
 
 export type SourceTailPass = 'caught_up' | 'continuation';
 
@@ -25,6 +26,13 @@ export interface SourceTailPollerOptions {
   readonly maxBootstrapPasses?: number;
   readonly intervalMs: number;
   readonly onFailure: (error: Error) => void;
+  /** Opt in only for queues restricted to trusted publishers of complete, durably persisted commits. */
+  readonly rabbitPayloadTrust?: 'indexed' | 'persisted-complete';
+}
+
+interface ResolvedNotification {
+  status: 'authoritative' | 'accepted_baseline'; commit: ProjectionSourceCommit;
+  dispatchTrusted?<T>(process: () => Promise<T>): Promise<T>;
 }
 
 export class SourceTailPoller {
@@ -35,6 +43,7 @@ export class SourceTailPoller {
   private running = false;
   private healthy = false;
   private stopping = false;
+  private acceptedBoundaries = new Map<string, number>();
 
   constructor(private readonly options: SourceTailPollerOptions) {
     if (options.sourceIds.length === 0 || new Set(options.sourceIds).size !== options.sourceIds.length
@@ -53,11 +62,11 @@ export class SourceTailPoller {
     }
   }
 
-  async resolveNotification(notification: ProjectionSourceCommit): Promise<{
-    status: 'authoritative' | 'accepted_baseline'; commit: ProjectionSourceCommit;
-  }> {
+  async resolveNotification(notification: ProjectionSourceCommit): Promise<ResolvedNotification> {
     try {
       if (!this.options.sourceIds.includes(notification.streamId)) throw new Error('Unconfigured Rabbit source UUID.');
+      const trusted = this.resolveTrustedPayload(notification);
+      if (trusted) return trusted;
       const { record, highWatermark } = await this.options.transport.probeRegisteredSource(
         this.options.queueId, notification.streamId, 'durable_queue_and_dlx_asserted');
       if (record.queueBindingId !== this.options.queueId || record.sourceId !== notification.streamId) {
@@ -90,9 +99,28 @@ export class SourceTailPoller {
     }
   }
 
+  private resolveTrustedPayload(commit: ProjectionSourceCommit): ResolvedNotification | undefined {
+    if (this.options.rabbitPayloadTrust !== 'persisted-complete' || !this.isHealthy()) return undefined;
+    const boundaries = this.acceptedBoundaries;
+    const lastAcceptedSequence = boundaries.get(commit.streamId);
+    if (lastAcceptedSequence === undefined || commit.commitSequence <= lastAcceptedSequence) return undefined;
+    const isReady = () => this.isHealthy() && this.acceptedBoundaries === boundaries;
+    return {
+      status: 'authoritative', commit,
+      dispatchTrusted: (process) => {
+        if (!isReady()) throw new Error('Indexed source tail is unavailable.');
+        return withTrustedRabbitDispatch({
+          transport: this.options.transport, queueId: this.options.queueId, commit, lastAcceptedSequence, isReady
+        }, process);
+      }
+    };
+  }
+
   async bootstrap(): Promise<void> {
     if (this.running || this.bootstrapping) throw new Error('Source tail is already starting or running.');
     this.stopping = false;
+    this.healthy = false;
+    this.acceptedBoundaries = new Map();
     const work = this.runBootstrap();
     this.bootstrapping = work;
     try { await work; } finally { this.bootstrapping = undefined; }
@@ -141,10 +169,12 @@ export class SourceTailPoller {
     this.wakeBootstrap?.();
     await Promise.allSettled([this.active, this.bootstrapping].filter((task): task is Promise<void> => !!task));
     this.healthy = false;
+    this.acceptedBoundaries.clear();
   }
 
   async pollOnce(): Promise<SourceTailPass> {
     if (this.stopping) return 'continuation';
+    await this.options.transport.initialize();
     let result: SourceTailPass = 'caught_up';
     for (const sourceId of this.options.sourceIds) {
       if (await this.pollSource(sourceId) === 'continuation') result = 'continuation';
@@ -153,6 +183,8 @@ export class SourceTailPoller {
   }
 
   private async pollSource(sourceId: string): Promise<SourceTailPass> {
+    // Sample coverage first: a concurrent Rabbit delivery may advance past a previously sampled tail.
+    let after = await this.options.transport.loadCoveredThrough(this.options.queueId, sourceId);
     const { record, highWatermark } = await this.options.transport.probeRegisteredSource(this.options.queueId, sourceId,
       'durable_queue_and_dlx_asserted');
     const binding = await this.options.transport.readQueueBinding(this.options.queueId);
@@ -160,7 +192,6 @@ export class SourceTailPoller {
       || record.queueBindingId !== this.options.queueId || record.sourceId !== sourceId) {
       throw new Error('Configured source does not match immutable queue registry binding.');
     }
-    let after = await this.options.transport.loadCoveredThrough(this.options.queueId, sourceId);
     if (after === null) after = record.lastAcceptedSequence;
     if (after > highWatermark) throw new Error('Indexed source history precedes durable coverage.');
     const initial = after;
@@ -181,6 +212,7 @@ export class SourceTailPoller {
     if (after < highWatermark && after === initial && !this.stopping) {
       throw new Error(`Indexed source tail stalled without progress for ${sourceId}.`);
     }
+    this.acceptedBoundaries.set(sourceId, record.lastAcceptedSequence);
     return !this.stopping && after === highWatermark ? 'caught_up' : 'continuation';
   }
 

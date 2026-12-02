@@ -5,6 +5,7 @@ import { createFakeMongoClient, InMemoryMongoCollection } from '../../projection
 import type { TapewormMongoRangeReader } from '../src/tapewormMongoRangeReader';
 import { assertAcceptedBaseline, probeAcceptedTail, type AcceptedBaseline } from '../src/acceptedBaseline';
 import { MongoProjectionTransportStore, type MongoProjectionTransportStoreOptions, type ProjectionTransportDocument } from '../src/mongoTransportStore';
+import { withTrustedRabbitDispatch } from '../src/trustedRabbitDispatch';
 
 const sourceId = '00000000-0000-4000-8000-000000000001';
 const digest = `sha256:${'a'.repeat(64)}` as const;
@@ -87,4 +88,28 @@ test('a conflicting persisted binding is not replaced and cannot admit progress'
   await expect(store.admitForDispatch(commit, 'queue', proof)).rejects.toBeInstanceOf(ProjectionDispatchBindingMismatchError);
   expect(collection.snapshot()).toEqual(rows);
   expect(reader.initialize).not.toHaveBeenCalled();
+});
+
+test('warm trusted admission reads durable authority and coverage without probes or upserts', async () => {
+  const { collection, proof, store, reader, commit } = admissionFixture();
+  await store.installAcceptedBaseline(baseline(-1));
+  await store.admitForDispatch(commit, 'queue', proof);
+  collection.operationLog.length = 0;
+  jest.mocked(reader.initialize).mockClear();
+  const scope = { transport: store, queueId: 'queue', commit, lastAcceptedSequence: -1, isReady: () => true };
+  await withTrustedRabbitDispatch(scope, async () => {
+    await expect(store.admitForDispatch(commit, 'queue', proof)).resolves.toMatchObject({ dispatch: true, boundDispatchProof: proof });
+    expect(collection.operationLog.map(({ op }) => op)).toEqual(['findOne', 'findOne', 'findOne']);
+    expect(reader.initialize).not.toHaveBeenCalled();
+    await store.admitForDispatch({ ...commit }, 'queue', proof);
+    expect(reader.initialize).toHaveBeenCalledTimes(1);
+  });
+  await store.admitForDispatch(commit, 'queue', proof);
+  expect(reader.initialize).toHaveBeenCalledTimes(2);
+  await expect(withTrustedRabbitDispatch({ ...scope, lastAcceptedSequence: 0 },
+    () => store.admitForDispatch(commit, 'queue', proof))).rejects.toThrow('boundary changed');
+  await expect(withTrustedRabbitDispatch({ ...scope, isReady: () => false },
+    () => store.admitForDispatch(commit, 'queue', proof))).rejects.toThrow('tail is unavailable');
+  await expect(withTrustedRabbitDispatch(scope, () => store.admitForDispatch(commit, 'queue', createProjectionDispatchBindingProof(manifest))))
+    .rejects.toBeInstanceOf(ProjectionDispatchBindingMismatchError);
 });

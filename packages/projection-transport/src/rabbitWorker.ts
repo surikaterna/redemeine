@@ -208,7 +208,8 @@ export class ProjectionRabbitWorker {
         this.requeueStopped(channel, message);
         return;
       }
-      outcome = await this.options.coordinator.process(resolved.commit);
+      const process = () => this.options.coordinator.process(resolved.commit);
+      outcome = resolved.dispatchTrusted ? await resolved.dispatchTrusted(process) : await process();
     } catch (error) {
       if (!this.accepting) {
         this.requeueStopped(channel, message);
