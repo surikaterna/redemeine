@@ -21,7 +21,7 @@ import {
   type StackState
 } from './realStackFixtures';
 import { checkRealChangeRecordingAdmission } from './realChangeRecordingAdmission';
-import { checkRealTrustedRabbit } from './realTrustedRabbit';
+import { checkRealDirectRabbit, checkRealTrustedRabbit } from './realTrustedRabbit';
 
 const required = (name: string): string => {
   const value = process.env[name];
@@ -349,6 +349,13 @@ async function run(): Promise<void> {
   queues.push(trustedQueue);
   await declareTopology(channel, trustedQueue);
   const trusted = await checkRealTrustedRabbit(client, db, rabbit, channel, trustedQueue);
+  const directQueue = `${databaseName}.direct_default`;
+  const directDb = client.db(`${databaseName}_direct`);
+  queues.push(directQueue);
+  await declareTopology(channel, directQueue);
+  const direct = await checkRealDirectRabbit(client, directDb, rabbit, channel, directQueue);
+  assert(!(await client.db('admin').admin().listDatabases()).databases.some(({ name }) => name === directDb.databaseName),
+    'Direct default qualification database cleanup failed.');
   const coverageQueue = `${databaseName}.crash_after_coverage`;
   const reducedRegistryRejected = await verifyReducedRegistry(client, coverageQueue);
   assert(reducedRegistryRejected, 'Reduced registry was accepted.');
@@ -369,7 +376,7 @@ async function run(): Promise<void> {
     versions: { tapeworm: '0.6.0', tapewormMongo: '3.1.0', mongodbDriver: '6.18.0', mongoServer: server.version, rabbitServer: rabbitVersion, amqplib: '2.0.1' },
     images: { mongo: process.env.REDEMEINE_MONGO_DIGEST, rabbit: process.env.REDEMEINE_RABBIT_DIGEST },
     databaseName, queues, childRuns, multiEventCount: persisted[0]?.events.length,
-    slicedQueryObserved: true, normal, crashes, gap, poison, trusted, reducedRegistryRejected, changeRecordingAdmission: 'passed', changeRecordingAdmissionTrace,
+    slicedQueryObserved: true, normal, crashes, gap, poison, trusted, direct, reducedRegistryRejected, changeRecordingAdmission: 'passed', changeRecordingAdmissionTrace,
     index: { name: rangeIndex.name, key: rangeIndex.key, unique: rangeIndex.unique, collation: rangeIndex.collation ?? 'default' },
     query: { filter: { streamId: SOURCE_ID, commitSequence: { $gt: -1, $lte: 1 } }, sort: { commitSequence: 1 }, hint: rangeIndex.name, limit: 3, batchSize: 1, winningPlan: explain.queryPlanner?.winningPlan },
     logicalCleanupVerified: true

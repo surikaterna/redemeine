@@ -26,7 +26,10 @@ export interface SourceTailPollerOptions {
   readonly maxBootstrapPasses?: number;
   readonly intervalMs: number;
   readonly onFailure: (error: Error) => void;
-  /** Opt in only for queues restricted to trusted publishers of complete, durably persisted commits. */
+  /**
+   * Defaults to `persisted-complete`: publishers must durably persist the full immutable commit before publishing it.
+   * Set `indexed` to verify every post-baseline Rabbit payload against the indexed source before dispatch.
+   */
   readonly rabbitPayloadTrust?: 'indexed' | 'persisted-complete';
 }
 
@@ -44,8 +47,14 @@ export class SourceTailPoller {
   private healthy = false;
   private stopping = false;
   private acceptedBoundaries = new Map<string, number>();
+  private readonly rabbitPayloadTrust: NonNullable<SourceTailPollerOptions['rabbitPayloadTrust']>;
 
   constructor(private readonly options: SourceTailPollerOptions) {
+    const trust = 'rabbitPayloadTrust' in options ? options.rabbitPayloadTrust : 'persisted-complete';
+    if (trust !== 'indexed' && trust !== 'persisted-complete') {
+      throw new Error('rabbitPayloadTrust must be indexed or persisted-complete when supplied.');
+    }
+    this.rabbitPayloadTrust = trust;
     if (options.sourceIds.length === 0 || new Set(options.sourceIds).size !== options.sourceIds.length
       || options.sourceIds.some((id) => !isCanonicalProjectionUuid(id))
       || [options.maxCommits, options.maxBytes, options.maxPages, options.intervalMs, options.maxBootstrapPasses ?? 1]
@@ -100,7 +109,7 @@ export class SourceTailPoller {
   }
 
   private resolveTrustedPayload(commit: ProjectionSourceCommit): ResolvedNotification | undefined {
-    if (this.options.rabbitPayloadTrust !== 'persisted-complete' || !this.isHealthy()) return undefined;
+    if (this.rabbitPayloadTrust !== 'persisted-complete' || !this.isHealthy()) return undefined;
     const boundaries = this.acceptedBoundaries;
     const lastAcceptedSequence = boundaries.get(commit.streamId);
     if (lastAcceptedSequence === undefined || commit.commitSequence <= lastAcceptedSequence) return undefined;

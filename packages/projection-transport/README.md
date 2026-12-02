@@ -10,6 +10,13 @@ Private nonsharded transport adapters for commit-native projections.
   coverage completed before the one ACK attempt. Retry requires a durable publisher receipt whose
   not-before time satisfies the configured backoff; the worker never sleeps while holding a
   delivery. Permanent failures are rejected without requeue to the configured DLX.
+- Rabbit assumes persist-before-publish by default: restrict the queue to publishers (including
+  relays and retries) that durably persist the immutable complete commit in the configured
+  Tapeworm partition and publish it unchanged, with all events in order and its commit ID as
+  `messageId`. Configure `SourceTailPoller` with `rabbitPayloadTrust: 'indexed'` before upgrading
+  if you rely on the previous default of verifying every post-baseline payload, including
+  redeliveries. A custom source-order adapter can still perform its own reads; it does not gain a
+  new trust capability from this setting. See the [accepted-baseline cutover guide](../../docs/architecture/projection-accepted-baseline-cutover.md).
 - Mongo transport coverage is only contiguous ordering metadata. It does not suppress projection
   dispatch, including `none` definitions. Coverage and immutable start anchors are keyed by queue
   binding and canonical source UUID, use compare-and-advance, and have no TTL.
@@ -20,4 +27,5 @@ Private nonsharded transport adapters for commit-native projections.
 This package does not implement shard queues, fanout, an inbox, a saga, or distributed ownership.
 
 See the [real-stack receive-to-ACK-call benchmark](integration/delivery-io.md)
-for the synthetic direct and joined delivery baselines.
+for the synthetic direct and joined delivery baselines. The historical indexed baseline was
+captured before the default changed; reproduce those counts at `ae8ac13`, not at current HEAD.
