@@ -47,9 +47,9 @@ REDEMEINE_MONGO_MAJOR=8 pnpm --filter @redemeine/projection-runtime-store-mongod
 
 ## PR #183 results
 
-Measured the implementation revision `6c59ebbd0ce840bf2c1c55a6a261635a68f95c7a` on Node 24.21.0 / pnpm 11.9.0 with RabbitMQ 4.1.4. The MongoDB 8.0.14 smoke passed with 6 measured + 10 warmup turns in each of 32 cells. The host trace found only configured Rabbit and the three Mongo endpoints; 3 opens, 3 fsyncs and 1 unlink for the epoch, and zero delivery file calls. No application Mongo command or connection occurred on startup.
+Measured the implementation revision `6c59ebbd0ce840bf2c1c55a6a261635a68f95c7a` on Node 24.21.0 / pnpm 11.9.0 with RabbitMQ 4.1.4. The full runs measure 100 turns after 10 warmups in each of 32 cells; the MongoDB 8.0.14 smoke passed with 6 measured + 10 warmups per cell. The host trace found only configured Rabbit and the three Mongo endpoints; 3 opens, 3 fsyncs and 1 unlink for the epoch, and no warm-delivery file calls. The Linux gate accounts separately for at most one runtime clock-calibration file probe before the first ACK. No application Mongo command or connection occurred on startup.
 
-Each cell below is **Mongo commands/physical write items; average request/reply/full-view BSON bytes per delivery** (MongoDB 8.0.14). Inline marker edits are part of the view write, not additional physical items. Full-view bytes are a subset of reply bytes.
+Each cell below is **Mongo commands/physical write items; average request/reply/full-view BSON bytes per delivery**. The two measured majors had the same command order and byte totals at this fixture size. Inline marker edits are part of the view write, not additional physical items. Full-view bytes are a subset of reply bytes.
 
 | Scenario | Inline/off | Inline/on | Own-record/off | Own-record/on |
 |---|---|---|---|---|
@@ -76,8 +76,31 @@ For example, the Mongo 8 inline/off direct 100-sample run averaged 397/1,433 BSO
 | Sailing → A,B | 3.535/3.884/4.369 | 3.334/3.823/3.911 | 3.860/4.293/4.832 | 3.788/4.284/4.639 |
 | Changed recipient D | 3.422/3.818/4.376 | 3.241/3.684/3.749 | 3.625/4.064/4.146 | 3.611/3.980/4.084 |
 
+### MongoDB 6.0.27 — receive-to-ACK-call p50/p95/p99 ms
+
+| Scenario | Inline/off | Inline/on | Own-record/off | Own-record/on |
+|---|---|---|---|---|
+| Direct Order | 2.061/2.312/3.942 | 2.060/2.345/2.593 | 3.467/3.761/4.039 | 3.320/3.552/3.831 |
+| Single replace | 3.988/5.135/9.146 | 3.708/4.271/4.637 | 3.718/4.167/4.497 | 3.726/4.286/4.731 |
+| Single route | 3.390/4.183/6.607 | 3.353/3.756/3.969 | 3.548/3.984/4.392 | 3.608/3.976/4.189 |
+| Single clear | 3.875/4.644/6.805 | 3.525/3.927/4.139 | 3.671/4.065/4.276 | 3.695/4.113/4.389 |
+| No target | 1.649/1.904/2.668 | 1.471/1.673/1.868 | 1.537/1.669/1.715 | 1.486/1.602/1.655 |
+| Sailing → A,C | 3.548/4.246/4.583 | 3.833/4.462/4.771 | 3.626/3.999/4.266 | 3.833/4.383/4.473 |
+| Sailing → A,B | 3.547/4.130/4.917 | 3.806/4.445/5.056 | 3.598/4.171/4.589 | 3.852/4.394/4.646 |
+| Changed recipient D | 3.468/4.009/4.127 | 3.693/4.329/4.747 | 3.529/3.962/5.045 | 3.693/4.241/4.609 |
+
+### Receipt provenance
+
+| Run | Clean checkout | Receipt SHA-256 |
+|---|---|---|
+| Mongo 8 smoke | `6c59ebb` | `dd04983eb3460f98114b4a28d1aa98ea7200e81d53fcdbd452f166d8aa5d4ab4` |
+| Mongo 8 full | `6c59ebb` | `d970a73d698cc457d65e89d398e115f138919208d0aa7f4273a92e23c1189552` |
+| Mongo 6 full | `ee31955` | `ff681765617abe47244e7998578a67e9234ec47ad083719b63f1da001f79030b` |
+
+Between these checkouts, production code and measured vectors did not change. The Mongo 6 fault verifier was bounded and precreated an empty `engine` collection in its isolated own-record fault fixture so verification couldn't wait on the faulted transaction's catalog lock; clean-start and measurement fixtures did not adopt this setup.
+
 ### Other release gates
 
-- Workspace `pnpm exec turbo run build typecheck test --continue`: 53/53; transport 19 suites / 144 tests. `pnpm run lint`: 27/27 Turbo tasks, two existing Biome warnings.
+- Workspace `pnpm exec turbo run build typecheck test --force --continue`: 53/53 uncached; transport 19 suites / 144 tests. `pnpm run lint`: 27/27 Turbo tasks, two existing Biome warnings.
 - Runtime dependency boundaries, installed projection contract consumer, `pnpm run test:release:simple` (39 tests), and the packed transport's private `./greenfield` JS/type paths passed. `changeset status --since 196a5a4` recognizes the additive private transport minor. `pnpm run docs:build` passed with the existing Path-Aware Routing anchor warning.
 - Standalone real Mongo persistence/rollback gates passed on replica sets for 6.0.27 and 8.0.14; the lower-level Rabbit-only test also passed on 4.1.4. The Rabbit-only test uses a stub dispatch and is not substitute evidence for the integrated service.
