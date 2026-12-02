@@ -75,3 +75,41 @@ every measured forward turn has a verified `[A,B]` predecessor.
 
 This is the healthy contiguous-delivery gate only. It does not replace the
 separate gap, OCC, and redelivery qualification.
+
+## Baseline results
+
+Measured on 2026-12-02 from harness commit `51a0b38510de8c80e23abe25c3fc2a3a81d28230`;
+the runtime source is unchanged from `ae202c0`. Linux x86_64 (Ryzen 7 9800X3D),
+Node `26.13.0`, MongoDB Node driver `6.18.0`, amqplib `2.0.1`, Mongo `8.0.14`
+and RabbitMQ `4.1.4`. Image manifest digests:
+
+- Mongo: `sha256:6eaaf8b194dc2c78a61deae63f1c163c2e55769c2157d6406f517d902694c792`
+- RabbitMQ: `sha256:b736d649308e1b3e1a116c3f36986b605ee3d03e88f10166be2900083d2e63f2`
+
+All four variants passed the command and durable-state gates with 10 warmups and
+100 measured deliveries each. Each histogram had just one bucket (shown below).
+Byte columns are totals over the 100 measured deliveries, not per delivery.
+
+| Projection | Recording | Commands → samples | p50 / p95 / p99 (ms) | Rabbit body B | Mongo request BSON B | Mongo reply BSON B |
+|---|---|---:|---:|---:|---:|---:|
+| Direct | Off | 27 → 100 | 9.495 / 12.320 / 14.296 | 41,922 | 1,200,300 | 1,717,100 |
+| Direct | On | 29 → 100 | 9.561 / 11.625 / 12.636 | 41,922 | 1,383,133 | 1,770,211 |
+| Joined | Off | 38 → 100 | 13.572 / 15.599 / 17.250 | 42,720 | 2,060,900 | 2,222,900 |
+| Joined | On | 39 → 100 | 23.034 / 32.628 / 37.784 | 42,720 | 2,280,780 | 2,264,160 |
+
+Per-delivery command distribution (the collection names below are in the
+scenario database unless otherwise stated):
+
+| Phase | Direct (both recording modes unless noted) | Joined (both recording modes unless noted) |
+|---|---|---|
+| Notification | `source`: 3 `listIndexes`, 3 `find`, 1 `getMore`; `transport`: 2 `find`, 1 `update` | Same as direct |
+| Admission | `source`: 2 `listIndexes`, 2 `find`; `transport`: 7 `find`, 2 `update` | Same as direct plus 1 `transport.find`, 1 `approvals.find` |
+| Snapshot | `views`: 1 `find` | `members`: 2 `find`; `progress`: 2 `find`; `views`: 1 `find`; `admin.$cmd`: 2 `commitTransaction` |
+| Commit | `views`: 1 `update`; with recording, 1 `changes.update` and 1 `admin.$cmd.commitTransaction` | `views`, `members`, `progress`: 1 `update` each; `admin.$cmd`: 1 `commitTransaction`; with recording, 1 `changes.update` |
+| Coverage | `transport`: 1 `find`, 1 `update` | Same as direct |
+
+The joined view update carries three write items in one Mongo command. Neither
+direct variant issues any membership commands. Notification and admission account
+for 23 direct and 25 joined commands before the projection snapshot. This is a
+single fixed-order run, not an estimate of the causal latency cost of recording
+or of individual commands.
