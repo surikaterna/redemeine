@@ -20,6 +20,7 @@ export { approvalDigest, type JoinedApproval, type ApprovedJoinedInventory, type
   type JoinedLinkTuple } from './joinedCutover';
 export { joinedMembershipSeedRow, type ApprovedJoinedSet, type ApprovedJoinedSetInventory } from './joinedSetCutover';
 export { SourceTailPoller, type SourceTailPollerOptions } from './sourceTailPoller';
+export { adaptLeanRabbitChannel } from './leanAmqpChannel';
 export {
   type ProjectionRabbitChannel,
   type ProjectionRabbitRetryReceipt,
@@ -29,6 +30,14 @@ export {
   type RabbitSettlementEvent,
   type RabbitSettlementKind
 } from './rabbitWorker';
+export {
+  type LeanProjectionDispatch,
+  type LeanProjectionDispatchOutcome,
+  type LeanProjectionRabbitChannel,
+  type LeanProjectionRabbitPause,
+  type LeanProjectionRabbitWorkerOptions
+} from './leanRabbitContracts';
+export { LeanProjectionRabbitWorker } from './leanRabbitWorker';
 export {
   type DecodeTapewormCommitResult,
   decodeTapewormProjectionCommit,

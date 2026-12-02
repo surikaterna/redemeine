@@ -1,0 +1,41 @@
+import type { ProjectionCompleteCommitRangeReader, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
+import type { ProjectionRabbitChannel, RabbitSettlementEvent } from './rabbitWorker';
+
+/** Structural seam with the lean coordinator. Only completed authorizes ACK. */
+export type LeanProjectionDispatchOutcome =
+  | { readonly status: 'completed' }
+  | { readonly status: 'retryable' | 'terminal' | 'unresolved'; readonly reason: string };
+
+export interface LeanProjectionDispatch {
+  process(commit: ProjectionSourceCommit): Promise<LeanProjectionDispatchOutcome>;
+}
+
+/** The worker owns this dedicated consumer channel; closing it requeues unadmitted deliveries. */
+export interface LeanProjectionRabbitChannel extends Omit<ProjectionRabbitChannel, 'checkQueue' | 'cancel'> {
+  close(): Promise<void>;
+  once(event: 'close', listener: () => void): unknown;
+  removeListener(event: 'close', listener: () => void): unknown;
+}
+
+export interface LeanProjectionRabbitPause {
+  readonly kind: 'ownership_unconfirmed' | 'unresolved' | 'retry_exhausted' | 'terminal' | 'settlement_uncertain' | 'recovery';
+  readonly reason: string;
+  readonly recoveryRequired?: true;
+}
+
+export interface LeanProjectionRabbitWorkerOptions {
+  readonly queue: string;
+  readonly partitionId: string;
+  readonly deadLetterExchange: string;
+  readonly deadLetterRoutingKey?: string;
+  readonly maxMessageBytes: number;
+  /** Total attempts per commit in an admitted turn. Defaults to one. */
+  readonly maxAttempts?: number;
+  readonly retryBackoffMs?: number;
+  readonly coordinator: LeanProjectionDispatch;
+  /** Must be scoped to partitionId; the normalized source envelope has no partition field. */
+  readonly recoveryReader?: ProjectionCompleteCommitRangeReader;
+  readonly observeSettlement?: (event: RabbitSettlementEvent) => void | Promise<void>;
+  readonly observePause?: (pause: LeanProjectionRabbitPause) => void | Promise<void>;
+  readonly onConsumerCancelled?: () => void | Promise<void>;
+}
