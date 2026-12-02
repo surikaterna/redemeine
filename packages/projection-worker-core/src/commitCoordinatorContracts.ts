@@ -29,9 +29,9 @@ export type ProjectionCommitRegistryInput<TState = unknown> = Omit<ProjectionCom
 };
 
 export type ProjectionDefinitionCommitOutcome =
-  | { status: 'committed' | 'deduplicated' | 'no_work'; attempts: number }
+  | { status: 'committed' | 'deduplicated'; attempts: number }
   | { status: 'conflict' | 'transient' | 'ambiguous'; retryable: true; reason: string; attempts: number }
-  | { status: 'terminal' | 'unresolved'; retryable: false; reason: string; attempts: number };
+  | { status: 'terminal'; retryable: false; reason: string; attempts: number };
 
 export interface ProjectionDefinitionCommitResult {
   readonly projectionName: string;
@@ -42,7 +42,7 @@ export interface ProjectionDefinitionCommitResult {
 export type ProjectionCommitCoordinatorOutcome =
   | { status: 'completed'; processedSequences: readonly number[]; definitions: readonly ProjectionDefinitionCommitResult[] }
   | {
-      status: 'retryable' | 'terminal' | 'unresolved';
+      status: 'retryable' | 'terminal';
       reason: string;
       processedSequences: readonly number[];
       definitions: readonly ProjectionDefinitionCommitResult[];
@@ -67,11 +67,7 @@ export type ProjectionCommitCoordinatorInput<TState = unknown> = Omit<Projection
   readonly definitions: readonly ProjectionCommitRegistryInput<TState>[];
 };
 
-/** Transport-agnostic dispatch under a single serialized owner. */
-export interface ProjectionCommitDispatch {
+export interface ProjectionCommitCoordinator {
   process(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
-}
-
-export interface ProjectionCommitCoordinator extends ProjectionCommitDispatch {
   processPolled(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
 }

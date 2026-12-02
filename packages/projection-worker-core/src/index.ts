@@ -37,12 +37,17 @@ export type {
   ProjectionCommitCoordinatorInput,
   ProjectionCommitCoordinatorOptions,
   ProjectionCommitCoordinatorOutcome,
-  ProjectionCommitDispatch,
   ProjectionCommitRegistryDefinition,
   ProjectionCommitRegistryInput,
   ProjectionDefinitionCommitOutcome,
   ProjectionDefinitionCommitResult
 } from './commitCoordinatorContracts';
+export type {
+  ProjectionCommitDispatch,
+  ProjectionCommitDispatchOutcome,
+  ProjectionDispatchDefinitionOutcome,
+  ProjectionDispatchDefinitionResult
+} from './commitDispatchContracts';
 export { createProjectionCommitCoordinator } from './createProjectionCommitCoordinator';
 export { createGreenfieldProjectionCommitCoordinator } from './createGreenfieldProjectionCommitCoordinator';
 export type { GreenfieldProjectionCommitCoordinatorOptions } from './createGreenfieldProjectionCommitCoordinator';

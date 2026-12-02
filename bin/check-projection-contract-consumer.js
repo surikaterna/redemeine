@@ -87,9 +87,13 @@ import {
   type ProjectionCompleteCommitRangeRequest,
   type ProjectionQueueRegistryManifest,
   type ProjectionSourceCheckpoint,
+  type ProjectionSourceCommit,
   type ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
-import { createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch } from '@redemeine/projection-worker-core';
+import {
+  createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome,
+  type ProjectionCommitCoordinatorOutcome, type ProjectionDefinitionCommitOutcome
+} from '@redemeine/projection-worker-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
 
 const aggregate = { aggregateType: 'sample', pure: { eventProjectors: { changed: () => undefined } } };
@@ -129,6 +133,22 @@ const greenfieldDispatch: ProjectionCommitDispatch = createGreenfieldProjectionC
   store: greenfieldStore, definitions: [{ generation: 'v1', definition }, { generation: 'v1', definition: greenfieldDefinition }]
 });
 void greenfieldDispatch;
+// Keep the legacy exhaustive status contract additive. The lean Rabbit seam needs only status and reason.
+type OldCoordinatorStatus = 'completed' | 'retryable' | 'terminal';
+type OldDefinitionStatus = 'committed' | 'deduplicated' | 'conflict' | 'transient' | 'ambiguous' | 'terminal';
+declare const oldCoordinator: ProjectionCommitCoordinatorOutcome;
+declare const oldDefinition: ProjectionDefinitionCommitOutcome;
+const oldCoordinatorStatus: OldCoordinatorStatus = oldCoordinator.status;
+const oldDefinitionStatus: OldDefinitionStatus = oldDefinition.status;
+declare const oldStatuses: [OldCoordinatorStatus, OldDefinitionStatus];
+const statuses: [ProjectionCommitCoordinatorOutcome['status'], ProjectionDefinitionCommitOutcome['status']] =
+  oldStatuses;
+type RabbitOutcome = { status: 'completed' } | { status: 'retryable' | 'terminal' | 'unresolved'; reason: string };
+const leanRabbitDispatch: { process(commit: ProjectionSourceCommit): Promise<RabbitOutcome> } = greenfieldDispatch;
+const unresolved: ProjectionCommitDispatchOutcome = {
+  status: 'unresolved', reason: 'Write outcome unknown.', processedSequences: [], definitions: []
+};
+void [oldCoordinatorStatus, oldDefinitionStatus, statuses, leanRabbitDispatch, unresolved];
 const coreAsBuilder: RuntimeBuilder<{}> = runtimeBuilder;
 // @ts-expect-error A public build without explicit deduplication is not commit-native.
 const legacyPublic: PublicCommitDefinition<{}> = createProjection('legacy', () => ({})).from(aggregate, {}).build();

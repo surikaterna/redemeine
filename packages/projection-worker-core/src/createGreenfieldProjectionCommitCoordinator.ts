@@ -6,12 +6,8 @@ import {
   ProjectionGreenfieldSnapshotError,
   validateProjectionGreenfieldSourceCommit
 } from '@redemeine/projection-runtime-core';
-import type {
-  ProjectionCommitCoordinatorOutcome,
-  ProjectionCommitDispatch,
-  ProjectionCommitRegistryInput,
-  ProjectionDefinitionCommitResult
-} from './commitCoordinatorContracts';
+import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
+import type { ProjectionCommitDispatch, ProjectionCommitDispatchOutcome, ProjectionDispatchDefinitionResult } from './commitDispatchContracts';
 import { GreenfieldProcessingError, reduceGreenfieldCommit } from './greenfieldReducer';
 import { type GreenfieldDefinition, normalizeGreenfieldRegistry, planGreenfieldRouting } from './greenfieldRouting';
 
@@ -56,7 +52,7 @@ async function executeDefinition<T>(definition: GreenfieldDefinition<T>, store: 
   return plan ? applyPlan(store, plan) : { status: 'no_work' };
 }
 
-function definitionResult<T>(entry: GreenfieldDefinition<T>, outcome: DefinitionOutcome): ProjectionDefinitionCommitResult {
+function definitionResult<T>(entry: GreenfieldDefinition<T>, outcome: DefinitionOutcome): ProjectionDispatchDefinitionResult {
   const scope = { projectionName: entry.definition.name, projectionGeneration: entry.generation };
   if (!('reason' in outcome)) return { ...scope, outcome: { status: outcome.status, attempts: 1 } };
   const { status, reason } = outcome;
@@ -68,6 +64,8 @@ function definitionResult<T>(entry: GreenfieldDefinition<T>, outcome: Definition
 /**
  * Dispatches one validated turn at a time in registration order. The caller owns serialized
  * admission; after unresolved, it must not dispatch again without definitive store resolution.
+ * Identities, selectors, initializers, handlers and hooks must be synchronous, deterministic
+ * and side-effect-free outside staged draft/context edits. A plan may never be published.
  */
 export function createGreenfieldProjectionCommitCoordinator<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionCommitCoordinatorOptions<TStates>
@@ -76,12 +74,12 @@ export function createGreenfieldProjectionCommitCoordinator<const TStates extend
   const registry = normalizeGreenfieldRegistry(options.definitions as unknown as readonly ProjectionCommitRegistryInput[]);
   const { store } = options;
   return {
-    async process(input): Promise<ProjectionCommitCoordinatorOutcome> {
+    async process(input): Promise<ProjectionCommitDispatchOutcome> {
       const validated = validateProjectionGreenfieldSourceCommit(input);
       if (!validated.valid) return { status: 'terminal', reason: `Invalid source commit: ${validated.issues.join(', ')}`,
         processedSequences: [], definitions: [] };
-      const commit = structuredClone(validated.value);
-      const definitions: ProjectionDefinitionCommitResult[] = [];
+      const commit = validated.value;
+      const definitions: ProjectionDispatchDefinitionResult[] = [];
       for (const entry of registry) {
         const outcome = await executeDefinition(entry, store, commit);
         if (!outcome) continue;

@@ -149,21 +149,24 @@ function validateEvent(candidate: unknown, index: number, firstVersion: number):
 
 function validateEvents(events: unknown): string[] {
   if (!Array.isArray(events) || events.length === 0) return ['events'];
+  if (!Object.hasOwn(events, 0)) return ['events[0]'];
   const first = events[0];
   if (!first || typeof first !== 'object' || !isSafeSequence((first as Record<string, unknown>).streamVersion)) {
     return ['events[0].streamVersion'];
   }
   const firstVersion = (first as Record<string, unknown>).streamVersion as number;
   const firstRecord = first as Record<string, unknown>;
-  return events.flatMap((event, index) => {
-    const issues = validateEvent(event, index, firstVersion);
-    if (event && typeof event === 'object') {
-      const record = event as Record<string, unknown>;
-      if (record.aggregateType !== firstRecord.aggregateType) issues.push(`events[${index}].aggregateType`);
-      if (record.aggregateId !== firstRecord.aggregateId) issues.push(`events[${index}].aggregateId`);
-    }
-    return issues;
-  });
+  const issues: string[] = [];
+  for (let index = 0; index < events.length; index++) {
+    if (!Object.hasOwn(events, index)) return [...issues, `events[${index}]`];
+    const event: unknown = events[index];
+    issues.push(...validateEvent(event, index, firstVersion));
+    if (!event || typeof event !== 'object') continue;
+    const record = event as Record<string, unknown>;
+    if (record.aggregateType !== firstRecord.aggregateType) issues.push(`events[${index}].aggregateType`);
+    if (record.aggregateId !== firstRecord.aggregateId) issues.push(`events[${index}].aggregateId`);
+  }
+  return issues;
 }
 
 export function validateProjectionSourceCommit(candidate: unknown): ProjectionSourceCommitValidationResult {
