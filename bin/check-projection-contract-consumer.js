@@ -79,6 +79,7 @@ import {
 import {
   createProjection as createRuntimeProjection,
   projectionUuidToBase64Url22,
+  type ProjectionGreenfieldCommitStore,
   validateProjectionQueueRegistryManifest,
   type ProjectionNoCommitProgress,
   type ProjectionBuilder as RuntimeBuilder,
@@ -88,6 +89,8 @@ import {
   type ProjectionSourceCheckpoint,
   type ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
+import { createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch } from '@redemeine/projection-worker-core';
+import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
 
 const aggregate = { aggregateType: 'sample', pure: { eventProjectors: { changed: () => undefined } } };
 type ReadonlyView = { readonly metadata: { readonly timestamps: readonly string[] } };
@@ -117,6 +120,15 @@ const runtimeBuilder = createRuntimeProjection('sample', () => ({}))
   .identity((event) => event.aggregateId);
 const runtimeDefinition = runtimeBuilder.build() satisfies RuntimeCommitDefinition<{}>;
 const alias = runtimeBuilder.buildCommitDefinition() satisfies RuntimeCommitDefinition<{}>;
+const greenfieldDefinition = createRuntimeProjection('greenfield', () => ({ visits: 0 }))
+  .from(aggregate, { changed: (state) => { state.visits++; } })
+  .deduplication({ strategy: 'in_document' })
+  .build();
+const greenfieldStore: ProjectionGreenfieldCommitStore = new InMemoryGreenfieldProjectionStore();
+const greenfieldDispatch: ProjectionCommitDispatch = createGreenfieldProjectionCommitCoordinator({
+  store: greenfieldStore, definitions: [{ generation: 'v1', definition }, { generation: 'v1', definition: greenfieldDefinition }]
+});
+void greenfieldDispatch;
 const coreAsBuilder: RuntimeBuilder<{}> = runtimeBuilder;
 // @ts-expect-error A public build without explicit deduplication is not commit-native.
 const legacyPublic: PublicCommitDefinition<{}> = createProjection('legacy', () => ({})).from(aggregate, {}).build();
@@ -253,6 +265,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createProjection } from '@redemeine/projection';
 import { validateProjectionQueueRegistryManifest } from '@redemeine/projection-runtime-core';
+import { createGreenfieldProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
+import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
 
 const name = '@redemeine/projection';
 const require = createRequire(import.meta.url);
@@ -269,6 +283,29 @@ for (const create of [createProjection, require(name).createProjection]) {
   projection.fromStream.handlers.incremented(state, { type: 'incremented', payload: {} }, {});
   assert.deepEqual(state, { id: 'one', count: 1 });
 }
+
+const greenfield = createProjection('greenfield-packed', () => ({ count: 0 }))
+  .from({ aggregateType: 'counter', pure: { eventProjectors: {} } }, {
+    incremented: (state) => { state.count++; }
+  })
+  .deduplication({ strategy: 'own_record' })
+  .build();
+const greenfieldStore = new InMemoryGreenfieldProjectionStore();
+const dispatch = createGreenfieldProjectionCommitCoordinator({
+  store: greenfieldStore, definitions: [{ definition: greenfield, generation: 'v1', projectionChanges: 'changes' }]
+});
+const sourceId = '00112233-4455-6677-8899-aabbccddeeff';
+const input = {
+  streamId: sourceId, commitId: '00000000-0000-4000-8000-000000000001', commitSequence: 0,
+  events: [{ aggregateType: 'counter', aggregateId: 'A', eventId: '00000000-0000-4000-8000-000000000002',
+    eventIndex: 0, streamVersion: 1, type: 'incremented', payload: {}, timestamp: '2026-12-02T00:00:00Z' }]
+};
+assert.equal((await dispatch.process(input)).status, 'completed');
+assert.equal((await dispatch.process(input)).status, 'completed');
+const view = greenfieldStore.inspectTarget({
+  projectionName: 'greenfield-packed', projectionGeneration: 'v1', sourceId, progressPlacement: 'own_record'
+}, 'A');
+assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistory().length], [1, 0, 1]);
 
 const digest = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const issues = validateProjectionQueueRegistryManifest({

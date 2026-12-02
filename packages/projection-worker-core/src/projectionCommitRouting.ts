@@ -65,7 +65,7 @@ export function sourceEventToProjectionEvent(event: ProjectionSourceEvent): Proj
   };
 }
 
-function handlerCandidates(type: string, aggregateType: string): readonly string[] {
+export function handlerCandidates(type: string, aggregateType: string): readonly string[] {
   const keys = new Set([type]);
   const prefix = `${aggregateType}.`;
   if (type.startsWith(prefix)) keys.add(type.slice(prefix.length).replace(/\.event$/, ''));
