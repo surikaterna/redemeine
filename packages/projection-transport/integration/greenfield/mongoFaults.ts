@@ -5,10 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { BSON, type CommandStartedEvent, type MongoClient } from 'mongodb';
 import { pauseReplication } from '../../../projection-runtime-store-mongodb/integration/greenfield/topology';
 import type { GreenfieldProjectionService } from '../../src/greenfield';
-import { awaitEvidence, count, definition, type Fixture, marker, type Mode, ORDER, ORDER_SOURCE, type Row, viewRows, wire } from './fixture';
+import { awaitEvidence, count, definition, type Fixture, keys, marker, type Mode, ORDER, ORDER_SOURCE, type Row, viewRows, wire } from './fixture';
 import { gates } from './gates';
 import { joinedMode, joinedRegistration, joinedState, seedJoined } from './joinedCausality';
-import { mongoWire } from './mongoWire';
+import { type MongoWire, mongoWire } from './mongoWire';
 import { requireCommands } from './trace';
 
 type Fault = Awaited<ReturnType<typeof pauseReplication>>;
@@ -165,7 +165,7 @@ export async function joinedLatePublication(f: Fixture, control: MongoClient) {
   try {
     const service = await f.open([joinedRegistration], { mongoUri: relay.uri, timeoutMS: 6000 });
     const original = await blockJoinedPublication(f, service, () => fault);
-    await resolveJoinedPublication(f, service, original);
+    await resolveJoinedPublication(f, service, original, relay);
   } finally { await relay.close(); }
 }
 
@@ -176,6 +176,12 @@ async function blockJoinedPublication(f: Fixture, service: GreenfieldProjectionS
     await awaitEvidence(() => service.paused, 'unresolved joined publication', 35_000);
     assert.equal(service.paused?.kind, 'unresolved', JSON.stringify(service.paused));
     assert.deepEqual(f.trace.settled, []);
+    const topology = await fault();
+    assert(topology);
+    const localMembership = await topology.primary.db(f.db.databaseName).collection<Row>('engine').findOne(
+      { _id: keys(joinedRegistration).member }, { readConcern: { level: 'local' } }
+    );
+    assert.deepEqual(localMembership?.targetDocumentIds, ['A', 'C']);
     await joinedState(f, ['A', 'B'], 0);
     await service.stop();
     const original = f.trace.drain().map(({ start }) => start);
@@ -194,11 +200,16 @@ async function blockJoinedPublication(f: Fixture, service: GreenfieldProjectionS
   }
 }
 
-async function resolveJoinedPublication(f: Fixture, service: GreenfieldProjectionService, original: readonly CommandStartedEvent[]) {
+async function resolveJoinedPublication(
+  f: Fixture, service: GreenfieldProjectionService, original: readonly CommandStartedEvent[], relay: MongoWire
+) {
   await service.resolvePendingCommit();
   const resolved = f.trace.drain().map(({ start }) => start);
   assert(resolved.length && resolved.every(({ commandName }) => commandName === 'commitTransaction'));
   assertSameOperation([...original, ...resolved]);
+  // The trace below is only for the broker redelivery, not the failed/resolve attempts.
+  relay.exchanges.clear();
+  f.trace.wire = relay;
   await service.start();
   const replay = await awaitEvidence(() => f.trace.settled.shift(), 'joined redelivery after original commit proof');
   assert.equal(replay.event.kind, 'ack');
