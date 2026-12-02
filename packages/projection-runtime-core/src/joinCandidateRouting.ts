@@ -15,7 +15,11 @@ export function selectJoinTargets(
 export function selectJoinCandidates(event: ProjectionEvent, selector?: ProjectionCandidateSelector,
   rawBudget = new JoinTurnBudget()): readonly string[] {
   // Selectors cannot mutate the event subsequently consumed by handlers or other definitions.
-  const selected: unknown = selector?.(structuredClone(event));
+  return normalizeJoinCandidateResult(selector?.(structuredClone(event)), rawBudget);
+}
+
+/** Validate a selector result independently of how its event was isolated. */
+export function normalizeJoinCandidateResult(selected: unknown, rawBudget: JoinTurnBudget): readonly string[] {
   if (selected && typeof (selected as PromiseLike<unknown>).then === 'function') {
     void Promise.resolve(selected).catch(() => undefined);
     throw new ProjectionJoinMembershipValidationError('Projection .joinRight() selector must be synchronous.');

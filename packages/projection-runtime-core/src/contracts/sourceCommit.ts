@@ -116,8 +116,14 @@ export function isProjectionManifestJson(value: unknown): value is ProjectionJso
 }
 
 function isProjectionJsonObject(value: unknown): value is ProjectionJsonObject {
-  return isProjectionJsonValue(value) && value !== null && !Array.isArray(value) && typeof value === 'object';
+  return isJsonRecord(value) && isProjectionJsonValue(value);
 }
+
+function isJsonRecord(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+type CheckJsonRecord = (value: unknown) => boolean;
 
 function isSafeSequence(value: unknown): value is number {
   return Number.isSafeInteger(value) && typeof value === 'number' && value >= 0;
@@ -127,7 +133,7 @@ function isNonemptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-function validateEvent(candidate: unknown, index: number, firstVersion: number): string[] {
+function validateEvent(candidate: unknown, index: number, firstVersion: number, checkJsonRecord: CheckJsonRecord): string[] {
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return [`events[${index}]`];
   const event = candidate as Record<string, unknown>;
   const issues: string[] = [];
@@ -139,7 +145,7 @@ function validateEvent(candidate: unknown, index: number, firstVersion: number):
   }
   for (const field of ['payload', 'headers', 'metadata'] as const) {
     if (field === 'payload' || event[field] !== undefined) {
-      if (!isProjectionJsonObject(event[field])) {
+      if (!checkJsonRecord(event[field])) {
         issues.push(`events[${index}].${field}`);
       }
     }
@@ -147,36 +153,48 @@ function validateEvent(candidate: unknown, index: number, firstVersion: number):
   return issues;
 }
 
-function validateEvents(events: unknown): string[] {
+function validateEvents(events: unknown, checkJsonRecord: CheckJsonRecord): string[] {
   if (!Array.isArray(events) || events.length === 0) return ['events'];
+  if (!Object.hasOwn(events, 0)) return ['events[0]'];
   const first = events[0];
   if (!first || typeof first !== 'object' || !isSafeSequence((first as Record<string, unknown>).streamVersion)) {
     return ['events[0].streamVersion'];
   }
   const firstVersion = (first as Record<string, unknown>).streamVersion as number;
   const firstRecord = first as Record<string, unknown>;
-  return events.flatMap((event, index) => {
-    const issues = validateEvent(event, index, firstVersion);
-    if (event && typeof event === 'object') {
-      const record = event as Record<string, unknown>;
-      if (record.aggregateType !== firstRecord.aggregateType) issues.push(`events[${index}].aggregateType`);
-      if (record.aggregateId !== firstRecord.aggregateId) issues.push(`events[${index}].aggregateId`);
-    }
-    return issues;
-  });
+  const issues: string[] = [];
+  for (let index = 0; index < events.length; index++) {
+    if (!Object.hasOwn(events, index)) return [...issues, `events[${index}]`];
+    const event: unknown = events[index];
+    issues.push(...validateEvent(event, index, firstVersion, checkJsonRecord));
+    if (!event || typeof event !== 'object') continue;
+    const record = event as Record<string, unknown>;
+    if (record.aggregateType !== firstRecord.aggregateType) issues.push(`events[${index}].aggregateType`);
+    if (record.aggregateId !== firstRecord.aggregateId) issues.push(`events[${index}].aggregateId`);
+  }
+  return issues;
 }
 
 export function validateProjectionSourceCommit(candidate: unknown): ProjectionSourceCommitValidationResult {
+  return validateSourceCommit(candidate, isProjectionJsonObject);
+}
+
+/** Internal: only for data already captured as JSON. Validate the envelope without rescanning payload trees. */
+export function validateCapturedProjectionSourceCommit(candidate: ProjectionJsonValue): ProjectionSourceCommitValidationResult {
+  return validateSourceCommit(candidate, isJsonRecord);
+}
+
+function validateSourceCommit(candidate: unknown, checkJsonRecord: CheckJsonRecord): ProjectionSourceCommitValidationResult {
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
     return { valid: false, issues: ['commit'] };
   }
   const commit = candidate as Record<string, unknown>;
-  const issues = validateEvents(commit.events);
+  const issues = validateEvents(commit.events, checkJsonRecord);
   if (!isCanonicalProjectionUuid(commit.streamId)) issues.push('streamId');
   if (!isCanonicalProjectionUuid(commit.commitId)) issues.push('commitId');
   if (!isSafeSequence(commit.commitSequence)) issues.push('commitSequence');
   for (const field of ['headers', 'metadata'] as const) {
-    if (commit[field] !== undefined && !isProjectionJsonObject(commit[field])) issues.push(field);
+    if (commit[field] !== undefined && !checkJsonRecord(commit[field])) issues.push(field);
   }
   return issues.length === 0
     ? { valid: true, value: candidate as ProjectionSourceCommit }

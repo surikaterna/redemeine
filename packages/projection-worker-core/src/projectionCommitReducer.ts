@@ -20,6 +20,7 @@ import { produce, type Draft } from 'immer';
 import type { ProjectionCommitDefinitionInput as ProjectionCommitDefinition } from './commitCoordinatorContracts';
 import { linksByKey, routeEvent, type RoutedEvent, type RoutingLinkState, type SetRoutingEntry } from './projectionCommitRouting';
 import { JoinMembershipStaging, membershipFences, routeStagedSetEvent } from './joinMembershipReduction';
+import { requireSynchronousResult } from './projectionCommitCallbacks';
 
 export type ProjectionReductionResult<TState> =
   | { status: 'planned'; request: CommitProjectionSourceCommitRequest<TState> }
@@ -192,17 +193,6 @@ function needsSnapshot<TState>(reduction: ReductionState<TState>): ProjectionRed
     targetIds: [...reduction.missingTargets].sort(),
     links: [...reduction.missingLinks.values()]
   };
-}
-
-function requireSynchronousResult(result: unknown, callback: 'handler' | 'afterEach'): void {
-  const then = (result as PromiseLike<unknown> | null | undefined)?.then;
-  if (typeof then !== 'function') return;
-  // Let native resolution adopt fulfillment values without probing the original .then again.
-  void Promise.resolve({
-    // biome-ignore lint/suspicious/noThenProperty: The adapter observes only the captured continuation.
-    then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) => Reflect.apply(then, result, [resolve, reject])
-  }).catch(() => undefined);
-  throw new Error(`Projection ${callback} must be synchronous.`);
 }
 
 function applyHandler<TState>(
