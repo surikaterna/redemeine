@@ -23,6 +23,14 @@ export interface LeanProjectionRabbitPause {
   readonly recoveryRequired?: true;
 }
 
+export interface LeanRabbitDeliveryTiming {
+  readonly event: RabbitSettlementEvent;
+  readonly received: number;
+  readonly settlementCall: number;
+  readonly bodyBytes: number;
+  readonly redelivered: boolean;
+}
+
 export interface LeanProjectionRabbitWorkerOptions {
   readonly queue: string;
   readonly partitionId: string;
@@ -36,6 +44,7 @@ export interface LeanProjectionRabbitWorkerOptions {
   /** Must be scoped to partitionId; the normalized source envelope has no partition field. */
   readonly recoveryReader?: ProjectionCompleteCommitRangeReader;
   readonly observeSettlement?: (event: RabbitSettlementEvent) => void | Promise<void>;
+  readonly observeDeliveryTiming?: (timing: LeanRabbitDeliveryTiming) => void | Promise<void>;
   readonly observePause?: (pause: LeanProjectionRabbitPause) => void | Promise<void>;
   readonly onConsumerCancelled?: () => void | Promise<void>;
 }

@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import type { MongoClient } from 'mongodb';
+import type { GreenfieldProjectionService } from '../../src/greenfield';
+import { awaitEvidence, count, definition, type Fixture, marker, type Mode, ORDER, viewRows, wire } from './fixture';
+import { gates, receive } from './gates';
+import { rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
+import { requireCommands } from './trace';
+
+export async function lostAck(f: Fixture, mode: Mode) {
+  const registration = definition(mode, 'direct');
+  await viewRows(f.db, registration, ORDER.aggregateId);
+  const proxy = await rabbitAckProxy(f.options.rabbitUrl);
+  try {
+    const service = await f.open([registration], { rabbitUrl: proxy.url });
+    await service.start();
+    assert.deepEqual(proxy.methods, rabbitStartup);
+    await f.publish(wire(0, 'bump'));
+    await awaitEvidence(() => proxy.dropped ? true : undefined, 'real basic.ack dropped');
+    assert.deepEqual(proxy.methods.slice(8), ['60.80']);
+    const first = f.trace.settled.shift()!;
+    assert.equal(first.event.kind, 'ack'); // Client ACK call does not confirm broker acceptance.
+    requireCommands(f.trace.sample(f.db.databaseName, first.timing), gates(mode).direct);
+    assert.equal(await marker(f.db, registration, ORDER.aggregateId), 0);
+    await service.stop();
+    await service.start();
+    const replay = await awaitEvidence(() => f.trace.settled.shift(), 'broker redelivery after lost ACK');
+    assert(replay.timing.redelivered);
+    assert.equal(replay.event.kind, 'ack');
+    requireCommands(f.trace.sample(f.db.databaseName, replay.timing), gates(mode).duplicate);
+    assert.equal(await count(f.db, registration), 1);
+    if (mode[1]) assert.equal(await f.db.collection('changes').countDocuments({}), 1);
+    await service.shutdown();
+    assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 0);
+    await f.mark(false);
+  } finally { await proxy.close(); }
+}
+
+export function failCommand(client: MongoClient, mode: string | Record<string, number>, data?: Record<string, unknown>) {
+  return client.db('admin').command({ configureFailPoint: 'failCommand', mode, ...(data && { data }) });
+}
+
+export async function partialDefinitions(f: Fixture, control: MongoClient) {
+  const mode = ['in_document', false] as const;
+  const p = definition(mode, 'direct', 'viewsP');
+  const q = definition(mode, 'direct', 'viewsQ');
+  await viewRows(f.db, p, ORDER.aggregateId);
+  await viewRows(f.db, q, ORDER.aggregateId);
+  const mongoUri = `${f.options.mongoUri}&appName=greenfield-partial`;
+  const service = await f.open([p, q], { mongoUri });
+  await service.start();
+  const message = wire(0, 'bump');
+  await failCommand(control, 'alwaysOn', { appName: 'greenfield-partial', namespace: `${f.db.databaseName}.viewsQ`,
+    failCommands: ['find'], errorCode: 2 });
+  try {
+    await f.publish(message);
+    await awaitEvidence(() => service.paused, 'definitive Q read failure');
+    assert.equal(service.paused?.kind, 'retry_exhausted', JSON.stringify({
+      pause: service.paused, commands: [...f.trace.commands.values()].map(({ start }) => [start.commandName, start.command[start.commandName]])
+    }));
+    assert.equal(f.trace.settled.length, 0);
+    assert.equal(await count(f.db, p), 1);
+    assert.equal(await count(f.db, q), 0);
+    assert.deepEqual(f.trace.drain().map(({ start }) => start.command[start.commandName]), ['viewsP', 'viewsP', 'viewsQ']);
+    await service.stop();
+  } finally { await failCommand(control, 'off'); }
+  await service.resumeDelivery();
+  await service.start();
+  const redelivery = await awaitEvidence(() => f.trace.settled.shift(), 'partial-definition redelivery');
+  assert.equal(redelivery.event.kind, 'ack');
+  assert(redelivery.timing.redelivered);
+  requireCommands(f.trace.sample(f.db.databaseName, redelivery.timing), [
+    'viewsP.find:view=1/0', 'viewsQ.find:view=1/0', 'viewsQ.update:inline-marker=1,view=1/1'
+  ]);
+  assert.equal(await count(f.db, p), 1);
+  assert.equal(await count(f.db, q), 1);
+  await service.shutdown();
+  await f.mark(false);
+}
+
+export async function drainOwnership(f: Fixture, control: MongoClient) {
+  const mode = ['in_document', false] as const;
+  const registration = definition(mode, 'direct');
+  await viewRows(f.db, registration, ORDER.aggregateId);
+  const service = await f.open([registration], { mongoUri: `${f.options.mongoUri}&appName=greenfield-drain` });
+  await service.start();
+  await failCommand(control, { times: 1 }, { appName: 'greenfield-drain', failCommands: ['find'], blockConnection: true, blockTimeMS: 800 });
+  try {
+    await f.publish(wire(0, 'bump'));
+    await awaitEvidence(() => f.trace.commands.size ? true : undefined, 'first admitted turn');
+    await f.publish(wire(1, 'bump'));
+    const shutdown = service.shutdown();
+    await assert.rejects(f.open([registration]), /owner active or unclean/);
+    await assertNoControl(service);
+    assert.equal(f.trace.settled.length, 0);
+    await shutdown;
+  } finally { await failCommand(control, 'off'); }
+  assert.deepEqual(f.trace.settled.map(({ event }) => event.kind), ['ack']);
+  assert.equal(await count(f.db, registration), 1);
+  assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 1);
+  await f.mark(false);
+  f.trace.settled.length = 0;
+  f.trace.drain();
+  const next = await f.open([registration]);
+  // The actual queued delivery has never been admitted. A second publish isn't needed.
+  await next.start();
+  const settlement = await awaitEvidence(() => f.trace.settled.shift(), 'safe handoff after positive drain');
+  assert.equal(settlement.event.kind, 'ack');
+  requireCommands(f.trace.sample(f.db.databaseName, settlement.timing), gates(mode).direct);
+  assert.equal(await count(f.db, registration), 2);
+  await next.shutdown();
+}
+
+async function assertNoControl(service: GreenfieldProjectionService) {
+  await assert.rejects(service.resolvePendingCommit(), /busy or shutting down/);
+  await assert.rejects(service.start(), /busy or shutting down/);
+  await assert.rejects(service.recover({ sourceId: 'irrelevant', afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 100 }),
+    /busy or shutting down/);
+}
+
+export async function pristineStartup(f: Fixture) {
+  const mode = ['in_document', false] as const;
+  const registration = definition(mode, 'direct');
+  const service = await f.open([registration]);
+  await service.start();
+  assert.deepEqual(await f.db.listCollections().toArray(), []);
+  await f.deadLetterQueue();
+  const valid = wire(0, 'not-handled');
+  await receive(f, valid, []);
+  f.rabbit.sendToQueue(f.queue, Buffer.from('malformed'));
+  await f.rabbit.waitForConfirms();
+  const disposition = await awaitEvidence(() => f.trace.settled.shift(), 'malformed rejection');
+  assert.equal(disposition.event.kind, 'permanent');
+  const dead = await awaitEvidence(async () => (await f.rabbit.get(f.dead, { noAck: true })) || undefined, 'actual Rabbit dead letter');
+  assert.equal(dead.content.toString(), 'malformed');
+  assert.deepEqual(f.trace.drain(), []);
+  await service.shutdown();
+  assert.deepEqual(f.trace.drain(), []);
+  assert.deepEqual(await f.db.listCollections().toArray(), []);
+  await f.mark(false);
+}

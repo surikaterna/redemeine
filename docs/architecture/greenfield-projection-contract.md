@@ -2,6 +2,8 @@
 
 Contract for `redemeine-50t2` (draft PR #183). [Acceptance vectors](greenfield-projection-vectors.md) are normative examples. This is the single-process Rabbit/Mongo service contract, not a cutover or a change to the meaning of the older service's operating procedures.
 
+For production composition and the restart boundary, use the [greenfield service runbook](greenfield-projection-service.md).
+
 ## Identity and storage
 
 Let `P = (projectionName, generation)`, `T = targetDocumentId`, and `S = commit.streamId` (canonical source UUID, not an aggregate ID or Rabbit delivery tag). For this service, choose a marker placement at registration; neither placement has a projection-wide checkpoint. The markerless `none` strategy is outside this reliable delivery contract.

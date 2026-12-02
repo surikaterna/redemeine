@@ -106,6 +106,8 @@ const OrderSummary = createProjection('order-summary', () => ({
   .build();
 ```
 
+For a new single-owner Rabbit/Mongo deployment, see the [greenfield projection service](./docs/architecture/greenfield-projection-service.md).
+
 ### Test Fixtures
 
 ```typescript

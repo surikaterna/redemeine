@@ -4,52 +4,23 @@ Private nonsharded transport adapters for commit-native projections.
 
 ## Greenfield single-owner service
 
-Use `LeanProjectionRabbitWorker` with an injected `coordinator.process(commit)` and a dedicated
-AMQP channel (`adaptLeanRabbitChannel`). This is separate from the accepted-baseline adapter
-below. Startup and ordinary delivery do not use a source reader, approval records, coverage or
-polling. The configured queue must accept only authorized persist-before-publish producers.
-Local validation checks the full envelope, not historical bytes: Tapeworm's wire alone cannot
-prove that a structurally valid suffix contains every persisted event.
+Use `openGreenfieldProjectionService` from `@redemeine/projection-transport/greenfield`.
+It composes the dedicated Rabbit consumer, ordered lean coordinator, and majority Mongo store;
+no legacy setup, routine source, or side store is required. The
+[greenfield runbook](../../docs/architecture/greenfield-projection-service.md) covers the host
+owner directory, exact conditions for restarting, and exceptional recovery. Do not use the
+accepted-baseline procedure below for this service.
 
-- Use one owner per set of engine namespaces. A new worker starts paused: call
-  `resume(confirm)` before startup. The host's confirmation must establish exclusive ownership,
-  preserve any deliberate pause across process loss, and prove that prior operations are durably
-  resolved and cannot publish late. On a genuinely fresh deployment this is an operational
-  precondition, not a source/store probe. Do not use blanket confirmation on reconnect or restart.
-  Run mutating initialization and administration through `runMaintenance` with Rabbit stopped.
-  The coordinator and maintenance callbacks must own and await their operations, with no side writers.
-- Manual settlement uses prefetch one. Only the coordinator's durable `completed` outcome
-  authorizes ACK. A malformed message is rejected once without requeue. A safe `retryable`
-  outcome retries the entire turn in place up to `maxAttempts`, with `retryBackoffMs` between
-  attempts. Exhaustion leaves the delivery unsettled and the worker paused. A terminal outcome
-  pauses and dead-letters the delivery; confirm an explicit resolution before considering later
-  work. The worker does not persist a completed-definition list.
-- Treat unexpected dispatch errors as `unresolved`. `stop()` closes admission, drains any
-  admitted turn including its retries, then closes the dedicated channel so unsettled deliveries
-  are requeued. `stop()` is not permission to hand off unresolved engine namespaces. The pause
-  survives `stop()`; broker or process reconnect is not proof of resolution. Use
-  `observePause`/`paused` and handle AMQP connection/channel error and close
-  events in the host. A broker-side consumer cancellation also closes admission; call `stop()`
-  before replacing the channel. If settlement throws, it is not attempted again.
-- `recover({ sourceId, afterSequence, throughSequence, maxCommits, maxBytes })` explicitly drains
-  and disconnects Rabbit, then uses an optional complete-commit reader bound to the same partition
-  (pass `partitionId` to `createTapewormCompleteCommitRangeReader` for indexed Tapeworm wires).
-  It snapshots the reader's plain data (including dense event arrays) and validates the whole
-  contiguous interval before applying any commit through the same coordinator.
-  It does not settle any Rabbit notification. An invalid or unsuccessful recovery
-  remains paused; retry from an explicit boundary, or establish continuity through another safe
-  resolution before reopening. Never derive the interval from a target marker or use it to insert
-  effects into state that has already overtaken a gap.
-
-See the [greenfield delivery and persistence contract](../../docs/architecture/greenfield-projection-contract.md).
-The Rabbit-only integration check uses a typed dispatch stub and no source or Mongo:
+Run `pnpm run test:projection-greenfield` from the repository root for the integrated
+[qualification](../../docs/architecture/greenfield-projection-qualification.md). To test
+only the lower-level Rabbit adapter with a typed dispatch stub:
 
 ```sh
 RABBIT_URL=amqp://guest:guest@127.0.0.1:5672 \
   pnpm --dir packages/projection-transport exec tsx --tsconfig tsconfig.integration.json integration/realLeanRabbit.ts
 ```
 
-## Accepted-baseline adapter
+## Legacy accepted-baseline adapter
 
 - Tapeworm is pinned to `0.6.0`. The range reader requires an indexed
   `readCommitRangeByCommitSequence` capability that guarantees complete commit boundaries. It

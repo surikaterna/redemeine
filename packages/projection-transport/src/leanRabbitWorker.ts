@@ -33,7 +33,7 @@ function validateOptions(options: LeanProjectionRabbitWorkerOptions): void {
 
 function notify<T>(observer: ((event: T) => void | Promise<void>) | undefined, event: T): void {
   // Observers run outside ownership and cannot change settlement.
-  void Promise.resolve().then(() => observer?.(event)).catch(() => undefined);
+  if (observer) void Promise.resolve().then(() => observer(event)).catch(() => undefined);
 }
 
 /** One local owner for a queue and its engine namespaces. No automatic reconnect. */
@@ -219,7 +219,8 @@ export class LeanProjectionRabbitWorker {
     }
     if (!session.accepting || this.turn || this.pause || session.seen.has(message)) return;
     session.seen.add(message);
-    this.turn = Promise.resolve().then(() => this.deliver(session, message)).finally(() => { this.turn = undefined; });
+    const received = this.options.observeDeliveryTiming ? performance.now() : 0;
+    this.turn = Promise.resolve().then(() => this.deliver(session, message, received)).finally(() => { this.turn = undefined; });
   }
 
   private decode(message: RabbitDelivery): DecodeTapewormCommitResult {
@@ -234,13 +235,13 @@ export class LeanProjectionRabbitWorker {
     }
   }
 
-  private async deliver(session: Session, message: RabbitDelivery): Promise<void> {
+  private async deliver(session: Session, message: RabbitDelivery, received: number): Promise<void> {
     const decoded = this.decode(message);
-    if (decoded.status === 'malformed') return this.settle(session, message, 'permanent', decoded.reason);
+    if (decoded.status === 'malformed') return this.settle(session, message, received, 'permanent', decoded.reason);
     const outcome = await this.dispatch(decoded.commit);
-    if (outcome.status === 'completed') return this.settle(session, message, 'ack');
+    if (outcome.status === 'completed') return this.settle(session, message, received, 'ack');
     this.setPause({ kind: outcome.status === 'retryable' ? 'retry_exhausted' : outcome.status, reason: outcome.reason });
-    if (outcome.status === 'terminal') this.settle(session, message, 'permanent', outcome.reason);
+    if (outcome.status === 'terminal') this.settle(session, message, received, 'permanent', outcome.reason);
   }
 
   private async dispatch(commit: ProjectionSourceCommit): Promise<LeanProjectionDispatchOutcome> {
@@ -259,19 +260,24 @@ export class LeanProjectionRabbitWorker {
     return { status: 'unresolved', reason: 'Dispatch did not establish a definitive operation outcome.' };
   }
 
-  private settle(session: Session, message: RabbitDelivery, kind: 'ack' | 'permanent', reason?: string): void {
-    const { deliveryTag } = message.fields;
-    const { observeSettlement } = this.options;
+  private settle(session: Session, message: RabbitDelivery, received: number, kind: 'ack' | 'permanent', reason?: string): void {
+    const { deliveryTag, redelivered } = message.fields;
+    const { observeSettlement, observeDeliveryTiming } = this.options;
+    const timing = observeDeliveryTiming && { received, settlementCall: performance.now(), bodyBytes: message.content.byteLength, redelivered };
+    const observe = (event: RabbitSettlementEvent) => {
+      notify(observeSettlement, event);
+      if (timing) notify(observeDeliveryTiming, { ...timing, event });
+    };
     try {
       if (session.closed) throw new Error('Rabbit channel closed before settlement.');
       if (kind === 'ack') session.channel.ack(message);
       else session.channel.nack(message, false, false);
     } catch {
       if (!this.pause) this.setPause({ kind: 'settlement_uncertain', reason: 'Rabbit settlement is uncertain.' });
-      notify(observeSettlement, { kind: kind === 'ack' ? 'ack_uncertain' : 'settlement_uncertain', deliveryTag, reason: 'Rabbit settlement is uncertain.' });
+      observe({ kind: kind === 'ack' ? 'ack_uncertain' : 'settlement_uncertain', deliveryTag, reason: 'Rabbit settlement is uncertain.' });
       return;
     }
     const event: RabbitSettlementEvent = { kind, deliveryTag, ...(reason !== undefined ? { reason } : {}) };
-    notify(observeSettlement, event);
+    observe(event);
   }
 }
