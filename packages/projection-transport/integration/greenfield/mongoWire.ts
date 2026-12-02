@@ -99,6 +99,18 @@ function measure(message: Buffer, request: boolean, read = false): Frame | undef
   };
 }
 
+async function listenMember(host: string, aliases: Map<string, string>, serve: (port: number, socket: Socket) => void) {
+  const [hostname, port] = host.split(':');
+  assert(hostname === '127.0.0.1' && port);
+  const server = createServer((client) => serve(Number(port), client));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  aliases.set(host, `127.0.0.1:${address.port}`);
+  return server;
+}
+
 export async function mongoWire(hosts: readonly string[], beforeUpdate?: () => Promise<void> | undefined) {
   const exchanges = new Map<number, Exchange>();
   const sockets = new Set<Socket>();
@@ -136,17 +148,7 @@ export async function mongoWire(hosts: readonly string[], beforeUpdate?: () => P
       return undefined;
     });
   };
-  const servers = await Promise.all(hosts.map(async (host) => {
-    const [hostname, port] = host.split(':');
-    assert(hostname === '127.0.0.1' && port);
-    const server = createServer((client) => serve(Number(port), client));
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const address = server.address();
-    assert(address && typeof address !== 'string');
-    aliases.set(host, `127.0.0.1:${address.port}`);
-    return server;
-  }));
+  const servers = await Promise.all(hosts.map((host) => listenMember(host, aliases, serve)));
   return {
     uri: `mongodb://${hosts.map((host) => aliases.get(host)).join(',')}/?replicaSet=greenfield`,
     exchanges, handshakes, get connections() { return connections; },

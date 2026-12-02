@@ -9,6 +9,7 @@ export function relayHello(message: Buffer, aliases: ReadonlyMap<string, string>
   assert.equal(offset + message.readInt32LE(offset), message.length, 'Expected one unchecksummed hello BSON document');
   if (opcode === 2013) assert.equal(message[20], 0);
   const hello = BSON.deserialize(message.subarray(offset), { promoteValues: false });
+  assert(Object.hasOwn(hello, 'isWritablePrimary') || Object.hasOwn(hello, 'ismaster'), 'Untracked application reply');
   const localAddress = (address: string) => {
     const alias = aliases.get(address);
     assert(alias, `Unlisted replica-set member ${address}`);
