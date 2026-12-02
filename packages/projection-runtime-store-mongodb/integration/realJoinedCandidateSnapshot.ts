@@ -56,11 +56,13 @@ function load(store: MongoProjectionStore<State>, plan: Request, events: string[
 
 function seal(plan: Request, snapshot: ProjectionSourceCommitSnapshot<State>, recording: boolean): Request {
   const targetDocumentId = plan.finalDocuments[0]!.targetDocumentId;
-  const change = captureProjectionSourceEvent({ visits: 0 }, plan.commit.events[0], (draft) => { draft.visits++; }, true,
+  const prior = snapshot.targets.find((target) => target.targetDocumentId === targetDocumentId);
+  assert(prior);
+  const change = captureProjectionSourceEvent(prior.state ?? { visits: 0 }, plan.commit.events[0], (draft) => { draft.visits++; }, prior.revision === null,
     { snapshot, targetId: targetDocumentId });
   assert(change.transition);
   return sealProjectionCaptureRequest({ ...plan,
-    finalDocuments: [{ targetDocumentId, expectedRevision: null, finalDocument: change.state,
+    finalDocuments: [{ targetDocumentId, expectedRevision: prior.revision, finalDocument: change.state,
       statePatch: { kind: 'ordered', transitions: [change.transition] } }],
     ...(recording ? { additionalWrites: [{ kind: 'projection_changes', collection: 'views',
       targets: [{ targetDocumentId, transitions: [change.transition] }] }] } : {})
@@ -130,27 +132,32 @@ async function checkCoherentDiscovery(db: Db, client: MongoClient) {
   assert.deepEqual(next.targets.map(({ targetDocumentId, revision }) => [targetDocumentId, revision]), [['A', 1], ['C', 1]]);
 }
 
-function blockAfterCandidateDelete(options: MongoProjectionStoreOptions<State>) {
-  const deleted = signal();
+function blockAfterCandidateRead(options: MongoProjectionStoreOptions<State>) {
+  const checked = signal();
   const resume = signal();
   const collection = options.collection;
   const proxy = new Proxy(collection, { get(target, prop) {
-    if (prop === 'bulkWrite') return async (...args: Parameters<typeof collection.bulkWrite>) => {
-      const result = await target.bulkWrite(...args);
-      if (args[0].some((op) => 'deleteMany' in op)) {
-        deleted.resolve();
-        await resume.promise;
-      }
-      return result;
+    if (prop === 'find') return (query: Filter<ProjectionDocumentRecord<State>>, findOptions: FindOptions<ProjectionDocumentRecord<State>>) => {
+      const cursor = target.find!(query, findOptions);
+      if (!findOptions?.projection?._id) return cursor;
+      return new Proxy(cursor, { get(inner, cursorProp) {
+        if (cursorProp !== 'toArray') return Reflect.get(inner, cursorProp, inner) as unknown;
+        return async () => {
+          const result = await inner.toArray();
+          checked.resolve();
+          await resume.promise;
+          return result;
+        };
+      } });
     };
     const value: unknown = Reflect.get(target, prop, target);
     return typeof value === 'function' ? value.bind(target) : value;
   } });
-  return { store: new MongoProjectionStore({ ...options, collection: proxy }), deleted: deleted.promise, resume: resume.resolve };
+  return { store: new MongoProjectionStore({ ...options, collection: proxy }), checked: checked.promise, resume: resume.resolve };
 }
 
 async function observeSkewRace(ctx: ReturnType<typeof fixture>, client: MongoClient, a: Request, b: Request, recording: boolean) {
-  const first = blockAfterCandidateDelete(ctx.options);
+  const first = blockAfterCandidateRead(ctx.options);
   await first.store.initializeProjectionSourceCommitStore();
   const aView = await load(first.store, a, ['A', 'B'], recording);
   const bView = await load(ctx.store, b, ['A', 'B'], recording);
@@ -167,12 +174,12 @@ async function observeSkewRace(ctx: ReturnType<typeof fixture>, client: MongoCli
   client.on('commandFailed', observeConflict);
   client.on('commandStarted', note);
   try {
-    await Promise.race([first.deleted, writeA.then((result) => assert.fail(`Fence not reached: ${JSON.stringify(result)}`))]);
+    await Promise.race([first.checked, writeA.then((result) => assert.fail(`Fence not reached: ${JSON.stringify(result)}`))]);
     // Omit the prepared snapshot on this side to exercise the full write fallback as well.
     writeB = ctx.store.commitProjectionSourceCommit(seal(b, bView, recording));
     await Promise.race([
       conflict.promise,
-      delay(5_000, undefined, { ref: false }).then(() => assert.fail('Concurrent writer did not contend on the deleted key')),
+      delay(5_000, undefined, { ref: false }).then(() => assert.fail('Concurrent writer did not contend on the joined document fence')),
       writeB
     ]);
   } finally {
@@ -187,9 +194,11 @@ async function observeSkewRace(ctx: ReturnType<typeof fixture>, client: MongoCli
 async function checkWriteSkew(db: Db, client: MongoClient, recording: boolean) {
   const name = `skew_${recording}`;
   const ctx = fixture(db, client, name);
-  // Both writers must contend on document keys, not on implicit collection creation.
+  // Both writers must contend on the common fence, not on implicit collection creation.
   await Promise.all([ctx.views, ctx.options.joinMembershipCollection, ctx.options.changeCollection]
     .map(({ collectionName }) => db.createCollection(collectionName)));
+  await ctx.store.save('seed', { visits: 50 }, { sequence: 0 });
+  await ctx.store.delete('seed');
   const a = request(name, 'left', 'A', 'B');
   const b = request(name, 'right', 'B', 'A');
   const { writeA, writeB, commands } = await observeSkewRace(ctx, client, a, b, recording);
@@ -224,12 +233,89 @@ async function checkCandidateAppears(db: Db, client: MongoClient, recording: boo
   assert.equal(fresh.targets.find(({ targetDocumentId }) => targetDocumentId === 'B')?.state?.visits, 42);
 }
 
+async function checkCandidateReplaced(db: Db, client: MongoClient, recording: boolean) {
+  const plan = request(`candidate_replaced_${recording}`, 'left', 'A', 'B');
+  const { store, options, views } = fixture(db, client, plan.projectionName);
+  const rival = fixture(db, client, plan.projectionName).store;
+  await views.insertOne({ _id: 'A', state: { visits: 2 }, updatedAt: now, v2Revision: 1, v2WriteId: randomUUID() });
+  const stale = await load(store, plan, ['A', 'B'], recording);
+  await rival.delete('A');
+  const { absentCandidateDocumentIds: _, ...create } = request(plan.projectionName, 'rival', 'A', 'B');
+  assert.equal((await rival.commitProjectionSourceCommit({ ...create, joinMembershipFences: [],
+    finalDocuments: [{ targetDocumentId: 'A', expectedRevision: null, finalDocument: { visits: 42 } }] })).status, 'committed');
+  const rejected = await store.commitProjectionSourceCommit(seal(plan, stale, recording), stale);
+  assert(rejected.status === 'rejected' && rejected.category === 'conflict' && rejected.retryable, JSON.stringify(rejected));
+  assert.equal((await views.findOne({ _id: 'A' }))?.state.visits, 42);
+  assert.equal(await options.joinMembershipCollection.countDocuments(), 0);
+  assert.equal(await options.changeCollection.countDocuments(), 0);
+}
+
+async function checkViewSchemaAndWatch(db: Db, client: MongoClient) {
+  const plan = request('schema', 'left', 'A', 'B');
+  const { store, views } = fixture(db, client, plan.projectionName);
+  await db.createCollection(views.collectionName, { validator: { $jsonSchema: {
+    bsonType: 'object', required: ['_id', 'state', 'v2Revision'],
+    properties: { state: { bsonType: 'object', required: ['visits'] }, v2Revision: { bsonType: 'int' } }
+  } } });
+  await views.createIndex({ 'state.visits': 1 }, { unique: true });
+  const stream = views.watch([], { maxAwaitTimeMS: 200 });
+  try {
+    assert.equal(await stream.tryNext(), null, 'begin the raw view watch before any turns');
+    const snapshot = await load(store, plan, ['A', 'B', 'C'], true);
+    const guarded = seal({ ...plan, absentCandidateDocumentIds: ['B', 'C'] }, snapshot, true);
+    assert.equal((await store.commitProjectionSourceCommit(guarded, snapshot)).status, 'committed');
+    const event = await stream.tryNext();
+    assert(event?.operationType === 'insert' && event.documentKey._id === 'A', JSON.stringify(event));
+    assert.equal(await stream.tryNext(), null, 'no synthetic insert or delete reaches the raw view watch');
+    assert.deepEqual(await views.distinct('_id'), ['A']);
+    const duplicate = request('schema', 'right', 'D', 'E');
+    const duplicateSnapshot = await load(store, duplicate, ['D', 'E'], true);
+    const result = await store.commitProjectionSourceCommit(seal(duplicate, duplicateSnapshot, true), duplicateSnapshot);
+    assert(result.status === 'rejected' && result.category === 'terminal' && !result.retryable, JSON.stringify(result));
+  } finally {
+    await stream.close();
+  }
+}
+
+async function checkLegacyPresenceWriterPaths(db: Db, client: MongoClient) {
+  const { store, options, views } = fixture(db, client, 'legacy_presence_writers');
+  const rival = new MongoProjectionStore(options);
+  const fenceCommands: CommandStartedEvent[] = [];
+  const recordFence = (event: CommandStartedEvent) => {
+    if (event.command.update === '_redemeine_join_document_fences') fenceCommands.push(event);
+  };
+  const checkpoint = { sequence: 0 };
+  client.on('commandStarted', recordFence);
+  try {
+    await store.save('A', { visits: 1 }, checkpoint);
+    // Even a cursor-only atomic batch upserts a row in the same physical view namespace.
+    await rival.commitAtomic({ documents: [], links: [], cursorKey: 'cursor', cursor: checkpoint, dedupe: { upserts: [] } });
+    const many = await store.commitAtomicMany({ mode: 'atomic-all', writes: [{
+      routingKeySource: 'Order:one', documents: [{ mode: 'full', documentId: 'B', fullDocument: { visits: 2 }, checkpoint }],
+      dedupe: { upserts: [] }
+    }] });
+    assert.equal(many.status, 'committed');
+    await rival.delete('A');
+    assert.equal(fenceCommands.length, 4);
+    assert(fenceCommands.every(({ command }) => command.startTransaction === true && command.autocommit === false));
+    assert.equal(new Set(fenceCommands.map(({ command }) => command.updates[0].q._id)).size, 1);
+    assert.deepEqual((await views.distinct('_id')).sort(), ['B', 'cursor']);
+  } finally {
+    client.off('commandStarted', recordFence);
+  }
+}
+
 export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoClient) {
   await checkDiscoveryRetry(db, client);
   await checkCoherentDiscovery(db, client);
   await checkCandidateAppears(db, client, false);
   await checkCandidateAppears(db, client, true);
-  return { discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', preparedVsFallbackNegativeWriteSkew: [
+  await checkCandidateReplaced(db, client, false);
+  await checkCandidateReplaced(db, client, true);
+  await checkViewSchemaAndWatch(db, client);
+  await checkLegacyPresenceWriterPaths(db, client);
+  return { discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
+    viewSchemaUniqueAndRawWatch: 'passed', legacyPresenceWriterPaths: 'passed', preparedVsFallbackNegativeWriteSkew: [
     await checkWriteSkew(db, client, false), await checkWriteSkew(db, client, true)
   ] };
 }

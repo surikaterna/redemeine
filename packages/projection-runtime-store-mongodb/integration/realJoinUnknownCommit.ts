@@ -25,7 +25,7 @@ function request(name: string): Request {
 
 function injectUnknown(client: MongoClient) {
   let injection: { abort: boolean; after?: () => Promise<void> } | undefined;
-  const mongoClient = { startSession(): ClientSession {
+  const mongoClient = { db: client.db.bind(client), startSession(): ClientSession {
     const session = client.startSession();
     const withTransaction: ClientSession['withTransaction'] = async (work, options) => {
       const next = injection;
@@ -69,7 +69,7 @@ function prepare(db: Db, client: MongoClient, name: string) {
 }
 
 async function assertAborted(db: Db, client: MongoClient, rivalEffects: 'none' | 'missing' | 'different' | 'identical') {
-  const plan = request(`unknown_${rivalEffects}`);
+  const plan = { ...request(`unknown_${rivalEffects}`), absentCandidateDocumentIds: ['not-created'] };
   const { suspect, rival, arm, outcomes } = prepare(db, client, plan.projectionName);
   await suspect.initializeProjectionSourceCommitStore();
   arm({ abort: true, after: async () => {
@@ -143,12 +143,12 @@ async function assertPreparedCommit(db: Db, client: MongoClient) {
   await suspect.initializeProjectionSourceCommitStore();
   const snapshot = await suspect.loadProjectionSourceCommitSnapshot({
     projectionName: base.projectionName, projectionGeneration: base.projectionGeneration, sourceId: base.commit.streamId,
-    targetDocumentIds: ['A'], links: [membership], joinMembership: 'set-v1', progressStrategy: 'own_record', prepareSourceCommit: true
+    targetDocumentIds: ['A', 'B'], links: [membership], joinMembership: 'set-v1', progressStrategy: 'own_record', prepareSourceCommit: true
   });
   const capture = captureProjectionSourceEvent({ visits: 0 }, base.commit.events[0],
     (draft) => { draft.visits++; }, true, { snapshot, targetId: 'A' });
   assert(capture.transition);
-  const plan = sealProjectionCaptureRequest({ ...base, finalDocuments: [{
+  const plan = sealProjectionCaptureRequest({ ...base, absentCandidateDocumentIds: ['B'], finalDocuments: [{
     targetDocumentId: 'A', expectedRevision: null, finalDocument: capture.state,
     statePatch: { kind: 'ordered', transitions: [capture.transition] }
   }] });
@@ -164,7 +164,7 @@ async function assertPreparedCommit(db: Db, client: MongoClient) {
     assert.deepEqual(result.linkRevisions, { [key]: 1 });
     assert.deepEqual(result.documentRevisions, { A: 1 });
     assert.deepEqual(outcomes, ['committed']);
-    assert.equal(viewFinds.length, 1, 'prepared write should not reread views until proof');
+    assert.equal(viewFinds.length, 2, 'prepared write reads absence and then reconciles the unknown outcome');
   } finally {
     client.off('commandStarted', monitor);
   }

@@ -94,3 +94,34 @@ test('expansion and an OCC conflict discard the prepared routing snapshot withou
     .toEqual([[true, [orderId]], [false, [orderId, 'new-order']], [false, [orderId]], [false, [orderId]], [false, [orderId, 'new-order']]]);
   expect((await snapshot(native, source, ['A'])).targets[0]?.state?.visits).toEqual(['routed']);
 });
+
+test.each([
+  ['committed', 'deduplicated', undefined],
+  ['missing', 'terminal', 'Detected legacy writer after first touch: A'],
+  ['mismatch', 'terminal', 'projection change source commit or collection identity mismatch'],
+  ['unavailable', 'ambiguous', 'receipt unavailable']
+] as const)('coalesced read errors defer to %s exact receipt evidence', async (proof, status, reason) => {
+  const { options, load, write } = fixture();
+  load.mockRejectedValueOnce(new Error('Detected legacy writer after first touch: A'));
+  if (proof === 'unavailable') load.mockRejectedValueOnce(new Error('receipt unavailable'));
+  else load.mockResolvedValueOnce({ targets: [], links: [], ownRecordSequence: null, changeReceipt: proof });
+  const result = await executeProjectionDefinition({ ...options, projectionChanges: 'views' },
+    turn(randomUUID(), 0, orderId, [[routed, { targets: ['A'] }]]));
+  expect(result).toMatchObject({ status, ...(reason ? { reason } : {}) });
+  expect(load.mock.calls).toHaveLength(2);
+  expect(load.mock.calls[0]?.[0].joinedTargetDiscovery).toBeDefined();
+  expect(load.mock.calls[1]?.[0]).toMatchObject({ targetDocumentIds: [], links: [], changeIdentity: { collection: 'views' } });
+  expect(write).not.toHaveBeenCalled();
+});
+
+test('a set-v1 store without negotiated absence support cannot receive an unsafe commit', async () => {
+  const { execute, load, write } = fixture();
+  const original = load.getMockImplementation()!;
+  load.mockImplementation(async (request) => {
+    const { joinCandidateAbsenceCapability: _, ...legacy } = await original(request);
+    return legacy;
+  });
+  const result = await execute(turn(randomUUID(), 0, orderId, [[routed, { targets: ['A'], skip: true }]]));
+  expect(result).toMatchObject({ status: 'terminal', reason: 'Store cannot fence joined candidate document absences.' });
+  expect(write).not.toHaveBeenCalled();
+});

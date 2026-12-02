@@ -179,7 +179,7 @@ export const loadV2Snapshot = <TState>(
       const link = state.links.get(linkKey(request.projectionName, request.projectionGeneration, aggregateType, aggregateId));
       return { aggregateType, aggregateId, targetDocumentId: link?.targetDocumentId ?? null, revision: link?.revision ?? null };
     }),
-    ...(joinMemberships ? { joinMemberships } : {}),
+    ...(joinMemberships ? { joinMemberships, joinCandidateAbsenceCapability: 'atomic-absence-v1' as const } : {}),
     ownRecordSequence: request.progressStrategy !== 'own_record' || request.sourceId === undefined
       ? null
       : state.ownProgress.get(ownKey(request.projectionName, request.projectionGeneration, request.sourceId)) ?? null,

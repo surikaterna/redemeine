@@ -20,7 +20,7 @@ import {
   validateProjectionChangeIdentityMetadata
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitDefinitionInput as ProjectionCommitDefinition, ProjectionDefinitionCommitOutcome } from './commitCoordinatorContracts';
-import { linksByKey, planSetRouting, routeEvent, routingLinkRequests, type SetRoutingEntry } from './projectionCommitRouting';
+import { linksByKey, planSetRouting, preplanSetRouting, routeEvent, routingLinkRequests, type PreplannedSet, type SetRoutingEntry } from './projectionCommitRouting';
 import { reduceProjectionSourceCommit, type ProjectionReductionResult, type ProjectionStateValidation } from './projectionCommitReducer';
 import { canReuseProjectionRead, observeProjectionLanes, type ProjectionLaneScheduler } from './targetLaneScheduler';
 import { collectSetTargets, observedMemberships } from './joinMembershipReduction';
@@ -31,7 +31,6 @@ import {
 
 type SetPlan<T> = readonly (SetRoutingEntry<T> | null)[];
 type DiscoveredSnapshot<TState> = { snapshot: ProjectionSourceCommitSnapshot<TState>; stamp: number | undefined };
-type PreplannedSet<T> = { plan: SetPlan<T>; ids: readonly string[] } | { error: unknown };
 
 export interface ProjectionDefinitionExecutorOptions<TState> {
   definition: ProjectionCommitDefinition<TState>;
@@ -236,6 +235,10 @@ async function reduceAttempt<TState>(
   if (reduction.status === 'deduplicated') {
     return { kind: 'done', outcome: { status: 'deduplicated', attempts: attempt } };
   }
+  if (reduction.request.absentCandidateDocumentIds && snapshot.joinCandidateAbsenceCapability !== 'atomic-absence-v1') {
+    return { kind: 'done', outcome: await checkDeferredReceipt(options, commit, attempt)
+      ?? failed('terminal', 'Store cannot fence joined candidate document absences.', attempt) };
+  }
   if (options.stableSingleTarget && (reduction.request.finalDocuments.length > 1
     || reduction.request.stagedLinks.length > 0)) {
     return { kind: 'done', outcome: await checkDeferredReceipt(options, commit, attempt)
@@ -286,18 +289,13 @@ export async function executeProjectionDefinition<TState>(
   try { if (setMode) checkLinkBudget(links, options.definition.name, options.generation); } catch (error) {
     return failed('terminal', (error as Error).message, 0);
   }
-  const preplanned = deriveTargets ? preplanSetRouting(options, commit) : undefined;
+  const preplanned = deriveTargets ? preplanSetRouting(options.definition, commit.events) : undefined;
   try {
     initial = await loadInitialSnapshot(options, commit, links, { native, lookupEarly, setMode, preplanned });
   } catch (error) {
-    if (error instanceof ProjectionJoinCapacityError) {
-      const result = await capacityRejection(options, commit, error.message, 0, false);
-      if (result.kind === 'done') return result.outcome;
-      confirmCapacity = true;
-    } else {
-      if (error instanceof ProjectionJoinMembershipValidationError) return resolveMembershipReadFailure(options, commit, error, 0);
-      return loadFailure(error, 0);
-    }
+    const result = await initialReadFailure(options, commit, error, preplanned !== undefined && 'plan' in preplanned);
+    if (result.kind === 'done') return result.outcome;
+    confirmCapacity = true;
   }
   const replay = confirmCapacity ? undefined : replayOutcome(options, commit, initial.snapshot, 0, native && !lookupEarly);
   if (replay) return replay;
@@ -322,6 +320,15 @@ export async function executeProjectionDefinition<TState>(
   return executeWithRetries(options, commit, targets, links, setPlan, confirmCapacity, initial.discovered);
 }
 
+async function initialReadFailure<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
+  error: unknown, coalesced: boolean): Promise<CapacityResult> {
+  if (error instanceof ProjectionJoinCapacityError) return capacityRejection(options, commit, error.message, 0, false);
+  const outcome = error instanceof ProjectionJoinMembershipValidationError
+    ? await resolveMembershipReadFailure(options, commit, error, 0)
+    : (coalesced ? await checkDeferredReceipt(options, commit, 0) : undefined) ?? loadFailure(error, 0);
+  return { kind: 'done', outcome };
+}
+
 async function loadInitialSnapshot<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
   links: ReturnType<typeof routingLinkRequests>, settings: { native: boolean; lookupEarly: boolean; setMode: boolean;
     preplanned: PreplannedSet<TState> | undefined }
@@ -337,17 +344,6 @@ async function loadInitialSnapshot<TState>(options: ProjectionDefinitionExecutor
   if (setMode) return { snapshot: await loadSnapshot(options, commit, [], links, 'turn') };
   if (links.length) return { snapshot: await loadSnapshot(options, commit, [], links, 'discovery') };
   return { snapshot: { targets: [], links: [], ownRecordSequence: null } };
-}
-
-function preplanSetRouting<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit): PreplannedSet<TState> {
-  try {
-    const plan = planSetRouting(options.definition, commit.events);
-    const ids = [...new Set(plan.flatMap((entry) => entry?.initialTargets ?? []))];
-    return { plan, ids };
-  } catch (error) {
-    // Let the compatibility discovery verify replay before exposing a selector error.
-    return { error };
-  }
 }
 
 async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,

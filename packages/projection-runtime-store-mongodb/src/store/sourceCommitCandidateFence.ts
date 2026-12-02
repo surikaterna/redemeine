@@ -1,30 +1,69 @@
-import type { ClientSession } from 'mongodb';
+import { createHash, randomUUID } from 'node:crypto';
+import type { ClientSession, Collection } from 'mongodb';
 import type { MongoProjectionStoreOptions } from '../types';
 import { setIdentityCollation, sourceCommitChunks } from './sourceCommitMembership';
+import type { TransactionExecutor } from './transactionExecutor';
 
-/**
- * Snapshot isolation cannot lock an absent row. Claim its real _id index key before any writes,
- * then retain the claim until all writes are staged. Mongo can release this key as soon as the
- * marker is deleted, so deleting early would permit disjoint turns to create each other's negatives.
- */
-export async function claimCandidateDocumentAbsences<TState>(
-  ids: readonly string[], { collection }: MongoProjectionStoreOptions<TState>, session: ClientSession, writeId: string
-): Promise<void> {
-  for (const chunk of sourceCommitChunks(ids)) {
-    const inserted = await collection.bulkWrite(chunk.map((_id) => ({ insertOne: { document: {
-      _id, state: null as TState, updatedAt: new Date().toISOString(), v2WriteId: writeId
-    } } })), { session, ordered: true }) as { insertedCount: number };
-    if (inserted.insertedCount !== chunk.length) throw new Error('projection-v2-occ:absent-candidate-fence');
+const fenceCollectionName = '_redemeine_join_document_fences';
+
+export interface JoinedDocumentFence {
+  collection: Pick<Collection<{ _id: string; token: string }>, 'updateOne'>;
+  key: string;
+}
+
+export function joinedDocumentFence<TState>(options: MongoProjectionStoreOptions<TState>): JoinedDocumentFence | undefined {
+  const namespace = options.collection.namespace;
+  const separator = namespace?.indexOf('.') ?? -1;
+  if (!options.joinMembershipCollection || !options.mongoClient.db || !namespace || separator < 1) return undefined;
+  const db = options.mongoClient.db(namespace.slice(0, separator));
+  if ([options.collection, options.linkCollection, options.joinMembershipCollection, options.changeCollection, options.dedupeCollection]
+    .some((resource) => resource && 'namespace' in resource && resource.namespace === `${db.databaseName}.${fenceCollectionName}`)) {
+    throw new Error('Joined document fence must not reuse a projection resource.');
+  }
+  return { collection: db.collection(fenceCollectionName), key: createHash('sha256').update(namespace).digest('hex') };
+}
+
+export function mongoErrorCode(error: unknown): number | undefined {
+  return error instanceof Error && 'code' in error && typeof error.code === 'number' ? error.code : undefined;
+}
+
+export function duplicateOnIndex(error: unknown, index: string): boolean {
+  return mongoErrorCode(error) === 11000 && error instanceof Error
+    && error.message.includes(` index: ${index} dup key:`);
+}
+
+export class JoinedDocumentFenceError extends Error {}
+
+/** Acquire before any presence read/write; the durable write serializes through commit or abort. */
+export async function acquireJoinedDocumentFence({ collection, key }: JoinedDocumentFence, session: ClientSession): Promise<void> {
+  try {
+    await collection.updateOne({ _id: key }, { $set: { token: randomUUID() } }, { upsert: true, session });
+  } catch (error) {
+    if (duplicateOnIndex(error, '_id_')) throw new Error('projection-v2-occ:joined-document-fence', { cause: error });
+    if ([13, 121, 11000].includes(mongoErrorCode(error) ?? -1)) {
+      throw new JoinedDocumentFenceError('MongoDB cannot write the dedicated joined document fence.', { cause: error });
+    }
+    throw error;
   }
 }
 
-export async function removeCandidateDocumentClaims<TState>(
-  ids: readonly string[], { collection }: MongoProjectionStoreOptions<TState>, session: ClientSession, writeId: string
-): Promise<void> {
+export async function observedCandidateAbsence<TState>(
+  ids: readonly string[], { collection }: MongoProjectionStoreOptions<TState>, session: ClientSession
+): Promise<boolean> {
   for (const chunk of sourceCommitChunks(ids)) {
-    const deleted = await collection.bulkWrite([{ deleteMany: {
-      filter: { _id: { $in: chunk }, v2WriteId: writeId }, collation: setIdentityCollation
-    } }], { session, ordered: true }) as { deletedCount: number };
-    if (deleted.deletedCount !== chunk.length) throw new Error('projection-v2-occ:absent-candidate-fence');
+    if (!collection.find) throw new JoinedDocumentFenceError('Joined candidate absence fencing needs batched view reads.');
+    const present = await collection.find({ _id: { $in: chunk } },
+      { session, collation: setIdentityCollation, projection: { _id: 1 }, limit: 1 }).toArray();
+    if (present.length) return false;
   }
+  return true;
+}
+
+export function withJoinedPresenceFence(execute: TransactionExecutor, required: boolean, fence?: JoinedDocumentFence): TransactionExecutor {
+  if (!required) return execute;
+  return (work) => execute(async (session) => {
+    if (!fence) throw new JoinedDocumentFenceError('Joined document presence fencing is not configured.');
+    await acquireJoinedDocumentFence(fence, session);
+    return work(session);
+  });
 }

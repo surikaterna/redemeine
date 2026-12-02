@@ -1,8 +1,8 @@
 ---
 '@redemeine/projection-runtime-core': patch
 '@redemeine/projection-worker-core': patch
-'@redemeine/projection-runtime-store-mongodb': patch
+'@redemeine/projection-runtime-store-mongodb': minor
 '@redemeine/projection-runtime-store-inmemory': patch
 ---
 
-Load joined memberships and their candidate projection documents in one MongoDB snapshot on uncontended turns. Keep projection callbacks outside the read transaction and reload under ordered target lanes on contention. Fence omitted, absent candidates in the atomic commit so independent turns cannot both act on mutually stale absence assumptions. MongoDB claims and removes temporary document keys in the same transaction. No marker is left in the projection collection or included in projection change receipts; raw collection change streams may expose the internal insert and delete operations.
+Load joined memberships and their candidate projection documents in one MongoDB snapshot on uncontended turns. Keep projection callbacks outside the read transaction and reload under ordered target lanes on contention. A separate transactional presence fence serializes omitted-candidate absence checks with creations and deletes without writing anything synthetic to views or membership. Provision the reserved `_redemeine_join_document_fences` collection and upgrade all writers of a set-v1 view together. Custom adapters must explicitly attest atomic absence support on snapshots before receiving absent-candidate fences.

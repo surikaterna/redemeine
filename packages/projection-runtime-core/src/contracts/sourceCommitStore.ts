@@ -231,6 +231,8 @@ export interface ProjectionSourceCommitSnapshot<TState = unknown> {
   targets: readonly ProjectionSourceCommitSnapshotTarget<TState>[];
   links: readonly ProjectionSourceCommitSnapshotLink[];
   joinMemberships?: readonly ProjectionJoinMembership[];
+  /** The originating adapter participates in atomic candidate absence fencing, including on fallback commits. */
+  joinCandidateAbsenceCapability?: 'atomic-absence-v1';
   ownRecordSequence: number | null;
   changeReceipt?: ProjectionChangesReceiptStatus;
 }

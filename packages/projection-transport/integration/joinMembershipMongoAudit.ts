@@ -116,9 +116,9 @@ export async function runMultiEventBatch(store: ProjectionSourceCommitStorePort<
     const { views, memberships, progress, viewWrites } = readCounts(commands, name);
     const receiptReads = commands.filter(({ databaseName, command }) => databaseName === name && command.find === 'changes').length;
     const transactionCommits = commands.filter(({ commandName }) => commandName === 'commitTransaction').length;
-    assert.deepEqual([views, memberships, progress, viewWrites], fallback ? [2, 3, 3, 1] : [1, 2, 2, 1]);
+    assert.deepEqual([views, memberships, progress, viewWrites], fallback ? [2, 3, 3, 1] : [1, 1, 1, 1]);
     assert.equal(receiptReads, fallback ? 2 : 0);
-    assert.equal(transactionCommits, 3);
+    assert.equal(transactionCommits, fallback ? 3 : 2);
     const state = await snapshot(store, source, ids);
     assert.deepEqual(state.targets.map((row) => row.state?.visits), ids.map(() => ['routed']));
     console.log(JSON.stringify({ scenario: 'multi-event', count, fallback, views, memberships, progress, receiptReads, transactionCommits,
@@ -132,7 +132,7 @@ export async function runMultiEventBatch(store: ProjectionSourceCommitStorePort<
   const result = await completed(runtime, dynamic);
   assert.equal(result.definitions[0]?.outcome.attempts, 2);
   const counts = readCounts(commands, name);
-  assert.deepEqual(Object.values(counts), fallback ? [3, 4, 4, 1] : [2, 3, 3, 1]);
+  assert.deepEqual(Object.values(counts), fallback ? [3, 4, 4, 1] : [2, 2, 2, 1]);
   const stored = await snapshot(store, source, [], extra);
   assert.deepEqual(stored.joinMemberships?.map((row) => row.targetDocumentIds),
     extra.map((_row, index) => [`dynamic-candidate-${index}`]));
