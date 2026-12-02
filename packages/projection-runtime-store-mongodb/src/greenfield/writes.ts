@@ -4,7 +4,8 @@ import {
   projectionGreenfieldCursorKey, projectionGreenfieldHistoryKey, projectionGreenfieldMemberKey, projectionUuidToBase64Url22,
   validateJoinTargetSet
 } from '@redemeine/projection-runtime-core';
-import { type AnyBulkWriteOperation, BSON, type ClientSession, type Document } from 'mongodb';
+import type { AnyBulkWriteOperation, ClientSession, Document } from 'mongodb';
+import { assertBsonCapacity } from './bsonCapacity';
 import type { GreenfieldRow, Namespaces } from './namespaces';
 import { binary, isServerCode, VersionConflict } from './transactions';
 
@@ -14,10 +15,6 @@ type PreparedWrites = {
   updates: ViewUpdate[];
   engine: AnyBulkWriteOperation<GreenfieldRow>[];
 };
-
-function assertSize(doc: Document): void {
-  if (BSON.calculateObjectSize(doc) > 16 * 1024 * 1024) throw new Error('Greenfield Mongo document exceeds 16 MiB.');
-}
 
 function validVersion(version: ProjectionGreenfieldViewVersion): boolean {
   return isProjectionGreenfieldSequence(version.revision) && isProjectionGreenfieldIdentifier(version.incarnation);
@@ -32,7 +29,7 @@ function prepareView(plan: ProjectionGreenfieldCommitPlan, view: ProjectionGreen
   }
   const inline = plan.progressPlacement === 'in_document';
   const initial = { _id, state, ...nextVersion, ...(inline && { sourceProgress: { [plan.sourceProgressKey]: plan.commitSequence } }) };
-  assertSize(initial);
+  assertBsonCapacity(initial);
   if (!expectedVersion) writes.inserts.push(initial);
   else writes.updates.push({ updateOne: {
     filter: { _id, revision: expectedVersion.revision, incarnation: expectedVersion.incarnation },
@@ -47,7 +44,7 @@ function prepareView(plan: ProjectionGreenfieldCommitPlan, view: ProjectionGreen
 }
 
 function addEngineRow(writes: PreparedWrites, _id: string, fields: Document): void {
-  assertSize({ _id, ...fields });
+  assertBsonCapacity({ _id, ...fields });
   writes.engine.push({ replaceOne: { filter: { _id }, replacement: { _id, ...fields }, collation: binary, upsert: true } });
 }
 
@@ -74,7 +71,7 @@ export function prepareWrites(ns: Namespaces, plan: ProjectionGreenfieldCommitPl
   if (ns.changes?.collectionName !== plan.history?.collection || (plan.history && plan.history._id !== historyId)) {
     throw new Error('Invalid greenfield Mongo changes registration or application identity.');
   }
-  if (plan.history) assertSize(plan.history);
+  if (plan.history) assertBsonCapacity(plan.history);
   const writes: PreparedWrites = { inserts: [], updates: [], engine: [] };
   const targets = new Set<string>();
   for (const view of plan.views) {

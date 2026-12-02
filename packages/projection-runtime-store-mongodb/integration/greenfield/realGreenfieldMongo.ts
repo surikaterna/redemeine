@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
+import { capacityCases } from './capacity';
 import { directCases } from './direct';
 import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
 import { placements } from './fixture';
 import { atomicFailure, bindingCases, sailingCases } from './joined';
+import { initialRollbackIdCleanup, partialPauseCleanup } from './topologyCleanup';
 
 const uri = process.env.REDEMEINE_MONGO_URI;
 assert(uri, 'REDEMEINE_MONGO_URI must name the real replica set');
@@ -18,13 +20,17 @@ try {
   assert.equal(version, process.env.REDEMEINE_EXPECTED_MONGO_VERSION);
   await retryOriginalUpdate(monitored, database('update_retry'));
   await readProofFailure(monitored, database('read_proof'));
+  await initialRollbackIdCleanup(control);
+  await partialPauseCleanup(control);
+  console.log(`Mongo ${version}: topology clients closed after initial RBID and partial pause failures`);
   for (const [placement, history] of placements) {
     await directCases(monitored, database('direct'), placement, history);
+    await capacityCases(monitored, database('capacity'), placement, history);
     await sailingCases(monitored, database('sailing'), placement, history, false);
     await sailingCases(monitored, database('changed'), placement, history, true);
     await bindingCases(monitored, database('binding'), placement, history);
     await atomicFailure(monitored, database('atomic'), placement, history);
-    console.log(`Mongo ${version} ${placement} history=${history}: direct, sailing, changed replay, bindings/noop, transaction rollback`);
+    console.log(`Mongo ${version} ${placement} history=${history}: direct, BSON capacity, sailing, changed replay, bindings/noop, transaction rollback`);
     await replicationFault(monitored, control, database('late_publish'), placement, history, false);
     console.log(`Mongo ${version} ${placement} history=${history}: unresolved locally-applied operation later majority publishes`);
     await replicationFault(monitored, control, database('repl_rollback'), placement, history, true);

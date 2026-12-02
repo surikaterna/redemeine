@@ -26,7 +26,12 @@ modifier. Only UUID22 is interpolated into a BSON update path; nested state keys
 or dollar signs are literal data. BSON-specific types, negative zero and other
 nonportable state are not supported with recording either on or off. Mongo document size
 and nesting limits also apply to the physical view (including all inline markers) and
-to each receipt. The adapter does not spill or evict any data on capacity errors.
+to each receipt. The adapter checks the planned rows for the 16 MiB and 100 container-level
+limits before issuing writes; the stored BSON root counts as level one. An inline update
+also preserves other source markers not included in this size estimate. Mongo still
+enforces limits on the complete record. The adapter does not spill or evict any data,
+and does not treat an arbitrary error from the driver after sending a direct update
+or commit as proof of nonapplication.
 
 One exclusive owner must serialize Rabbit deliveries, recovery, administration and
 shutdown. Keep the same store and session while it owns the namespaces; the causal
