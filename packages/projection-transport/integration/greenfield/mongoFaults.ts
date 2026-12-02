@@ -28,6 +28,9 @@ export async function latePublication(f: Fixture, control: MongoClient, mode: Mo
   const registration = definition(mode, 'direct');
   const direct = mode[0] === 'in_document' && !mode[1];
   await viewRows(f.db, registration, ORDER.aggregateId);
+  // The verifier must not wait on a collection-catalog lock held by the outstanding operation.
+  // Mongo 6 can block a concurrent read of an engine collection first created in this write.
+  if (mode[0] === 'own_record') await f.db.createCollection('engine');
   let fault: Promise<Fault> | undefined;
   const { primary } = await control.db('admin').command({ hello: 1 });
   const relay = await mongoWire(primary, () => {
@@ -51,8 +54,9 @@ async function lateDuringTurn(f: Fixture, mode: Mode, direct: boolean, mongoUri:
     const topology = await fault();
     assert(topology);
     await lateState(f, topology);
-    assert.equal(await count(f.db, registration), 0);
-    assert.equal(await marker(f.db, registration, ORDER.aggregateId), undefined);
+    const oldPrimary = topology.primary.db(f.db.databaseName);
+    assert.equal(await count(oldPrimary, registration), 0);
+    assert.equal(await marker(oldPrimary, registration, ORDER.aggregateId), undefined);
     await service.stop();
     const mutation = f.trace.drain().map(({ start }) => start);
     assert(!mutation.some(({ command }) => command.find === 'changes'));

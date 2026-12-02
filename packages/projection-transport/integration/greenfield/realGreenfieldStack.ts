@@ -15,7 +15,7 @@ async function main() {
   const measured = Number(required('GREENFIELD_MEASURED'));
   const warmup = 10;
   assert(measured === 6 || measured === 100, 'Use 6 smoke or 100 measured deliveries.');
-  const mongo = new MongoClient(required('REDEMEINE_MONGO_URI'));
+  const mongo = new MongoClient(required('REDEMEINE_MONGO_URI'), { timeoutMS: 15_000 });
   const rabbit = await connect(required('REDEMEINE_RABBIT_URI'));
   try {
     const admin = await rabbit.createConfirmChannel();
@@ -47,6 +47,7 @@ async function main() {
         single: await measure(`single_${index}`, (f) => benchmarkSingle(f, mode, repeats)),
         sailing: await measure(`sailing_${index}`, (f) => benchmarkSailing(f, mode, repeats))
       };
+      console.log(`Measured command gates passed: ${mode.join('/')}`);
       await run(`lostack_${index}`, (f) => lostAck(f, mode));
       await run(`recover_${index}`, (f) => exceptionalRecovery(f, mode));
       await run(`late_${index}`, (f) => latePublication(f, mongo, mode));

@@ -44,3 +44,40 @@ Modes: inline/off, inline/on, own-record/off, own-record/on. `V` = projection DB
 REDEMEINE_MONGO_MAJOR=6 pnpm --filter @redemeine/projection-runtime-store-mongodb run test:greenfield-mongo
 REDEMEINE_MONGO_MAJOR=8 pnpm --filter @redemeine/projection-runtime-store-mongodb run test:greenfield-mongo
 ```
+
+## PR #183 results
+
+Measured the implementation revision `6c59ebbd0ce840bf2c1c55a6a261635a68f95c7a` on Node 24.21.0 / pnpm 11.9.0 with RabbitMQ 4.1.4. The MongoDB 8.0.14 smoke passed with 6 measured + 10 warmup turns in each of 32 cells. The host trace found only configured Rabbit and the three Mongo endpoints; 3 opens, 3 fsyncs and 1 unlink for the epoch, and zero delivery file calls. No application Mongo command or connection occurred on startup.
+
+Each cell below is **Mongo commands/physical write items; average request/reply/full-view BSON bytes per delivery** (MongoDB 8.0.14). Inline marker edits are part of the view write, not additional physical items. Full-view bytes are a subset of reply bytes.
+
+| Scenario | Inline/off | Inline/on | Own-record/off | Own-record/on |
+|---|---|---|---|---|
+| Direct Order | 2/1; 984/1,657/1,217 | 4/2; 2,359/2,008/1,217 | 6/2; 2,669/2,451/1,168 | 7/3; 3,675/2,660/1,168 |
+| Single replace | 7/2; 3,009/2,738/1,233 | 8/3; 3,955/2,947/1,233 | 8/3; 3,642/2,990/1,156 | 9/4; 4,588/3,199/1,156 |
+| Single route | 4/1; 1,730/2,140/1,233 | 6/2; 3,099/2,491/1,233 | 7/2; 3,034/2,758/1,156 | 8/3; 4,034/2,967/1,156 |
+| Single clear | 6/2; 2,515/2,491/1,233 | 7/3; 3,515/2,700/1,233 | 8/3; 3,450/2,967/1,156 | 9/4; 4,450/3,176/1,156 |
+| No target | 2/0; 796/356/0 | 2/0; 796/356/0 | 2/0; 796/356/0 | 2/0; 796/356/0 |
+| Sailing, either direction | 6/4; 3,177/4,938/3,648 | 7/5; 4,776/5,147/3,648 | 7/7; 4,368/5,351/3,501 | 8/8; 5,967/5,560/3,501 |
+| Changed recipient D | 6/2; 2,659/4,975/3,676 | 7/3; 3,660/5,184/3,676 | 7/3; 3,434/5,360/3,501 | 8/4; 4,435/5,569/3,501 |
+
+For example, the Mongo 8 inline/off direct 100-sample run averaged 397/1,433 BSON bytes for `views.find` (1,217 full view bytes) and 587/224 for the conditional `views.update`. Sailing A,B→A,C averaged 485/335 `engine.find` (members), 371/3,871 `views.find`, 624/284 for the two `admin` commits combined (read proof and write), 1,162/224 `views.update` (three views/markers), and 535/224 `engine.update` (one member list). The respective Rabbit totals were 31,820 and 34,520 body bytes, and 2,100 ACK-frame bytes each. The generated JSON retains the exact DB-qualified command ordering and per-command role, item, BSON and frame-byte totals for every cell.
+
+### MongoDB 8.0.14 — receive-to-ACK-call p50/p95/p99 ms
+
+| Scenario | Inline/off | Inline/on | Own-record/off | Own-record/on |
+|---|---|---|---|---|
+| Direct Order | 1.943/2.145/2.309 | 2.085/2.348/2.437 | 3.225/3.533/3.674 | 3.017/3.447/4.201 |
+| Single replace | 3.575/4.003/4.157 | 3.555/3.952/4.229 | 4.023/4.747/5.063 | 3.473/3.898/4.154 |
+| Single route | 2.920/3.294/3.480 | 3.283/3.610/3.731 | 3.764/4.538/4.958 | 3.328/3.841/4.801 |
+| Single clear | 3.424/3.845/4.345 | 3.435/3.831/4.098 | 3.942/4.679/4.874 | 3.433/3.976/4.237 |
+| No target | 1.499/1.663/1.747 | 1.466/1.565/1.604 | 1.584/1.764/2.185 | 1.391/1.546/1.573 |
+| Sailing → A,C | 3.501/3.799/4.313 | 3.339/3.740/3.982 | 3.784/4.415/4.824 | 3.729/4.369/4.701 |
+| Sailing → A,B | 3.535/3.884/4.369 | 3.334/3.823/3.911 | 3.860/4.293/4.832 | 3.788/4.284/4.639 |
+| Changed recipient D | 3.422/3.818/4.376 | 3.241/3.684/3.749 | 3.625/4.064/4.146 | 3.611/3.980/4.084 |
+
+### Other release gates
+
+- Workspace `pnpm exec turbo run build typecheck test --continue`: 53/53; transport 19 suites / 144 tests. `pnpm run lint`: 27/27 Turbo tasks, two existing Biome warnings.
+- Runtime dependency boundaries, installed projection contract consumer, `pnpm run test:release:simple` (39 tests), and the packed transport's private `./greenfield` JS/type paths passed. `changeset status --since 196a5a4` recognizes the additive private transport minor. `pnpm run docs:build` passed with the existing Path-Aware Routing anchor warning.
+- Standalone real Mongo persistence/rollback gates passed on replica sets for 6.0.27 and 8.0.14; the lower-level Rabbit-only test also passed on 4.1.4. The Rabbit-only test uses a stub dispatch and is not substitute evidence for the integrated service.
