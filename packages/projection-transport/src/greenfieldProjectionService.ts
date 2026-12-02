@@ -4,7 +4,7 @@ import { createGreenfieldProjectionCommitCoordinator, type ProjectionCommitRegis
 import { type ChannelModel, connect } from 'amqplib';
 import { type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, MongoClient } from 'mongodb';
 import { adaptLeanRabbitChannel } from './leanAmqpChannel';
-import { acquireGreenfieldOwner } from './greenfieldOwnerFile';
+import { acquireGreenfieldOwner, isCleanGreenfieldPause } from './greenfieldOwnerFile';
 import type { LeanProjectionRabbitWorkerOptions } from './leanRabbitContracts';
 import { LeanProjectionRabbitWorker } from './leanRabbitWorker';
 
@@ -41,7 +41,7 @@ export interface GreenfieldProjectionService {
   recover(request: ProjectionCompleteCommitRangeRequest): Promise<void>;
   /** Operator confirmation of continuity after a successfully applied explicit interval. */
   resumeRecovered(): Promise<void>;
-  /** Drains and closes the owner; a paused/unknown epoch deliberately cannot release its marker. */
+  /** Drains and closes; transfers a known-safe pause offline, but holds an uncertain epoch. */
   shutdown(): Promise<void>;
 }
 
@@ -61,7 +61,7 @@ class Service implements GreenfieldProjectionService {
     private readonly worker: LeanProjectionRabbitWorker,
     private readonly store: MongoGreenfieldProjectionStore,
     private readonly client: MongoClient,
-    private readonly release: () => Promise<void>
+    private readonly release: Awaited<ReturnType<typeof acquireGreenfieldOwner>>['release']
   ) {}
 
   get paused() { return this.worker.paused; }
@@ -127,13 +127,14 @@ class Service implements GreenfieldProjectionService {
       const [drained] = await Promise.allSettled([this.worker.stop(), this.active]);
       if (drained.status === 'rejected') throw drained.reason;
       await this.disconnect();
-      if (this.paused) {
+      const kind = this.paused?.kind;
+      if (kind && !isCleanGreenfieldPause(kind)) {
         await this.client.close();
-        throw new Error('Greenfield owner remains held: the service is paused.');
+        throw new Error('Greenfield owner remains held: the mutation outcome or ownership is uncertain.');
       }
-      await this.store.close();
-      await this.client.close();
-      await this.release();
+      // The store independently refuses close if any original mutation is still pending.
+      try { await this.store.close(); } finally { await this.client.close(); }
+      await this.release(kind);
     });
   }
 
@@ -181,7 +182,7 @@ export async function openGreenfieldProjectionService<const TStates extends read
   options: GreenfieldProjectionServiceOptions<TStates>
 ): Promise<GreenfieldProjectionService> {
   const { ownerDirectory, rabbitUrl, mongoUri, database, engineCollection, timeoutMS, definitions, observeMongo, ...rabbit } = options;
-  const release = await acquireGreenfieldOwner(ownerDirectory);
+  const epoch = await acquireGreenfieldOwner(ownerDirectory);
   let client: MongoClient | undefined;
   try {
     client = openMongo(mongoUri, observeMongo);
@@ -195,11 +196,11 @@ export async function openGreenfieldProjectionService<const TStates extends read
     });
     const coordinator = createGreenfieldProjectionCommitCoordinator({ definitions, store });
     const worker = new LeanProjectionRabbitWorker({ ...rabbit, coordinator });
-    await worker.resume(async ({ kind }) => kind === 'ownership_unconfirmed');
-    return new Service(rabbitUrl, worker, store, client, release);
+    await worker.resume(async ({ kind }) => kind === 'ownership_unconfirmed', epoch.inheritedPause);
+    return new Service(rabbitUrl, worker, store, client, epoch.release);
   } catch (error) {
     await client?.close();
-    await release(); // No engine turn has been admitted.
+    await epoch.release(epoch.inheritedPause); // No engine turn has been admitted; preserve an inherited pause.
     throw error;
   }
 }

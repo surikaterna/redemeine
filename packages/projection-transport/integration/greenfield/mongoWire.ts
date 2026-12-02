@@ -104,7 +104,9 @@ export async function mongoWire(primary: string, beforeUpdate?: () => Promise<vo
   const exchanges = new Map<number, Exchange>();
   const sockets = new Set<Socket>();
   const handshakes: string[] = [];
+  let connections = 0;
   const server = createServer((client) => {
+    connections += 1;
     const target = createConnection({ port: Number(port), host: '127.0.0.1' });
     sockets.add(client).add(target);
     const close = () => { client.destroy(); target.destroy(); };
@@ -140,7 +142,7 @@ export async function mongoWire(primary: string, beforeUpdate?: () => Promise<vo
   assert(address && typeof address !== 'string');
   return {
     uri: `mongodb://127.0.0.1:${address.port}/?directConnection=true&replicaSet=greenfield`,
-    exchanges, handshakes,
+    exchanges, handshakes, get connections() { return connections; },
     async close() {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

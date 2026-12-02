@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { awaitEvidence, count, definition, type Fixture, markerFile, required, wire } from './fixture';
+import { awaitEvidence, count, definition, type Fixture, markerFile, pauseFile, required, wire } from './fixture';
 
 function addresses(lines: readonly string[], allowed: Set<string>) {
   const found = new Set<string>();
@@ -34,7 +34,15 @@ function checkHostLines(output: string, f: Fixture) {
   assert.equal(connects.size, 4);
   const opened = guard.filter((line) => line.includes('openat('));
   const isOwner = (line: string) => line.includes(`"${ownerDirectory}"`) || line.includes(`"${join(ownerDirectory, markerFile)}"`);
-  const runtimeOpens = opened.filter((line) => !isOwner(line));
+  const pauseLookup = opened.filter((line) => line.includes(`"${join(ownerDirectory, pauseFile)}"`));
+  assert.equal(pauseLookup.length, 1, 'one inherited-pause lookup');
+  // strace can print the return on a separate resumed line when libuv threads overlap.
+  const lookup = pauseLookup[0]!;
+  const resumed = guard.slice(guard.indexOf(lookup) + 1)
+    .find((line) => line.startsWith(`${lookup.split(/\s+/)[0]} `) && line.includes('<... openat resumed>'));
+  assert((lookup.includes('ENOENT') || (lookup.includes('unfinished') && resumed?.includes('ENOENT'))), lookup);
+  assert(lines.indexOf(lookup) < ready);
+  const runtimeOpens = opened.filter((line) => !isOwner(line) && !pauseLookup.includes(line));
   // Node/its system libraries may lazily probe clock calibration on first use.
   assert(runtimeOpens.length <= 1 && runtimeOpens.every((line) =>
     line.includes('"/sys/devices/system/cpu/cpu0/tsc_freq_khz"') && lines.indexOf(line) < acknowledgements[0]!),
@@ -47,7 +55,8 @@ function checkHostLines(output: string, f: Fixture) {
   assert.equal(lines.slice(ready, acknowledgements[2]!).filter((line) => line.includes(ownerDirectory)).length, 0,
     'No epoch file I/O on startup-to-settlement interval');
   return { allowedTcpEndpoints: { rabbit: 1, mongoReplicaMembers: 3 }, epochOpenCalls: opened.filter(isOwner).length,
-    runtimeClockProbeOpenCalls: runtimeOpens.length, epochSyncs: 3, epochUnlinks: 1, warmDeliveryFileCalls: 0, acknowledgedDeliveries: 3 };
+    inheritedPauseLookups: pauseLookup.length, runtimeClockProbeOpenCalls: runtimeOpens.length,
+    epochSyncs: 3, epochUnlinks: 1, warmDeliveryFileCalls: 0, acknowledgedDeliveries: 3 };
 }
 
 export async function hostIo(f: Fixture) {

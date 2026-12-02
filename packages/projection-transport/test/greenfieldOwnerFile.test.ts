@@ -12,9 +12,36 @@ it('allows exactly one contender and holds the epoch until explicit clean releas
     expect(owners).toHaveLength(1);
     await expect(readdir(directory)).resolves.toEqual(['projection-owner.active']);
     await expect(acquireGreenfieldOwner(directory)).rejects.toThrow('owner active or unclean');
-    await owners[0]!();
+    await owners[0]!.release(undefined);
     await expect(readdir(directory)).resolves.toEqual([]);
-    await (await acquireGreenfieldOwner(directory))();
+    await (await acquireGreenfieldOwner(directory)).release(undefined);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it('retains clean pause across handoff and never trusts it over an active epoch', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'redemeine-owner-'));
+  try {
+    const first = await acquireGreenfieldOwner(directory);
+    expect(first.inheritedPause).toBeUndefined();
+    await first.release('recovery');
+    await expect(readdir(directory)).resolves.toEqual(['projection-owner.paused']);
+    const successor = await acquireGreenfieldOwner(directory);
+    expect(successor.inheritedPause).toBe('recovery');
+    await expect(acquireGreenfieldOwner(directory)).rejects.toThrow('owner active or unclean');
+    await successor.release('terminal');
+    const next = await acquireGreenfieldOwner(directory);
+    expect(next.inheritedPause).toBe('terminal');
+    await next.release(undefined);
+    await expect(readdir(directory)).resolves.toEqual([]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+it('fails closed on a malformed handoff record and retains the acquired epoch', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'redemeine-owner-'));
+  try {
+    await writeFile(join(directory, 'projection-owner.paused'), 'unresolved');
+    await expect(acquireGreenfieldOwner(directory)).rejects.toThrow('Invalid greenfield owner pause file');
+    await expect(acquireGreenfieldOwner(directory)).rejects.toThrow('owner active or unclean');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

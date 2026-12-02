@@ -53,6 +53,17 @@ function recoveryFixture() {
 }
 
 describe('exceptional recovery', () => {
+  it('lets an explicitly inherited terminal pause recover offline without opening broker admission', async () => {
+    const { worker, process, channel } = recoveryFixture();
+    await worker.resume(confirmed, 'terminal');
+    await expect(worker.start(channel)).rejects.toThrow('terminal');
+    expect(channel.consume).not.toHaveBeenCalled();
+    await worker.recover(request);
+    expect(process).toHaveBeenCalledTimes(3);
+    expect(channel.ack).not.toHaveBeenCalled();
+    await expect(worker.start(channel)).rejects.toThrow('recovery');
+  });
+
   it('does not read history on startup or sparse delivery; drains and validates explicit recovery before applying', async () => {
     const { worker, channel, process, readCompleteRange } = recoveryFixture();
     const active = Promise.withResolvers<LeanProjectionDispatchOutcome>();
@@ -166,6 +177,7 @@ describe('exceptional recovery', () => {
     process.mockResolvedValueOnce(COMPLETED).mockResolvedValueOnce(UNRESOLVED);
     await worker.resume(confirmed);
     await expect(worker.recover(request)).rejects.toThrow('original attempt');
+    await expect(worker.resume(confirmed, 'recovery')).rejects.toThrow('only when establishing ownership');
     await expect(worker.recover(request)).rejects.toThrow('unresolved');
     expect(readCompleteRange).toHaveBeenCalledTimes(1);
     expect(process.mock.calls.map(([commit]) => commit.commitSequence)).toEqual([0, 1]);

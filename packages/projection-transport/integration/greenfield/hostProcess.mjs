@@ -1,7 +1,8 @@
+import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
 
-const [ownerDirectory, queue] = process.argv.slice(2);
+const [ownerDirectory, queue, unavailableSource] = process.argv.slice(2);
 const service = await openGreenfieldProjectionService({
   ownerDirectory,
   database: queue,
@@ -27,14 +28,26 @@ const service = await openGreenfieldProjectionService({
       }
     }
   }],
+  ...(unavailableSource && { recoveryReader: {
+    capability: { completeCommitBoundaries: true, unslicedCommitEvents: true },
+    async readCompleteRange() { throw new Error('test source unavailable'); }
+  } }),
   observeSettlement: ({ kind }) => console.log(`SETTLED:${kind}`),
   observePause: ({ kind }) => console.error(`PAUSED:${kind}`)
 });
 
-await service.start();
-console.log('HOST_READY');
-const input = createInterface({ input: process.stdin });
-await new Promise((resolve) => input.once('line', resolve));
-input.close();
+if (unavailableSource) {
+  await assert.rejects(service.recover({
+    sourceId: unavailableSource, afterSequence: null, throughSequence: 2, maxCommits: 3, maxBytes: 8192
+  }), /test source unavailable/);
+  assert.equal(service.paused?.kind, 'recovery');
+  await assert.rejects(service.start(), /resolve/);
+} else {
+  await service.start();
+  console.log('HOST_READY');
+  const input = createInterface({ input: process.stdin });
+  await new Promise((resolve) => input.once('line', resolve));
+  input.close();
+}
 await service.shutdown();
 console.log('HOST_CLOSED');

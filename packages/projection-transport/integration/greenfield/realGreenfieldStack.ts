@@ -9,7 +9,7 @@ import { hostIo } from './hostIo';
 import { latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
 import { rabbitAckProxy } from './rabbitAckProxy';
-import { exceptionalRecovery } from './recovery';
+import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
 
 async function main() {
   const measured = Number(required('GREENFIELD_MEASURED'));
@@ -29,7 +29,7 @@ async function main() {
       const f = await fixture(mongo.db(`green_${label}`), admin);
       try { return await operation(f); } finally { await f.clean(); }
     };
-    const measure = async (label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<unknown>) => {
+    const withWire = async (label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<unknown>) => {
       const mongoTap = await mongoWire(primary);
       const rabbitTap = await rabbitAckProxy(required('REDEMEINE_RABBIT_URI'), false);
       try {
@@ -40,12 +40,13 @@ async function main() {
     const benchmarks: Record<string, unknown> = {};
     await run('startup', pristineStartup);
     const host = await run('host', hostIo);
+    await withWire('paused_handoff', cleanPausedRecovery);
     for (const [index, mode] of modes.entries()) {
       const repeats = { warmup, measured };
       benchmarks[mode.join('/')] = {
-        direct: await measure(`direct_${index}`, (f) => benchmarkDirect(f, mode, repeats)),
-        single: await measure(`single_${index}`, (f) => benchmarkSingle(f, mode, repeats)),
-        sailing: await measure(`sailing_${index}`, (f) => benchmarkSailing(f, mode, repeats))
+        direct: await withWire(`direct_${index}`, (f) => benchmarkDirect(f, mode, repeats)),
+        single: await withWire(`single_${index}`, (f) => benchmarkSingle(f, mode, repeats)),
+        sailing: await withWire(`sailing_${index}`, (f) => benchmarkSailing(f, mode, repeats))
       };
       console.log(`Measured command gates passed: ${mode.join('/')}`);
       await run(`lostack_${index}`, (f) => lostAck(f, mode));
@@ -57,12 +58,12 @@ async function main() {
     await run('drain', (f) => drainOwnership(f, mongo));
     await run('death_after_majority', (f) => processDeath(f, mongo, false));
     await run('death_before_majority', (f) => processDeath(f, mongo, true));
-    console.log('Clean startup, partial definition retry, exclusive drain and SIGKILL gates passed.');
+    console.log('Clean startup, paused offline handoff, partial definition retry, exclusive drain and SIGKILL gates passed.');
     await writeFile(required('GREENFIELD_RECEIPT'), `${JSON.stringify({
       bead: 'redemeine-50t2.5', pr: 183, revision: required('GREENFIELD_REVISION'), dirty: required('GREENFIELD_DIRTY') !== 'false',
       versions: { node: process.version, mongo: version, rabbit: rabbitVersion },
       warmup, measured, benchmarks, host,
-      realSemantics: ['pristineStartup', 'deadLetter', 'lostAck', 'exceptionalRecovery', 'latePublication',
+      realSemantics: ['pristineStartup', 'deadLetter', 'lostAck', 'exceptionalRecovery', 'cleanPausedRecovery', 'latePublication',
         'partialDefinitions', 'drainOwnership', 'processDeathAfterMajority', 'processDeathBeforeMajority']
     }, null, 2)}\n`, { flag: 'wx' });
   } finally {

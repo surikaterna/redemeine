@@ -4,6 +4,7 @@ import type { ProjectionCompleteCommitRangeRequest, ProjectionSourceCommit } fro
 import type {
   LeanProjectionDispatchOutcome,
   LeanProjectionRabbitChannel,
+  LeanProjectionRabbitCleanPauseKind,
   LeanProjectionRabbitPause,
   LeanProjectionRabbitWorkerOptions
 } from './leanRabbitContracts';
@@ -56,13 +57,17 @@ export class LeanProjectionRabbitWorker {
   }
 
   /** The host must preserve operator pauses and prove old mutations cannot still publish, including after process loss. */
-  async resume(confirm: (pause: LeanProjectionRabbitPause) => Promise<boolean>): Promise<void> {
+  async resume(confirm: (pause: LeanProjectionRabbitPause) => Promise<boolean>,
+    inheritedPause?: LeanProjectionRabbitCleanPauseKind): Promise<void> {
     await this.runControl(async () => {
       if (this.session) throw new Error('Stop and close the old Rabbit channel before resuming.');
       const pause = this.paused;
+      if (inheritedPause && pause?.kind !== 'ownership_unconfirmed') throw new Error('Can inherit a pause only when establishing ownership.');
       if (!pause) return;
       if (await confirm(pause) !== true) throw new Error('Owner resolution was not established.');
-      if (pause.recoveryRequired) {
+      if (inheritedPause) {
+        this.setPause({ kind: inheritedPause, reason: 'Prior owner handed off offline; explicitly resolve this pause before live admission.' });
+      } else if (pause.recoveryRequired) {
         this.setPause({ kind: 'recovery', reason: 'Write outcome resolved; the interrupted interval still needs explicit recovery.' });
       } else this.pause = undefined;
     });
@@ -133,7 +138,7 @@ export class LeanProjectionRabbitWorker {
   }
 
   private requireRecoveryAllowed(): void {
-    if (this.pause?.kind !== 'recovery') this.requireUnpaused();
+    if (this.pause?.kind !== 'recovery' && this.pause?.kind !== 'terminal') this.requireUnpaused();
   }
 
   private failRecovery(outcome: Exclude<LeanProjectionDispatchOutcome, { status: 'completed' }>): never {

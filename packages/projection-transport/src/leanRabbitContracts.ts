@@ -17,8 +17,10 @@ export interface LeanProjectionRabbitChannel extends Omit<ProjectionRabbitChanne
   removeListener(event: 'close', listener: () => void): unknown;
 }
 
+export type LeanProjectionRabbitCleanPauseKind = 'recovery' | 'terminal' | 'retry_exhausted' | 'settlement_uncertain';
+
 export interface LeanProjectionRabbitPause {
-  readonly kind: 'ownership_unconfirmed' | 'unresolved' | 'retry_exhausted' | 'terminal' | 'settlement_uncertain' | 'recovery';
+  readonly kind: 'ownership_unconfirmed' | 'unresolved' | LeanProjectionRabbitCleanPauseKind;
   readonly reason: string;
   readonly recoveryRequired?: true;
 }

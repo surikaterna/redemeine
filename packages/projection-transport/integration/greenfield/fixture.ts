@@ -28,6 +28,7 @@ export type State = { id: string; count: number; attached?: boolean };
 export type Row = Document & { _id: string };
 export const majority = { readConcern: { level: 'majority' } } as const;
 export const markerFile = 'projection-owner.active';
+export const pauseFile = 'projection-owner.paused';
 
 export function required(name: string) {
   const value = process.env[name];
@@ -139,8 +140,8 @@ export async function fixture(db: Db, rabbit: ConfirmChannel, measured?: { mongo
       rabbit.sendToQueue(queue, body, { messageId: id, persistent: true });
       await rabbit.waitForConfirms();
     },
-    async mark(expected: boolean) {
-      assert.deepEqual(await readdir(ownerDirectory), expected ? [markerFile] : []);
+    async mark(expected: boolean, paused = false) {
+      assert.deepEqual((await readdir(ownerDirectory)).sort(), [...(expected ? [markerFile] : []), ...(paused ? [pauseFile] : [])]);
     },
     async deadLetterQueue() {
       await rabbit.assertQueue(dead);

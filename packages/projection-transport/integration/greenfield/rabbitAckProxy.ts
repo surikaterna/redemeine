@@ -10,7 +10,9 @@ export async function rabbitAckProxy(rabbitUrl: string, loseFirst = true) {
   const sockets = new Set<Socket>();
   const methods: string[] = [];
   let dropped = 0;
+  let connections = 0;
   const server = createServer((client) => {
+    connections += 1;
     const broker = createConnection({ port: brokerPort, host: uri.hostname });
     sockets.add(client).add(broker);
     const close = () => { client.destroy(); broker.destroy(); };
@@ -33,7 +35,7 @@ export async function rabbitAckProxy(rabbitUrl: string, loseFirst = true) {
   assert(address && typeof address !== 'string');
   uri.port = String(address.port);
   return {
-    url: uri.toString(), methods, get dropped() { return dropped; },
+    url: uri.toString(), methods, get dropped() { return dropped; }, get connections() { return connections; },
     async close() {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

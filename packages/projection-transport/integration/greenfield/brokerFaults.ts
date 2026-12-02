@@ -61,10 +61,15 @@ export async function partialDefinitions(f: Fixture, control: MongoClient) {
     assert.equal(await count(f.db, p), 1);
     assert.equal(await count(f.db, q), 0);
     assert.deepEqual(f.trace.drain().map(({ start }) => start.command[start.commandName]), ['viewsP', 'viewsP', 'viewsQ']);
-    await service.stop();
+    await service.shutdown();
   } finally { await failCommand(control, 'off'); }
-  await service.resumeDelivery();
-  await service.start();
+  await f.mark(false, true);
+  assert.deepEqual(f.trace.drain().map(({ start }) => start.commandName), ['endSessions']);
+  const successor = await f.open([p, q]);
+  assert.equal(successor.paused?.kind, 'retry_exhausted');
+  await assert.rejects(successor.start(), /resolve/);
+  await successor.resumeDelivery();
+  await successor.start();
   const redelivery = await awaitEvidence(() => f.trace.settled.shift(), 'partial-definition redelivery');
   assert.equal(redelivery.event.kind, 'ack');
   assert(redelivery.timing.redelivered);
@@ -73,7 +78,7 @@ export async function partialDefinitions(f: Fixture, control: MongoClient) {
   ]);
   assert.equal(await count(f.db, p), 1);
   assert.equal(await count(f.db, q), 1);
-  await service.shutdown();
+  await successor.shutdown();
   await f.mark(false);
 }
 
