@@ -83,27 +83,83 @@ export function instrumentFixture(trace: DeliveryTrace, { transport, store }: Fi
 
 type Command = ReturnType<typeof commandEvidence>;
 
-export function checkCommands(commands: readonly Command[], db: string, { joined, recording }: Scenario) {
-  const reads = ['find', 'getMore', 'killCursors'];
-  const mutable = [...reads, 'update'];
-  const allowed = new Map<string, readonly string[]>([
-    [`${db}.source`, [...reads, 'listIndexes']],
-    [`${db}.transport`, mutable],
-    [`${db}.views`, mutable],
+export type DeliveryScenario = Scenario & { mode: 'default' | 'indexed' };
+
+const indexedNotification = [
+  'notification fixture.source find',
+  'notification fixture.source find',
+  'notification fixture.source find',
+  'notification fixture.source getMore',
+  'notification fixture.source listIndexes',
+  'notification fixture.source listIndexes',
+  'notification fixture.source listIndexes',
+  'notification fixture.transport find',
+  'notification fixture.transport find',
+  'notification fixture.transport update'
+];
+
+function expectedAdmission({ mode, joined }: DeliveryScenario) {
+  const reads = (mode === 'indexed' ? 4 : 3) + Number(joined);
+  return [
+    ...Array<string>(reads).fill('admission fixture.transport find'),
+    ...(joined ? ['admission fixture.approvals find'] : []),
+    ...(mode === 'indexed'
+      ? [
+          'admission fixture.source find',
+          'admission fixture.source find',
+          'admission fixture.source listIndexes',
+          'admission fixture.source listIndexes',
+          'admission fixture.transport update'
+        ]
+      : [])
+  ];
+}
+
+function expectedProjection({ joined, recording }: DeliveryScenario) {
+  return [
+    'snapshot fixture.views find',
+    'commit fixture.views update',
     ...(joined
-      ? ([
-          [`${db}.members`, mutable],
-          [`${db}.progress`, mutable],
-          [`${db}.approvals`, ['find']]
-        ] as const)
+      ? [
+          'snapshot fixture.members find',
+          'snapshot fixture.progress find',
+          'snapshot admin.$cmd commitTransaction',
+          'commit fixture.members update',
+          'commit fixture.progress update'
+        ]
       : []),
-    ...(recording ? ([[`${db}.changes`, ['update']]] as const) : [])
-  ]);
-  for (const { phase, command, namespace, inTransaction } of commands) {
-    const transaction = namespace === 'admin.$cmd' && inTransaction && command === 'commitTransaction';
-    assert.notEqual(phase, 'delivery', `Unattributed or gap-path command: ${namespace} ${command}`);
-    assert(transaction || allowed.get(namespace)?.includes(command), `Unexpected command in ${phase}: ${namespace} ${command}`);
-  }
+    ...(joined || recording ? ['commit admin.$cmd commitTransaction'] : []),
+    ...(recording ? ['commit fixture.changes update'] : [])
+  ];
+}
+
+function commandKey({ phase, namespace, command }: Command, db: string) {
+  const normalized = namespace.startsWith(`${db}.`) ? `fixture.${namespace.slice(db.length + 1)}` : namespace;
+  return `${phase} ${normalized} ${command}`;
+}
+
+export function checkCommands(commands: readonly Command[], db: string, { joined, recording, mode }: DeliveryScenario) {
+  const scenario = { joined, recording, mode };
+  // Match command *multiplicities*, not order. Unlisted namespaces (including the presence sidecar) must be untouched.
+  const expected = [
+    ...(mode === 'indexed' ? indexedNotification : []),
+    ...expectedAdmission(scenario),
+    ...expectedProjection(scenario),
+    'coverage fixture.transport update'
+  ];
+  assert.deepEqual(commands.map((command) => commandKey(command, db)).sort(), expected.sort(), `Unexpected Mongo I/O: ${JSON.stringify(scenario)}`);
+  const transactionalPhases = [...(joined ? ['snapshot'] : []), ...(joined || recording ? ['commit'] : [])];
+  assert.deepEqual(
+    commands
+      .filter(({ startsTransaction }) => startsTransaction)
+      .map(({ phase }) => phase)
+      .sort(),
+    transactionalPhases.sort()
+  );
+  assert(
+    commands.every(({ phase, inTransaction }) => inTransaction === transactionalPhases.includes(phase)),
+    'Unexpected transaction scope'
+  );
   const viewWrites = commands.filter(({ namespace }) => namespace === `${db}.views`).reduce((count, item) => count + item.writeItems, 0);
   assert.equal(viewWrites, joined ? 3 : 1, 'Expected one write item per touched view');
 }
@@ -115,8 +171,8 @@ export function summarizeSamples(samples: readonly Sample[], db: string) {
   const totals = new Map<number, number>();
   for (const { commands } of samples) {
     totals.set(commands.length, (totals.get(commands.length) ?? 0) + 1);
-    for (const { phase, command, namespace } of commands) {
-      const key = `${phase} ${namespace.replace(`${db}.`, 'fixture.')} ${command}`;
+    for (const command of commands) {
+      const key = commandKey(command, db);
       mix.set(key, (mix.get(key) ?? 0) + 1);
     }
   }

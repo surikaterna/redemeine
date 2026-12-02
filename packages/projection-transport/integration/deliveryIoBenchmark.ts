@@ -4,8 +4,8 @@ import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-
 import { type ConfirmChannel, connect } from 'amqplib';
 import { type Db, MongoClient } from 'mongodb';
 import { ProjectionRabbitWorker, SourceTailPoller, type TapewormProjectionCommit } from '../src';
-import { assertDurable, type Fixture, prepareFixture, type Scenario } from './deliveryIoFixture';
-import { checkCommands, DeliveryTrace, instrumentFixture, type Sample, summarizeSamples } from './deliveryIoTrace';
+import { assertDurable, type Fixture, prepareFixture } from './deliveryIoFixture';
+import { checkCommands, type DeliveryScenario, DeliveryTrace, instrumentFixture, type Sample, summarizeSamples } from './deliveryIoTrace';
 import { adaptChannel } from './realStackFixtures';
 import { waitForSettlement } from './settlementWait';
 
@@ -16,7 +16,7 @@ class DeliveryOnlyTail extends SourceTailPoller {
   override start(): void {}
 }
 
-function workerFor(fixture: Fixture, trace: DeliveryTrace, reportFailure: (error: Error) => void) {
+function workerFor(fixture: Fixture, scenario: DeliveryScenario, trace: DeliveryTrace, reportFailure: (error: Error) => void) {
   const { definitions, manifest, transport, reader, store, sourceId } = fixture;
   const queue = manifest.queueId;
   const coordinator = createProjectionCommitCoordinator({
@@ -39,6 +39,7 @@ function workerFor(fixture: Fixture, trace: DeliveryTrace, reportFailure: (error
     maxBytes,
     maxPages: 1,
     intervalMs: 1_000,
+    ...(scenario.mode === 'indexed' ? ({ rabbitPayloadTrust: 'indexed' } as const) : {}),
     onFailure: reportFailure
   });
   sourceTail.resolveNotification = trace.wrap('notification', sourceTail.resolveNotification.bind(sourceTail));
@@ -83,9 +84,10 @@ function instrumentChannel(channel: ConfirmChannel, queue: string, trace: Delive
       options
     );
   adapter.ack = (message) => {
+    assert(pending?.started && message.properties.messageId === pending.commitId, 'ACK did not settle the pending delivery');
     const sample = trace.ackCall();
     ack(message);
-    pending?.done(sample);
+    pending.done(sample);
   };
   return {
     adapter,
@@ -114,14 +116,17 @@ function instrumentChannel(channel: ConfirmChannel, queue: string, trace: Delive
   };
 }
 
-async function collect(fixture: Fixture, scenario: Scenario, publisher: ReturnType<typeof instrumentChannel>, db: Db, warmups: number, count: number) {
+async function collect(fixture: Fixture, scenario: DeliveryScenario, publisher: ReturnType<typeof instrumentChannel>, db: Db, warmups: number, count: number) {
   const samples: Sample[] = [];
   let sequence = 0;
+  const loadProbes = () => fixture.transportRows.find({ kind: 'source_probe' }).sort({ _id: 1 }).toArray();
+  const initialProbes = scenario.mode === 'default' ? await loadProbes() : undefined;
   const send = async (targets: string[]) => {
     const commit = fixture.makeCommit(++sequence, targets);
-    await fixture.source.insertOne(commit);
+    await fixture.source.insertOne(commit, { writeConcern: { w: 'majority' } });
     const sample = await publisher.publish(commit);
     checkCommands(sample.commands, db.databaseName, scenario);
+    if (initialProbes) assert.deepEqual(await loadProbes(), initialProbes, 'Default delivery mutated source probes');
     await assertDurable(fixture, scenario, commit, targets);
     return sample;
   };
@@ -134,7 +139,7 @@ async function collect(fixture: Fixture, scenario: Scenario, publisher: ReturnTy
   return { ...scenario, warmups, summary: summarizeSamples(samples, db.databaseName), samples };
 }
 
-async function runScenario(client: MongoClient, channel: ConfirmChannel, scenario: Scenario, warmups: number, count: number) {
+async function runScenario(client: MongoClient, channel: ConfirmChannel, scenario: DeliveryScenario, warmups: number, count: number) {
   const db = client.db(`delivery_io_${randomUUID().replaceAll('-', '')}`);
   const queue = db.databaseName;
   await channel.assertExchange(`${queue}.dlx`, 'direct', { durable: true });
@@ -143,7 +148,7 @@ async function runScenario(client: MongoClient, channel: ConfirmChannel, scenari
   await fixture.store.initializeProjectionSourceCommitStore();
   const trace = new DeliveryTrace(client);
   const publisher = instrumentChannel(channel, queue, trace);
-  const worker = workerFor(fixture, trace, publisher.fail);
+  const worker = workerFor(fixture, scenario, trace, publisher.fail);
   instrumentFixture(trace, fixture);
   try {
     await worker.start(publisher.adapter);
@@ -175,6 +180,17 @@ function settings() {
   return { mongoUri, rabbitUri, count: positiveInt(sampleArg), warmups: positiveInt(warmupArg), provenance: { revision, mongoImage, rabbitImage } };
 }
 
+function* benchmarkScenarios(): Generator<DeliveryScenario> {
+  for (const [mode, joined] of [
+    ['default', false],
+    ['default', true],
+    ['indexed', false],
+    ['indexed', true]
+  ] as const) {
+    for (const recording of [false, true]) yield { mode, joined, recording };
+  }
+}
+
 async function main() {
   const { mongoUri, rabbitUri, count, warmups, provenance } = settings();
   const client = new MongoClient(mongoUri, { monitorCommands: true, serverSelectionTimeoutMS: 5_000 });
@@ -186,14 +202,14 @@ async function main() {
     const { version: mongo } = await admin.command({ buildInfo: 1 });
     const channel = await rabbit.createConfirmChannel();
     const scenarios = [];
-    for (const joined of [false, true]) {
-      for (const recording of [false, true]) scenarios.push(await runScenario(client, channel, { joined, recording }, warmups, count));
+    for (const scenario of benchmarkScenarios()) {
+      scenarios.push(await runScenario(client, channel, scenario, warmups, count));
     }
     await channel.close();
     console.log(
       JSON.stringify(
         {
-          schemaVersion: 1,
+          schemaVersion: 2,
           ...provenance,
           node: process.version,
           mongo,
