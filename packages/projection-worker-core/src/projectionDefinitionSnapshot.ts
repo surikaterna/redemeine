@@ -26,7 +26,8 @@ export async function loadSnapshot<TState>(
   commit: ProjectionSourceCommit,
   targets: readonly string[],
   links: readonly { aggregateType: string; aggregateId: string }[],
-  mode: 'legacy' | 'turn' | 'discovery' | 'receipt' = 'legacy'
+  mode: 'legacy' | 'turn' | 'discovery' | 'receipt' = 'legacy',
+  eventTargetDocumentIds?: readonly string[]
 ): Promise<ProjectionSourceCommitSnapshot<TState>> {
   const strategy = mode === 'discovery' || mode === 'receipt' ? 'none' : options.definition.deduplication.strategy;
   return options.store.loadProjectionSourceCommitSnapshot({
@@ -38,6 +39,7 @@ export async function loadSnapshot<TState>(
     progressStrategy: strategy,
     ...(strategy === 'own_record' ? { sourceId: commit.streamId } : {}),
     ...(mode === 'turn' ? { prepareSourceCommit: true } : {}),
+    ...(eventTargetDocumentIds ? { joinedTargetDiscovery: { eventTargetDocumentIds, commitSequence: commit.commitSequence } } : {}),
     ...(mode !== 'discovery' && options.projectionChanges !== undefined && options.definition.deduplication.strategy !== 'none'
       ? { changeIdentity: { sourceId: commit.streamId, commitId: commit.commitId, commitSequence: commit.commitSequence,
           collection: options.projectionChanges } } : {})

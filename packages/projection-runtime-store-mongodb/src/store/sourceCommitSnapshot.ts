@@ -1,7 +1,7 @@
 import {
-  isCanonicalProjectionUuid, joinMembershipKey, projectionUuidToBase64Url22,
+  isCanonicalProjectionUuid, JoinTurnBudget, joinMembershipKey, projectionUuidToBase64Url22,
   type CommitProjectionSourceCommitRequest, type LoadProjectionSourceCommitSnapshotRequest,
-  type ProjectionSourceCommitSnapshot
+  type ProjectionJoinMembership, type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
 import type { ClientSession, FindOptions } from 'mongodb';
 import type { MongoProjectionStoreOptions, ProjectionDocumentRecord } from '../types';
@@ -67,11 +67,58 @@ async function readSetDocuments<TState>(ids: readonly string[], options: MongoPr
   return ids.map((id) => [id, rows.get(id) ?? null]);
 }
 
+function discoveredDocumentIds(events: readonly string[], memberships: readonly ProjectionJoinMembership[]): string[] {
+  const targets = new Set<string>();
+  const budget = new JoinTurnBudget();
+  budget.assertEntriesAvailable(events.length);
+  for (const id of events) {
+    budget.add(id);
+    targets.add(id);
+  }
+  for (const { targetDocumentIds } of memberships) {
+    for (const id of targetDocumentIds) {
+      if (targets.has(id)) continue;
+      budget.add(id);
+      targets.add(id);
+    }
+  }
+  return [...targets].sort();
+}
+
+async function readDiscoveredSourceSnapshot<TState>(
+  request: LoadProjectionSourceCommitSnapshotRequest,
+  discovery: NonNullable<LoadProjectionSourceCommitSnapshotRequest['joinedTargetDiscovery']>,
+  options: MongoProjectionStoreOptions<TState>, session: ClientSession
+): Promise<LoadedSourceSnapshot<TState>> {
+  const joinMemberships = await readMongoMemberships(request, options, { session });
+  const ownRecord = request.progressStrategy === 'own_record' && request.sourceId !== undefined
+    ? await options.dedupeCollection.findOne({ _id: ownId(request.projectionName, request.projectionGeneration, request.sourceId) }, { session })
+    : null;
+  const ownRecordSequence = ownRecord?.commitSequence ?? null;
+  const covered = ownRecordSequence !== null && ownRecordSequence >= discovery.commitSequence;
+  const entries = covered ? [] : await readSetDocuments(discoveredDocumentIds(discovery.eventTargetDocumentIds, joinMemberships), options, { session });
+  const changeReceipt = covered && request.changeIdentity ? await readSnapshotChangeReceipt(request, options.changeCollection, session) : undefined;
+  return {
+    snapshot: { targets: entries.map(([id, row]) => documentTarget(id, row)), links: [], joinMemberships, ownRecordSequence,
+      ...(changeReceipt ? { changeReceipt } : {}) },
+    rows: new Map(entries),
+    ...(ownRecord?.v2WriteId !== undefined ? { ownWriteId: ownRecord.v2WriteId } : {})
+  };
+}
+
 export async function readMongoSourceSnapshot<TState>(
   request: LoadProjectionSourceCommitSnapshotRequest,
   options: MongoProjectionStoreOptions<TState>,
   session?: ClientSession
 ): Promise<LoadedSourceSnapshot<TState>> {
+  if (request.joinedTargetDiscovery !== undefined) {
+    if (!session || !request.joinMembership || !request.prepareSourceCommit || request.targetDocumentIds.length
+      || request.progressStrategy === 'in_document' || !Number.isSafeInteger(request.joinedTargetDiscovery.commitSequence)
+      || (request.changeIdentity && request.changeIdentity.commitSequence !== request.joinedTargetDiscovery.commitSequence)) {
+      throw new Error('Invalid joined target discovery request.');
+    }
+    return readDiscoveredSourceSnapshot(request, request.joinedTargetDiscovery, options, session);
+  }
   const readOptions: FindOptions | undefined = session ? { session } : request.prepareSourceCommit ? majorityPrimary : undefined;
   const documents = () => request.joinMembership ? readSetDocuments(request.targetDocumentIds, options, readOptions)
     : readRows(request.targetDocumentIds, async (id) => {
@@ -135,6 +182,7 @@ export function matchesSourceSnapshot<TState>(request: CommitProjectionSourceCom
   const memberships = new Map(loaded.snapshot.joinMemberships?.map((row) =>
     [joinMembershipKey(row.aggregateType, row.aggregateId), row.revision]));
   return request.finalDocuments.every(({ targetDocumentId }) => loaded.rows.has(targetDocumentId))
+    && (request.absentCandidateDocumentIds ?? []).every((id) => loaded.rows.get(id) === null)
     && request.stagedLinks.every(({ aggregateType, aggregateId }) => links.has(linkId(scope.projectionName, scope.projectionGeneration, aggregateType, aggregateId)))
     && (request.joinMembershipFences ?? []).every((row) =>
       memberships.get(joinMembershipKey(row.aggregateType, row.aggregateId)) === row.expectedRevision);

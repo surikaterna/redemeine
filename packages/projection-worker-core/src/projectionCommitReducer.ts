@@ -299,6 +299,9 @@ function createRequest<TState>(
   baselineSequence?: number
 ): CommitProjectionSourceCommitRequest<TState> {
   const targetIds = [...reduction.touched].sort();
+  const absentCandidateDocumentIds = reduction.memberships
+    ? [...reduction.documents].filter(([id, document]) => document.absent && !reduction.touched.has(id)).map(([id]) => id).sort()
+    : [];
   const finalDocuments = targetIds.map((targetDocumentId) => {
     const document = reduction.documents.get(targetDocumentId);
     if (!document) throw new Error(`Missing reduced document ${targetDocumentId}.`);
@@ -312,6 +315,7 @@ function createRequest<TState>(
     commit, finalDocuments, stagedLinks: [...reduction.stagedLinks.values()],
     ...(reduction.memberships ? { joinMembershipFences: membershipFences(
       [...reduction.membershipReads].sort().map((key) => reduction.memberships!.rows.get(key)!)) } : {}),
+    ...(absentCandidateDocumentIds.length ? { absentCandidateDocumentIds } : {}),
     progress: createProgress(definition, commit, snapshot, targetIds, sourceKey, baselineSequence),
     ...(reduction.validation?.changes ? { validateStateChanges: true } : {}),
     ...(reduction.changeFeed !== undefined ? { additionalWrites: [{

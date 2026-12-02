@@ -1,0 +1,96 @@
+import { randomUUID } from 'node:crypto';
+import { expect, jest, test } from '@jest/globals';
+import type { ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { definition, orderId, routed, snapshot, type State, turn } from '../../projection-transport/integration/joinMembershipFixture';
+import { executeProjectionDefinition } from '../src/projectionDefinitionExecutor';
+import { createProjectionLaneScheduler } from '../src/targetLaneScheduler';
+
+type Loader = ProjectionSourceCommitStorePort<State>['loadProjectionSourceCommitSnapshot'];
+
+function signal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((complete) => { resolve = complete; });
+  return { promise, resolve };
+}
+
+function fixture() {
+  const native = new InMemoryProjectionStore<State>();
+  const load = jest.fn<Loader>(async (request) => {
+    const discovery = request.joinedTargetDiscovery;
+    if (!discovery) return native.loadProjectionSourceCommitSnapshot(request);
+    const { joinMemberships } = await native.loadProjectionSourceCommitSnapshot(request);
+    const targets = new Set(discovery.eventTargetDocumentIds);
+    for (const row of joinMemberships ?? []) for (const id of row.targetDocumentIds) targets.add(id);
+    return native.loadProjectionSourceCommitSnapshot({ ...request, targetDocumentIds: [...targets].sort() });
+  });
+  const write = jest.fn(native.commitProjectionSourceCommit.bind(native));
+  const store: ProjectionSourceCommitStorePort<State> = {
+    loadProjectionSourceCommitSnapshot: load, commitProjectionSourceCommit: write, joinMembershipCapability: 'set-v1',
+    sourceCommitSnapshotCapability: 'revision-cas-v1', joinedSourceCommitSnapshotCapability: 'membership-targets-v1',
+    projectionChangesCapability: 'atomic-turn-receipts-v1'
+  };
+  const options = { store, lanes: createProjectionLaneScheduler(), generation: 'set-generation', maxConflictRetries: 2,
+    definition: definition() };
+  return { options, native, load, write, execute: (input: ReturnType<typeof turn>) => executeProjectionDefinition(options, input) };
+}
+
+test('one prepared discovery read drives the joined turn and fences a skipped absent candidate', async () => {
+  const { execute, load, write, native } = fixture();
+  const source = randomUUID();
+  await expect(execute(turn(source, 0, orderId, [[routed, { targets: ['A', 'B'], canceled: true, to: 'A' }]])))
+    .resolves.toEqual({ status: 'committed', attempts: 1 });
+  expect(load.mock.calls).toHaveLength(1);
+  expect(load.mock.calls[0]?.[0]).toMatchObject({ targetDocumentIds: [], prepareSourceCommit: true,
+    joinedTargetDiscovery: { eventTargetDocumentIds: ['A', 'B'], commitSequence: 0 } });
+  expect(write.mock.calls[0]?.[0]).toMatchObject({
+    absentCandidateDocumentIds: ['B'],
+    joinMembershipFences: [{ expectedRevision: null, targetDocumentIds: ['A'] }]
+  });
+  expect((await snapshot(native, source, ['A', 'B'])).targets.map(({ revision }) => revision)).toEqual([1, null]);
+});
+
+test('a primary-only set turn loads under its known lane and never requests membership rows', async () => {
+  const { execute, load } = fixture();
+  await expect(execute(turn(randomUUID(), 0, 'A', [['direct']], 'Board'))).resolves.toEqual({ status: 'committed', attempts: 1 });
+  expect(load.mock.calls.map(([r]) => [r.links, r.targetDocumentIds, r.joinedTargetDiscovery]))
+    .toEqual([[[], [], undefined], [[], ['A'], undefined]]);
+});
+
+test('an overlapping lane completing during discovery causes a fresh read before reduction', async () => {
+  const { execute, load, write } = fixture();
+  const original = load.getMockImplementation()!;
+  const discoveryRead = signal();
+  const release = signal();
+  load.mockImplementationOnce(async (request) => {
+    const result = await original(request);
+    discoveryRead.resolve();
+    await release.promise;
+    return result;
+  });
+  const joined = execute(turn(randomUUID(), 0, orderId, [[routed, { targets: ['A'] }]]));
+  await discoveryRead.promise;
+  const prior = await execute(turn(randomUUID(), 0, 'A', [['direct']], 'Board'));
+  release.resolve();
+  expect(prior.status).toBe('committed');
+  await expect(joined).resolves.toEqual({ status: 'committed', attempts: 1 });
+  expect(load.mock.calls.map(([r]) => [r.joinedTargetDiscovery !== undefined, r.targetDocumentIds]))
+    .toEqual([[true, []], [false, []], [false, ['A']], [false, ['A']]]);
+  expect(write.mock.calls[1]?.[0].finalDocuments[0]?.finalDocument.visits).toEqual(['direct', 'routed']);
+});
+
+test('expansion and an OCC conflict discard the prepared routing snapshot without rerunning selectors', async () => {
+  const { options, load, write, native } = fixture();
+  const stream = options.definition.joinStreams![0]!;
+  const select = jest.fn(stream.candidateSelectors![routed]!);
+  const joined = { ...options.definition, joinStreams: [{ ...stream, candidateSelectors: { [routed]: select } }] };
+  write.mockResolvedValueOnce({ version: 1, status: 'rejected', category: 'conflict', retryable: true, reason: 'fenced' });
+  const source = randomUUID();
+  const result = await executeProjectionDefinition({ ...options, definition: joined },
+    turn(source, 0, orderId, [[routed, { targets: ['A'], extra: 'new-order' }]]));
+  expect(result).toMatchObject({ status: 'committed' });
+  expect(select).toHaveBeenCalledTimes(1);
+  expect(load.mock.calls.map(([r]) => [r.joinedTargetDiscovery !== undefined, r.links.map(({ aggregateId }) => aggregateId)]))
+    .toEqual([[true, [orderId]], [false, [orderId, 'new-order']], [false, [orderId]], [false, [orderId]], [false, [orderId, 'new-order']]]);
+  expect((await snapshot(native, source, ['A'])).targets[0]?.state?.visits).toEqual(['routed']);
+});

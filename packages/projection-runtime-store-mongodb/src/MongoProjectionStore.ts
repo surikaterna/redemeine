@@ -61,6 +61,10 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
     return this.options.joinMembershipCollection && this.options.collection.find ? 'set-v1' : undefined;
   }
 
+  get joinedSourceCommitSnapshotCapability(): 'membership-targets-v1' | undefined {
+    return this.joinMembershipCapability ? 'membership-targets-v1' : undefined;
+  }
+
   async load(documentId: string): Promise<TState | null> {
     const row = await this.options.collection.findOne({ _id: documentId });
     return row ? row.state : null;

@@ -21,6 +21,7 @@ import type {
   ProjectionLinkRecord
 } from '../types';
 import { isMongoPhysicalCapacityError } from './mongoCapacityError';
+import { claimCandidateDocumentAbsences, removeCandidateDocumentClaims } from './sourceCommitCandidateFence';
 import {
   appendSourceCommitChange,
   isTransientSourceCommitError,
@@ -197,11 +198,15 @@ async function persistSourceCommit<TState>(
   prepared: Prepared, writeId: string
 ): Promise<CommitProjectionSourceCommitResult> {
   const setMode = request.joinMembershipFences !== undefined;
+  const absences = request.absentCandidateDocumentIds;
+  if (absences) await claimCandidateDocumentAbsences(absences, options, session, writeId);
   const documentRevisions = setMode ? await executeBatchedSourceDocuments(prepared.writes, options, Boolean(request.additionalWrites), session)
     : await executeSourceDocumentWrites(prepared.writes, options, Boolean(request.additionalWrites), session);
   const linkRevisions = setMode ? await writeMongoMemberships(request, options, session) : await writeLinks(request, options, session);
   await writeOwnProgress(request, options, session, writeId);
-  return appendSourceCommitChange(request, committed(request, documentRevisions, linkRevisions), options.changeCollection, session, writeId);
+  const result = await appendSourceCommitChange(request, committed(request, documentRevisions, linkRevisions), options.changeCollection, session, writeId);
+  if (absences) await removeCandidateDocumentClaims(absences, options, session, writeId);
+  return result;
 }
 
 function canWriteSingle<TState>(request: CommitProjectionSourceCommitRequest<TState>, proof: NativeSourceSnapshot<TState>): boolean {

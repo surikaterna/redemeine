@@ -1,5 +1,5 @@
 import type { ProjectionSourceCommit } from './sourceCommit';
-import { assertJoinIdentifier, type ProjectionJoinMembership, type ProjectionJoinMembershipFence, validateJoinMembershipFences } from './joinMembership';
+import { assertJoinIdentifier, JoinTurnBudget, type ProjectionJoinMembership, type ProjectionJoinMembershipFence, validateJoinMembershipFences } from './joinMembership';
 import type { ProjectionUuidBase64Url22 } from './uuidCodec';
 import {
   type ProjectionChangesAppend,
@@ -83,6 +83,8 @@ export interface CommitProjectionSourceCommitRequest<TState = unknown> {
   stagedLinks: readonly ProjectionSourceCommitLink[];
   /** Set-v1 replaces scalar links; includes unchanged and absent observations. */
   joinMembershipFences?: readonly ProjectionJoinMembershipFence[];
+  /** Joined candidates omitted because they were absent; must remain absent through the atomic write. */
+  absentCandidateDocumentIds?: readonly string[];
   progress: ProjectionSourceCommitProgress;
   additionalWrites?: readonly [ProjectionChangesAppend];
   /** Enables strict state diagnostics even for an internally captured request. */
@@ -122,6 +124,8 @@ export interface ProjectionSourceCommitStorePort<TState = unknown> {
   readonly sourceCommitSnapshotCapability?: 'revision-cas-v1' | undefined;
   /** Set snapshots must observe target presence and routing membership at one coherent read point. */
   readonly joinMembershipCapability?: 'set-v1' | undefined;
+  /** Native set snapshots can derive the target set from memberships and precomputed event targets. */
+  readonly joinedSourceCommitSnapshotCapability?: 'membership-targets-v1' | undefined;
   loadProjectionSourceCommitSnapshot(
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>>;
@@ -134,7 +138,7 @@ export interface ProjectionSourceCommitStorePort<TState = unknown> {
 export function validateCommitProjectionSourceCommitRelationships<TState>(
   request: CommitProjectionSourceCommitRequest<TState>
 ): string | null {
-  const allowed = ['version', 'mode', 'projectionName', 'projectionGeneration', 'commit', 'finalDocuments', 'stagedLinks', 'progress', 'additionalWrites', 'validateStateChanges', 'joinMembershipFences'];
+  const allowed = ['version', 'mode', 'projectionName', 'projectionGeneration', 'commit', 'finalDocuments', 'stagedLinks', 'progress', 'additionalWrites', 'validateStateChanges', 'joinMembershipFences', 'absentCandidateDocumentIds'];
   if (Object.keys(request).some((key) => !allowed.includes(key))) return 'unsupported source commit request fields';
   if (request.validateStateChanges !== undefined && request.validateStateChanges !== true) return 'invalid state validation flag';
   if (request.joinMembershipFences !== undefined) {
@@ -149,7 +153,7 @@ export function validateCommitProjectionSourceCommitRelationships<TState>(
     const invalid = validateJoinMembershipFences(request.joinMembershipFences, request);
     if (invalid) return invalid;
   }
-  const malformedAppend = validateProjectionChangesAppend(request);
+  const malformedAppend = validateCandidateAbsences(request) ?? validateProjectionChangesAppend(request);
   if (malformedAppend) return malformedAppend;
   if (request.progress.strategy === 'own_record' && request.progress.source.baselineSequence !== undefined) {
     const source = request.progress.source;
@@ -169,6 +173,25 @@ export function validateCommitProjectionSourceCommitRelationships<TState>(
   if (documentSet.size !== progressSet.size) return 'in-document progress targets must exactly match final document targets';
   for (const targetId of documentSet) {
     if (!progressSet.has(targetId)) return 'in-document progress targets must exactly match final document targets';
+  }
+  return null;
+}
+
+function validateCandidateAbsences(request: CommitProjectionSourceCommitRequest): string | null {
+  const ids = request.absentCandidateDocumentIds;
+  if (ids === undefined) return null;
+  if (!request.joinMembershipFences || !Array.isArray(ids) || !ids.length) return 'Invalid joined candidate absence fences.';
+  const seen = new Set(request.finalDocuments.map(({ targetDocumentId }) => targetDocumentId));
+  const budget = new JoinTurnBudget();
+  try {
+    budget.assertEntriesAvailable(ids.length);
+    for (const id of ids) {
+      budget.add(id);
+      if (seen.has(id)) return 'Duplicate or written joined candidate absence fence.';
+      seen.add(id);
+    }
+  } catch (error) {
+    return error instanceof Error ? error.message : 'Invalid joined candidate absence fence.';
   }
   return null;
 }
@@ -200,6 +223,8 @@ export interface LoadProjectionSourceCommitSnapshotRequest {
   changeIdentity?: ProjectionChangesSourceIdentity;
   /** Only set when the store advertises revision-cas-v1. Exact replays still require receipt verification. */
   prepareSourceCommit?: boolean;
+  /** With membership-targets-v1 and set-v1: derive targets from these IDs and every requested membership row. */
+  joinedTargetDiscovery?: { eventTargetDocumentIds: readonly string[]; commitSequence: number };
 }
 
 export interface ProjectionSourceCommitSnapshot<TState = unknown> {

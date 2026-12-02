@@ -22,7 +22,7 @@ import {
 import type { ProjectionCommitDefinitionInput as ProjectionCommitDefinition, ProjectionDefinitionCommitOutcome } from './commitCoordinatorContracts';
 import { linksByKey, planSetRouting, routeEvent, routingLinkRequests, type SetRoutingEntry } from './projectionCommitRouting';
 import { reduceProjectionSourceCommit, type ProjectionReductionResult, type ProjectionStateValidation } from './projectionCommitReducer';
-import type { ProjectionLaneScheduler } from './targetLaneScheduler';
+import { canReuseProjectionRead, observeProjectionLanes, type ProjectionLaneScheduler } from './targetLaneScheduler';
 import { collectSetTargets, observedMemberships } from './joinMembershipReduction';
 import {
   checkDeferredReceipt, exactReceipt, failed, hasNativeSnapshots, loadFailure, loadSnapshot,
@@ -30,6 +30,8 @@ import {
 } from './projectionDefinitionSnapshot';
 
 type SetPlan<T> = readonly (SetRoutingEntry<T> | null)[];
+type DiscoveredSnapshot<TState> = { snapshot: ProjectionSourceCommitSnapshot<TState>; stamp: number | undefined };
+type PreplannedSet<T> = { plan: SetPlan<T>; ids: readonly string[] } | { error: unknown };
 
 export interface ProjectionDefinitionExecutorOptions<TState> {
   definition: ProjectionCommitDefinition<TState>;
@@ -171,14 +173,18 @@ async function executeAttempt<TState>(
   attempt: number,
   setPlan: SetPlan<TState> | undefined,
   confirmCapacity: boolean,
-  expandedLinks: boolean
+  expandedLinks: boolean,
+  discovered?: DiscoveredSnapshot<TState>
 ): Promise<AttemptResult<TState>> {
   const keys = [...targets].map((target) => laneKey(options.definition.name, options.generation, target));
+  // Discovery cannot wait for lanes inside Mongo's retry callback. Discard its optimistic view if
+  // lane traffic during discovery could have put an earlier local write ahead of this turn.
+  const reusable = discovered && canReuseProjectionRead(options.lanes, discovered.stamp, keys) ? discovered.snapshot : undefined;
   return options.lanes.run(keys, async () => {
     const native = hasNativeSnapshots(options) && !confirmCapacity;
     let snapshot: ProjectionSourceCommitSnapshot<TState>;
     try {
-      snapshot = await loadSnapshot(options, commit, [...targets].sort(), links, native ? 'turn' : 'legacy');
+      snapshot = reusable ?? await loadSnapshot(options, commit, [...targets].sort(), links, native ? 'turn' : 'legacy');
     } catch (error) {
       if (error instanceof ProjectionJoinCapacityError) return capacityRejection(options, commit, error.message, attempt, confirmCapacity,
         expandedLinks && error instanceof ProjectionJoinMembershipResultCapacityError);
@@ -271,16 +277,18 @@ export async function executeProjectionDefinition<TState>(
   const native = hasNativeSnapshots(options);
   const lookupEarly = recordsReliableReceipt(options)
     && (options.alreadyCovered || commit.commitSequence <= (options.baselineSequence ?? -1));
-  let initial: ProjectionSourceCommitSnapshot<TState> = { targets: [], links: [], ownRecordSequence: null };
+  const deriveTargets = native && setMode && links.length > 0 && !lookupEarly && !options.alreadyCovered
+    && options.store.joinedSourceCommitSnapshotCapability === 'membership-targets-v1';
+  let initial: Awaited<ReturnType<typeof loadInitialSnapshot<TState>>> = {
+    snapshot: { targets: [], links: [], ownRecordSequence: null }
+  };
   let confirmCapacity = false;
   try { if (setMode) checkLinkBudget(links, options.definition.name, options.generation); } catch (error) {
     return failed('terminal', (error as Error).message, 0);
   }
+  const preplanned = deriveTargets ? preplanSetRouting(options, commit) : undefined;
   try {
-    if (!native) initial = await loadSnapshot(options, commit, [], links);
-    else if (lookupEarly) initial = await loadSnapshot(options, commit, [], [], 'receipt');
-    else if (setMode) initial = await loadSnapshot(options, commit, [], links, 'turn');
-    else if (links.length) initial = await loadSnapshot(options, commit, [], links, 'discovery');
+    initial = await loadInitialSnapshot(options, commit, links, { native, lookupEarly, setMode, preplanned });
   } catch (error) {
     if (error instanceof ProjectionJoinCapacityError) {
       const result = await capacityRejection(options, commit, error.message, 0, false);
@@ -291,14 +299,15 @@ export async function executeProjectionDefinition<TState>(
       return loadFailure(error, 0);
     }
   }
-  const replay = confirmCapacity ? undefined : replayOutcome(options, commit, initial, 0, native && !lookupEarly);
+  const replay = confirmCapacity ? undefined : replayOutcome(options, commit, initial.snapshot, 0, native && !lookupEarly);
   if (replay) return replay;
   let setPlan: SetPlan<TState> | undefined;
   let targets = new Set<string>();
   try {
-    setPlan = setMode ? planSetRouting(options.definition, commit.events) : undefined;
-    if (!confirmCapacity) targets = setPlan ? collectSetTargets(setPlan, setMemberships(initial, links))
-      : new Set(provisionalTargets(options.definition, commit, initial));
+    if (preplanned && 'error' in preplanned) throw preplanned.error;
+    setPlan = preplanned?.plan ?? (setMode ? planSetRouting(options.definition, commit.events) : undefined);
+    if (!confirmCapacity) targets = setPlan ? collectSetTargets(setPlan, setMemberships(initial.snapshot, links))
+      : new Set(provisionalTargets(options.definition, commit, initial.snapshot));
   } catch (error) {
     if (setPlan && error instanceof ProjectionJoinCapacityError) {
       const result = await capacityRejection(options, commit, error.message, 0, false);
@@ -310,18 +319,47 @@ export async function executeProjectionDefinition<TState>(
         ?? failed('terminal', error instanceof Error ? error.message : 'projection routing failed', 0);
     }
   }
-  return executeWithRetries(options, commit, targets, links, setPlan, confirmCapacity);
+  return executeWithRetries(options, commit, targets, links, setPlan, confirmCapacity, initial.discovered);
+}
+
+async function loadInitialSnapshot<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
+  links: ReturnType<typeof routingLinkRequests>, settings: { native: boolean; lookupEarly: boolean; setMode: boolean;
+    preplanned: PreplannedSet<TState> | undefined }
+): Promise<{ snapshot: ProjectionSourceCommitSnapshot<TState>; discovered?: DiscoveredSnapshot<TState> }> {
+  const { native, lookupEarly, setMode, preplanned } = settings;
+  if (!native) return { snapshot: await loadSnapshot(options, commit, [], links) };
+  if (lookupEarly) return { snapshot: await loadSnapshot(options, commit, [], [], 'receipt') };
+  if (preplanned && 'plan' in preplanned) {
+    const stamp = observeProjectionLanes(options.lanes);
+    const snapshot = await loadSnapshot(options, commit, [], links, 'turn', preplanned.ids);
+    return { snapshot, discovered: { stamp, snapshot } };
+  }
+  if (setMode) return { snapshot: await loadSnapshot(options, commit, [], links, 'turn') };
+  if (links.length) return { snapshot: await loadSnapshot(options, commit, [], links, 'discovery') };
+  return { snapshot: { targets: [], links: [], ownRecordSequence: null } };
+}
+
+function preplanSetRouting<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit): PreplannedSet<TState> {
+  try {
+    const plan = planSetRouting(options.definition, commit.events);
+    const ids = [...new Set(plan.flatMap((entry) => entry?.initialTargets ?? []))];
+    return { plan, ids };
+  } catch (error) {
+    // Let the compatibility discovery verify replay before exposing a selector error.
+    return { error };
+  }
 }
 
 async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
   targets: Set<string>, initialLinks: ReturnType<typeof routingLinkRequests>, setPlan: SetPlan<TState> | undefined,
-  confirmCapacity: boolean): Promise<ProjectionDefinitionCommitOutcome> {
+  confirmCapacity: boolean, discovered?: DiscoveredSnapshot<TState>): Promise<ProjectionDefinitionCommitOutcome> {
   let links = initialLinks;
   const expansionBudget = (commit.events.length * 2) + 2;
   let maxAttempts = options.maxConflictRetries + expansionBudget;
   let conflicts = 0;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    let outcome = await executeAttempt(options, commit, targets, links, attempt, setPlan, confirmCapacity, links.length > initialLinks.length);
+    let outcome = await executeAttempt(options, commit, targets, links, attempt, setPlan, confirmCapacity,
+      links.length > initialLinks.length, attempt === 1 && !confirmCapacity ? discovered : undefined);
     if (outcome.kind === 'retarget') {
       targets = outcome.targets;
       continue;
