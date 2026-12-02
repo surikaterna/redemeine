@@ -102,7 +102,7 @@ async function readDiscoveredSourceSnapshot<TState>(
   return {
     snapshot: { targets: entries.map(([id, row]) => documentTarget(id, row)), links: [], joinMemberships, ownRecordSequence,
       joinCandidateAbsenceCapability: 'atomic-absence-v1',
-      joinedDocumentIdentityCapability: 'original-incarnation-v1',
+      joinedCommitEvidenceCapability: 'required-original-v1',
       ...(changeReceipt ? { changeReceipt } : {}) },
     rows: new Map(entries),
     ...(ownRecord?.v2WriteId !== undefined ? { ownWriteId: ownRecord.v2WriteId } : {})
@@ -141,7 +141,7 @@ export async function readMongoSourceSnapshot<TState>(
   const targets = entries.map(([id, row]) => documentTarget(id, row));
   const snapshot = { targets, links, ownRecordSequence: ownRecord?.commitSequence ?? null,
     ...(joinMemberships ? { joinMemberships, joinCandidateAbsenceCapability: 'atomic-absence-v1' as const,
-      joinedDocumentIdentityCapability: 'original-incarnation-v1' as const } : {}) };
+      joinedCommitEvidenceCapability: 'required-original-v1' as const } : {}) };
   const changeReceipt = needsReceipt(request, snapshot) ? await readSnapshotChangeReceipt(request, options.changeCollection, session) : undefined;
   return { snapshot: { ...snapshot, ...(changeReceipt ? { changeReceipt } : {}) }, rows: new Map(entries),
     ...(ownRecord?.v2WriteId !== undefined ? { ownWriteId: ownRecord.v2WriteId } : {}) };

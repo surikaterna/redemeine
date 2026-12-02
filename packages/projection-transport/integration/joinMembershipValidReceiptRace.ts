@@ -15,7 +15,7 @@ function observeAttempt(store: Store, compatibility: boolean, intervene: () => P
     ...(compatibility ? {} : { sourceCommitSnapshotCapability: store.sourceCommitSnapshotCapability }),
     async loadProjectionSourceCommitSnapshot(request) {
       const observed = await store.loadProjectionSourceCommitSnapshot(request);
-      original = !compatibility || observed.joinedDocumentIdentityCapability === 'original-incarnation-v1' ? observed : undefined;
+      original = !compatibility || observed.joinedCommitEvidenceCapability === 'required-original-v1' ? observed : undefined;
       return observed;
     },
     async commitProjectionSourceCommit(request, observed) {

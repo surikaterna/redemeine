@@ -327,7 +327,28 @@ async function checkSidecarReadiness(db: Db, client: MongoClient) {
   assert.deepEqual(await sidecar.findOne({ _id: key }), before, 'restart must not rotate an existing fence');
 }
 
+async function checkJoinedEvidenceContract(db: Db, client: MongoClient) {
+  const plan = request('evidence_contract', 'left', 'A', 'B');
+  const { store, options, views } = fixture(db, client, plan.projectionName);
+  const original = await load(store, plan, ['A', 'B'], true);
+  assert.equal(original.joinedCommitEvidenceCapability, 'required-original-v1');
+  const witnessed = seal({ ...plan, mode: 'atomic-all-joined-witnessed' }, original, true);
+  const { joinedCommitEvidenceCapability: _, ...detached } = structuredClone(original);
+  for (const evidence of [undefined, detached]) {
+    const rejected = await store.commitProjectionSourceCommit(witnessed, evidence);
+    assert(rejected.status === 'rejected' && rejected.category === 'terminal' && /original snapshot/.test(rejected.reason), JSON.stringify(rejected));
+    assert.equal(await views.countDocuments(), 0);
+    assert.equal(await options.joinMembershipCollection.countDocuments(), 0);
+    assert.equal(await options.dedupeCollection.countDocuments(), 0);
+    assert.equal(await options.changeCollection.countDocuments(), 0);
+  }
+  const accepted = await store.commitProjectionSourceCommit(witnessed, original);
+  assert.equal(accepted.status, 'committed', JSON.stringify(accepted));
+  assert.equal(await options.dedupeCollection.countDocuments(), 1);
+}
+
 export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoClient) {
+  await checkJoinedEvidenceContract(db, client);
   await checkSidecarReadiness(db, client);
   await checkDiscoveryRetry(db, client);
   await checkCoherentDiscovery(db, client);
@@ -337,7 +358,7 @@ export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoCli
   await checkCandidateReplaced(db, client, true);
   await checkViewSchemaAndWatch(db, client);
   await checkLegacyPresenceWriterPaths(db, client);
-  return { sidecarReadiness: 'passed', discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
+  return { joinedEvidenceContract: 'passed', sidecarReadiness: 'passed', discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
     viewSchemaUniqueAndRawWatch: 'passed', legacyPresenceWriterPaths: 'passed', preparedVsFallbackNegativeWriteSkew: [
     await checkWriteSkew(db, client, false), await checkWriteSkew(db, client, true)
   ] };

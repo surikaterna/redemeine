@@ -75,7 +75,8 @@ export type ProjectionSourceCommitProgress =
 
 export interface CommitProjectionSourceCommitRequest<TState = unknown> {
   version: 1;
-  mode: 'atomic-all';
+  /** Coordinator-managed set turns require the originating store's exact read snapshot at commit. */
+  mode: 'atomic-all' | 'atomic-all-joined-witnessed';
   projectionName: string;
   projectionGeneration: string;
   commit: ProjectionSourceCommit;
@@ -129,6 +130,7 @@ export interface ProjectionSourceCommitStorePort<TState = unknown> {
   loadProjectionSourceCommitSnapshot(
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>>;
+  /** Witnessed mode requires the exact original snapshot; omission must never select raw commit behavior. */
   commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>,
     snapshot?: ProjectionSourceCommitSnapshot<TState>
@@ -140,6 +142,8 @@ export function validateCommitProjectionSourceCommitRelationships<TState>(
 ): string | null {
   const allowed = ['version', 'mode', 'projectionName', 'projectionGeneration', 'commit', 'finalDocuments', 'stagedLinks', 'progress', 'additionalWrites', 'validateStateChanges', 'joinMembershipFences', 'absentCandidateDocumentIds'];
   if (Object.keys(request).some((key) => !allowed.includes(key))) return 'unsupported source commit request fields';
+  if (request.mode !== 'atomic-all' && request.mode !== 'atomic-all-joined-witnessed') return 'unsupported source commit mode';
+  if (request.mode === 'atomic-all-joined-witnessed' && request.joinMembershipFences === undefined) return 'Witnessed commits require set-v1 membership fences.';
   if (request.validateStateChanges !== undefined && request.validateStateChanges !== true) return 'invalid state validation flag';
   if (request.joinMembershipFences !== undefined) {
     if (request.stagedLinks.length || request.progress.strategy === 'in_document') return 'Join membership sets cannot use scalar links or in_document.';
@@ -233,8 +237,8 @@ export interface ProjectionSourceCommitSnapshot<TState = unknown> {
   joinMemberships?: readonly ProjectionJoinMembership[];
   /** The originating adapter participates in atomic candidate absence fencing, including on fallback commits. */
   joinCandidateAbsenceCapability?: 'atomic-absence-v1';
-  /** Forward this original set snapshot at commit, even when optimized capture is disabled. */
-  joinedDocumentIdentityCapability?: 'original-incarnation-v1';
+  /** The store enforces original read evidence for atomic-all-joined-witnessed commits. */
+  joinedCommitEvidenceCapability?: 'required-original-v1';
   ownRecordSequence: number | null;
   changeReceipt?: ProjectionChangesReceiptStatus;
 }

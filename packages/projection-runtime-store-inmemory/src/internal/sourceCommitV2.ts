@@ -290,7 +290,7 @@ export const commitV2 = <TState>(
   request: CommitProjectionSourceCommitRequest<TState>,
   documents: Map<string, StoredDocument<TState>>,
   current: V2State,
-  allowCapture = false
+  allowCapture = false, checkOriginal?: () => boolean
 ): { result: CommitProjectionSourceCommitResult; documents?: Map<string, StoredDocument<TState>>; state?: V2State } => {
   const malformed = validateCommitProjectionSourceCommitRelationships(request);
   if (malformed) return { result: rejectMalformed(malformed) };
@@ -304,6 +304,7 @@ export const commitV2 = <TState>(
         : rejectMalformed('projection change source commit or collection identity mismatch') };
     }
   }
+  if (checkOriginal && !checkOriginal()) return { result: reject('projection source snapshot changed') };
   const failure = validateDocuments(request, current, documents) ?? validateLinks(request, current) ?? validateProgress(request, current);
   const patchCheck = request.validateStateChanges || request.additionalWrites || request.finalDocuments.some(({ statePatch }) => statePatch?.kind === 'ordered')
     ? validateChangeSnapshot(request, documents, current, failure === null, allowCapture) : {};
@@ -324,7 +325,6 @@ export const commitV2 = <TState>(
   if (change) current.changes.set(change.resumeToken, structuredClone(result));
   return { documents: appliedDocuments.documents, state, result };
 };
-
 export const deleteV2TargetMetadata = (state: V2State, targetDocumentId: string): void => {
   for (const [key, metadata] of state.documentMetadata) {
     if (metadata.targetDocumentId === targetDocumentId) state.documentMetadata.delete(key);

@@ -156,7 +156,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
     if (malformed) return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: malformed };
     const candidate = snapshot && this.sourceSnapshots.get(snapshot);
     const original = candidate && matchesSourceSnapshot(request, candidate);
-    if (snapshot?.joinedDocumentIdentityCapability && !original) {
+    if (!original && (request.mode === 'atomic-all-joined-witnessed' || snapshot?.joinedCommitEvidenceCapability)) {
       return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: 'Joined commit requires the original snapshot from this store.' };
     }
     const writeId = randomUUID();

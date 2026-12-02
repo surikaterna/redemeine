@@ -311,7 +311,8 @@ function createRequest<TState>(
       ...(document.legacyOriginal ? { legacyOriginal: document.legacyOriginal } : {}) };
   });
   return sealProjectionCaptureRequest({
-    version: 1, mode: 'atomic-all', projectionName: definition.name, projectionGeneration: generation,
+    version: 1, mode: reduction.memberships ? 'atomic-all-joined-witnessed' : 'atomic-all',
+    projectionName: definition.name, projectionGeneration: generation,
     commit, finalDocuments, stagedLinks: [...reduction.stagedLinks.values()],
     ...(reduction.memberships ? { joinMembershipFences: membershipFences(
       [...reduction.membershipReads].sort().map((key) => reduction.memberships!.rows.get(key)!)) } : {}),

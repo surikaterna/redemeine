@@ -31,7 +31,6 @@ import {
 
 type SetPlan<T> = readonly (SetRoutingEntry<T> | null)[];
 type DiscoveredSnapshot<TState> = { snapshot: ProjectionSourceCommitSnapshot<TState>; stamp: number | undefined };
-
 export interface ProjectionDefinitionExecutorOptions<TState> {
   definition: ProjectionCommitDefinition<TState>;
   generation: string;
@@ -198,6 +197,8 @@ async function executeAttempt<TState>(
     }
     const replay = replayOutcome(options, commit, snapshot, attempt, native);
     if (replay) return { kind: 'done', outcome: replay };
+    if (setPlan && snapshot.joinedCommitEvidenceCapability !== 'required-original-v1') return { kind: 'done', outcome:
+      await checkDeferredReceipt(options, commit, attempt) ?? failed('terminal', 'Store does not support required joined commit evidence.', attempt) };
     return reduceAttempt(options, commit, snapshot, targets, links, { attempt, setPlan, confirmCapacity, native, expandedLinks });
   });
 }
@@ -244,8 +245,7 @@ async function reduceAttempt<TState>(
     return { kind: 'done', outcome: await checkDeferredReceipt(options, commit, attempt)
       ?? failed('terminal', 'Legacy in-document cutover forbids fanout or link mutation.', attempt) };
   }
-  const witnessed = native || snapshot.joinedDocumentIdentityCapability === 'original-incarnation-v1';
-  const result = await commitReduction(options, commit, reduction, attempt, witnessed ? snapshot : undefined);
+  const result = await commitReduction(options, commit, reduction, attempt, native || setPlan ? snapshot : undefined);
   if (setPlan && result.kind === 'done' && result.outcome.status === 'terminal' && result.outcome.reason === JOIN_MEMBERSHIP_FENCE_CAPACITY) {
     return capacityRejection(options, commit, result.outcome.reason, attempt, confirmCapacity);
   }

@@ -11,6 +11,7 @@ import type {
   ProjectionStoreCommitAtomicManyRequest
 } from '@redemeine/projection-runtime-core';
 import { executeCommitAtomicMany } from './internal/commitAtomicMany';
+import { matchesJoinedCommit, observeJoinedCommit, type JoinedCommitEvidence } from './internal/joinedCommitEvidence';
 import type { StoredDocument } from './internal/storedDocument';
 import {
   collectWarnings,
@@ -34,6 +35,7 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
   private dedupe = new Map<string, Checkpoint>();
   private v2 = createV2State();
   private readonly emittedWarnings = new Set<string>();
+  private readonly joinedEvidence = new WeakMap<ProjectionSourceCommitSnapshot<TState>, JoinedCommitEvidence<TState>>();
 
   constructor(private readonly options: { onDedupeWarning?: (warning: ProjectionDedupeWarning) => void } = {}) {}
 
@@ -75,14 +77,25 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
   async loadProjectionSourceCommitSnapshot(
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>> {
-    return loadV2Snapshot(request, this.documents, this.v2);
+    const snapshot = loadV2Snapshot(request, this.documents, this.v2);
+    if (request.joinMembership) {
+      snapshot.joinedCommitEvidenceCapability = 'required-original-v1';
+      this.joinedEvidence.set(snapshot, observeJoinedCommit(request, snapshot, this.documents));
+    }
+    return snapshot;
   }
 
   async commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>,
     snapshot?: ProjectionSourceCommitSnapshot<TState>
   ): Promise<CommitProjectionSourceCommitResult> {
-    const execution = commitV2(request, this.documents, this.v2, snapshot !== undefined);
+    const witnessed = request.mode === 'atomic-all-joined-witnessed';
+    const original = witnessed && snapshot ? this.joinedEvidence.get(snapshot) : undefined;
+    if (witnessed && (!original || !matchesJoinedCommit(request, original))) {
+      return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: 'Joined commit requires the original snapshot from this store.' };
+    }
+    const unchanged = original && (() => request.finalDocuments.every(({ targetDocumentId: id }) => original.targets.get(id) === this.documents.get(id)));
+    const execution = commitV2(request, this.documents, this.v2, witnessed ? original?.scope.prepareSourceCommit : snapshot !== undefined, unchanged);
     if (!execution.documents || !execution.state) return execution.result;
     this.documents = execution.documents;
     this.v2 = execution.state;

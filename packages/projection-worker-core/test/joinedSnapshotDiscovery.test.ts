@@ -125,3 +125,32 @@ test('a set-v1 store without negotiated absence support cannot receive an unsafe
   expect(result).toMatchObject({ status: 'terminal', reason: 'Store cannot fence joined candidate document absences.' });
   expect(write).not.toHaveBeenCalled();
 });
+
+test.each([true, false])('joined forwarding requires the original snapshot, forwarded=%s', async (forward) => {
+  const { options, load, native, write } = fixture();
+  write.mockImplementation((request, observed) => native.commitProjectionSourceCommit(request, forward ? observed : undefined));
+  const source = randomUUID();
+  const result = await executeProjectionDefinition({ ...options, projectionChanges: 'views' },
+    turn(source, 0, orderId, [[routed, { targets: ['A'], to: 'A' }]]));
+  expect(result).toMatchObject(forward ? { status: 'committed' }
+    : { status: 'terminal', reason: 'Joined commit requires the original snapshot from this store.' });
+  expect(write.mock.calls[0]?.[0].mode).toBe('atomic-all-joined-witnessed');
+  expect(write.mock.calls[0]?.[1]).toBe(await load.mock.results[0]?.value);
+  const durable = await snapshot(native, source, ['A']);
+  expect(durable.ownRecordSequence).toBe(forward ? 0 : null);
+  expect(durable.targets[0]?.revision).toBe(forward ? 1 : null);
+  expect(durable.joinMemberships?.[0]?.revision).toBe(forward ? 1 : null);
+  expect(native.getProjectionChanges()).toHaveLength(Number(forward));
+});
+
+test('joined readiness requires negotiated commit evidence before invoking the writer', async () => {
+  const { execute, load, write } = fixture();
+  const original = load.getMockImplementation()!;
+  load.mockImplementation(async (request) => {
+    const { joinedCommitEvidenceCapability: _, ...legacy } = await original(request);
+    return legacy;
+  });
+  await expect(execute(turn(randomUUID(), 0, orderId, [[routed, { targets: ['A'] }]])))
+    .resolves.toMatchObject({ status: 'terminal', reason: 'Store does not support required joined commit evidence.' });
+  expect(write).not.toHaveBeenCalled();
+});
