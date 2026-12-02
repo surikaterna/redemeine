@@ -59,7 +59,13 @@ The ordinary constructor retains snapshot transactions for multi-command reads.
 `MongoGreenfieldProjectionStore.forExclusiveSerializedOwner` is the hosted composition's
 explicit contract, not a tuning option: the caller must exclude all side writers for the
 namespace set and serialize whole turns, recovery and handoffs, including awaiting
-any membership callback reads. In this composition the first joined turn in each
+any membership callback reads. The factory requires a named replica set with member
+discovery (set `replicaSet` on the client; do not enable `directConnection` or
+`loadBalanced`). With `directConnection=true`, the Node driver sends `primaryPreferred`
+even for a `primary` read, allowing a demoted primary to serve a decision. A majority
+read on that secondary is not sufficient for the hosted primary-only ACK contract,
+including on duplicates or empty routes. Invalid client options fail before admission,
+without a network probe. In this composition the first joined turn in each
 new store epoch uses a bounded primary linearizable `_id` read on a reserved engine key
 to seed the owner's causal operation time. The barrier is not used as engine data,
 does not create collections and is not run at startup. Joined routing, views, own

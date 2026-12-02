@@ -61,7 +61,11 @@ the same epoch keep the session, while a clean successor re-establishes the floo
 The joined gates inject a failed first causal barrier and a failed `_id`-only
 presence read discovered inside a callback; neither may send a write or ACK.
 An actual stepdown elects a different primary, then the original owner session
-replays without applying twice and completes the reverse membership change.
+replays without applying twice, ACKs an empty route using one primary read, and
+completes the reverse membership change. The test confirms the old endpoint is
+a secondary. With that endpoint pinned (`directConnection=true`), the service
+refuses to open: the duplicate, empty route and pending mutation all stay
+unconsumed and durable state does not change.
 After clean release, a new owner recovers the last commit offline; its barrier
 makes the read observe durable prior state without rewriting it.
 
@@ -74,11 +78,16 @@ durable atomic result, a broker redelivery and a held epoch that refuses a
 successor. The inherited direct-only before/after-majority crash checks and
 raw-store snapshot/rollback suite remain separate gates.
 
-## Measured command and byte comparison
+## Original measurement (before topology validation)
 
 The measurements use Node 24.21.0 / pnpm 11.9.0. Command orders, items and
 byte totals match across the two Mongo majors for each revision. The entries below are
 **commands/physical write items; request/reply BSON bytes per delivery**.
+
+These historical measurements pinned the wire tap to the selected primary.
+The fixed fixture uses taps for all advertised members; it translates only
+discovery replies and leaves measured application traffic unmodified. The new
+topology does not send the pinned client's `primaryPreferred` metadata.
 
 | Warm vector | Inline/off | Inline/on | Own-record/off | Own-record/on |
 |---|---|---|---|---|

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { BSON } from 'mongodb';
+import { relayHello } from './mongoWireDiscovery';
 
 type Frame = { readonly kind: string; readonly bytes: number; readonly bsonBytes: number; readonly rowBytes: number };
 type Exchange = { request: Frame; reply?: Frame };
@@ -39,7 +40,7 @@ function msgBsonBytes(message: Buffer) {
   return bytes;
 }
 
-function tap(from: Socket, to: Socket, frame: (message: Buffer) => Promise<void> | undefined) {
+function tap(from: Socket, to: Socket, frame: (message: Buffer) => Buffer | Promise<void> | undefined) {
   let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   const forward = () => {
     while (pending.length >= 16) {
@@ -49,7 +50,7 @@ function tap(from: Socket, to: Socket, frame: (message: Buffer) => Promise<void>
       const message = pending.subarray(0, length);
       pending = pending.subarray(length);
       const gate = frame(message);
-      if (gate) {
+      if (gate && !Buffer.isBuffer(gate)) {
         from.pause();
         void gate.then(() => {
           if (to.destroyed) return;
@@ -59,7 +60,7 @@ function tap(from: Socket, to: Socket, frame: (message: Buffer) => Promise<void>
         }, (error: Error) => from.destroy(error));
         return;
       }
-      to.write(message);
+      to.write(gate ?? message);
     }
   };
   from.on('data', (data: Buffer) => {
@@ -98,16 +99,15 @@ function measure(message: Buffer, request: boolean, read = false): Frame | undef
   };
 }
 
-export async function mongoWire(primary: string, beforeUpdate?: () => Promise<void> | undefined) {
-  const [, port] = primary.split(':');
-  assert(port);
+export async function mongoWire(hosts: readonly string[], beforeUpdate?: () => Promise<void> | undefined) {
   const exchanges = new Map<number, Exchange>();
   const sockets = new Set<Socket>();
   const handshakes: string[] = [];
+  const aliases = new Map<string, string>();
   let connections = 0;
-  const server = createServer((client) => {
+  const serve = (port: number, client: Socket) => {
     connections += 1;
-    const target = createConnection({ port: Number(port), host: '127.0.0.1' });
+    const target = createConnection({ port, host: '127.0.0.1' });
     sockets.add(client).add(target);
     const close = () => { client.destroy(); target.destroy(); };
     for (const socket of [client, target]) {
@@ -129,23 +129,31 @@ export async function mongoWire(primary: string, beforeUpdate?: () => Promise<vo
     });
     tap(target, client, (message) => {
       const exchange = exchanges.get(message.readInt32LE(8));
-      if (!exchange) return; // Hello and streaming hello traffic is non-application.
+      if (!exchange) return relayHello(message, aliases);
       const reply = measure(message, false, exchange.request.kind === 'find');
       assert(reply);
       exchange.reply = reply;
       return undefined;
     });
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert(address && typeof address !== 'string');
+  };
+  const servers = await Promise.all(hosts.map(async (host) => {
+    const [hostname, port] = host.split(':');
+    assert(hostname === '127.0.0.1' && port);
+    const server = createServer((client) => serve(Number(port), client));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert(address && typeof address !== 'string');
+    aliases.set(host, `127.0.0.1:${address.port}`);
+    return server;
+  }));
   return {
-    uri: `mongodb://127.0.0.1:${address.port}/?directConnection=true&replicaSet=greenfield`,
+    uri: `mongodb://${hosts.map((host) => aliases.get(host)).join(',')}/?replicaSet=greenfield`,
     exchanges, handshakes, get connections() { return connections; },
     async close() {
       for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      await Promise.all(servers.map((server) =>
+        new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))));
     }
   };
 }

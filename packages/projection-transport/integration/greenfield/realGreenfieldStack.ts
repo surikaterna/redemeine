@@ -21,7 +21,7 @@ async function main() {
   try {
     const admin = await rabbit.createConfirmChannel();
     const { version } = await mongo.db('admin').command({ buildInfo: 1 });
-    const { hosts, primary } = await mongo.db('admin').command({ hello: 1 });
+    const { hosts } = await mongo.db('admin').command({ hello: 1 });
     assert.equal(version, required('REDEMEINE_EXPECTED_MONGO_VERSION'));
     assert.equal(hosts.length, 3);
     const rabbitVersion = rabbit.connection.serverProperties.version;
@@ -31,7 +31,7 @@ async function main() {
       try { return await operation(f); } finally { await f.clean(); }
     };
     const withWire = async (label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<unknown>) => {
-      const mongoTap = await mongoWire(primary);
+      const mongoTap = await mongoWire(hosts);
       const rabbitTap = await rabbitAckProxy(required('REDEMEINE_RABBIT_URI'), false);
       try {
         const f = await fixture(mongo.db(`green_${label}`), admin, { mongo: mongoTap, rabbit: rabbitTap });
@@ -71,7 +71,8 @@ async function main() {
       warmup, measured, benchmarks, host,
       realSemantics: ['pristineStartup', 'deadLetter', 'lostAck', 'exceptionalRecovery', 'cleanPausedRecovery', 'latePublication',
         'partialDefinitions', 'drainOwnership', 'processDeathAfterMajority', 'processDeathBeforeMajority',
-        'joinedEpochFailure', 'joinedReadFailure', 'joinedLatePublication', 'joinedProcessDeath', 'joinedElectionAndHandoff']
+        'joinedEpochFailure', 'joinedReadFailure', 'joinedLatePublication', 'joinedProcessDeath', 'joinedElectionAndHandoff',
+        'rejectPinnedSecondary']
     }, null, 2)}\n`, { flag: 'wx' });
   } finally {
     await Promise.all([mongo.close(), rabbit.close()]);

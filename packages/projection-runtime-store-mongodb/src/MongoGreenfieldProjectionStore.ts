@@ -32,6 +32,12 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
    * Use the ordinary constructor for multi-command snapshot isolation.
    */
   static forExclusiveSerializedOwner(options: MongoGreenfieldProjectionStoreOptions): MongoGreenfieldProjectionStore {
+    const { directConnection, loadBalanced, replicaSet } = options.client.options;
+    // On a direct connection the driver sends primaryPreferred even for primary reads.
+    // Require replica-set discovery so a demoted member cannot serve admission reads.
+    if (directConnection || loadBalanced || !replicaSet) {
+      throw new Error('Greenfield Mongo requires replica-set discovery: specify replicaSet without directConnection=true or loadBalanced=true.');
+    }
     const store = new MongoGreenfieldProjectionStore(options);
     store.joinedEpoch = new JoinedCausalEpoch(options.client.db(options.database));
     return store;

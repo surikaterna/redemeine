@@ -34,8 +34,8 @@ export async function latePublication(f: Fixture, control: MongoClient, mode: Mo
   // Mongo 6 can block a concurrent read of an engine collection first created in this write.
   if (mode[0] === 'own_record') await f.db.createCollection('engine');
   let fault: Promise<Fault> | undefined;
-  const { primary } = await control.db('admin').command({ hello: 1 });
-  const relay = await mongoWire(primary, () => {
+  const { hosts } = await control.db('admin').command({ hello: 1 });
+  const relay = await mongoWire(hosts, () => {
     if (fault) return undefined;
     fault = pauseReplication(control);
     return fault.then(() => undefined);
@@ -156,8 +156,8 @@ export async function joinedLatePublication(f: Fixture, control: MongoClient) {
   await seedJoined(f);
   await f.db.createCollection('changes');
   let fault: Promise<Fault> | undefined;
-  const { primary } = await control.db('admin').command({ hello: 1 });
-  const relay = await mongoWire(primary, () => {
+  const { hosts } = await control.db('admin').command({ hello: 1 });
+  const relay = await mongoWire(hosts, () => {
     if (fault) return undefined;
     fault = pauseReplication(control);
     return fault.then(() => undefined);

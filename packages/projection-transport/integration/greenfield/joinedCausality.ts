@@ -76,10 +76,15 @@ async function stepDown(control: MongoClient, old: string) {
   const client = topologyClient(old);
   try {
     await client.db('admin').command({ replSetStepDown: 45, force: true, secondaryCatchUpPeriodSecs: 0 }).catch(() => undefined);
-    return await eventually(async () => {
+    const newPrimary = await eventually(async () => {
       const { primary, isWritablePrimary } = await control.db('admin').command({ hello: 1 });
       return isWritablePrimary && primary !== old ? primary as string : undefined;
     }, 'new primary for joined replay');
+    await eventually(async () => {
+      const { secondary, isWritablePrimary } = await client.db('admin').command({ hello: 1 });
+      return secondary && !isWritablePrimary ? true : undefined;
+    }, 'original primary is now a secondary');
+    return newPrimary;
   } finally {
     await client.close();
   }
@@ -93,6 +98,7 @@ export async function joinedElectionAndHandoff(f: Fixture, control: MongoClient)
   });
   const first = wire(0, 'amended', { targets: ['A', 'C'] });
   const second = wire(1, 'amended', { targets: ['A', 'B'] });
+  const empty = wire(0, 'bump', {}, false, 'unbound-order');
   const expected = gates(joinedMode);
   await service.start();
   await receive(f, first, [epochFence, ...expected.sailing]);
@@ -100,6 +106,8 @@ export async function joinedElectionAndHandoff(f: Fixture, control: MongoClient)
   const newPrimary = await stepDown(control, original.address);
   commands.length = 0;
   await receive(f, first, expected.duplicateSailing);
+  await receive(f, empty, expected.empty);
+  await joinedState(f, ['A', 'C'], 1);
   await receive(f, second, expected.sailing);
   assert(commands.every(({ address }) => address === newPrimary));
   for (const { commandName, command } of commands) {
@@ -110,7 +118,28 @@ export async function joinedElectionAndHandoff(f: Fixture, control: MongoClient)
   await joinedState(f, ['A', 'B'], 2);
   await service.shutdown();
   f.trace.drain();
+  await rejectPinnedSecondary(f, original.address, [second, empty, wire(2, 'amended', { targets: ['A', 'C'] })]);
   await handoffRecovery(f, second);
+}
+
+async function rejectPinnedSecondary(f: Fixture, secondary: string, messages: readonly ReturnType<typeof wire>[]) {
+  for (const message of messages) await f.publish(message);
+  const direct = `mongodb://${secondary}/?replicaSet=greenfield&directConnection=true`;
+  await assert.rejects(f.open([joinedRegistration], { mongoUri: direct }), /requires replica-set discovery/);
+  // Neither a duplicate, an empty route nor a would-be write even reached a consumer.
+  const queue = await f.rabbit.checkQueue(f.queue);
+  assert.equal(queue.consumerCount, 0);
+  assert.equal(queue.messageCount, messages.length);
+  for (const message of messages) {
+    const delivery = await f.rabbit.get(f.queue, { noAck: false });
+    assert(delivery && !delivery.fields.redelivered);
+    assert.deepEqual(delivery.content, message.body);
+    f.rabbit.ack(delivery);
+  }
+  assert.deepEqual(f.trace.drain(), []);
+  assert.deepEqual(f.trace.settled, []);
+  await joinedState(f, ['A', 'B'], 2);
+  await f.mark(false);
 }
 
 async function handoffRecovery(f: Fixture, message: ReturnType<typeof wire>) {

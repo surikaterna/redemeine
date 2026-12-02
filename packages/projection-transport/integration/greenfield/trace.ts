@@ -59,9 +59,7 @@ function commandEvidence(capture: Capture, db: string, writeSeen: boolean, wire?
   }
   if (commandName === 'find' && command.autocommit !== false) {
     assert.equal(command.readConcern.level, roles.epoch ? 'linearizable' : 'majority');
-    // The pinned wire relay uses directConnection; the driver sends primaryPreferred
-    // in the single-server topology. The real election gate uses replica-set selection.
-    assert.equal(command.$readPreference?.mode ?? 'primary', wire ? 'primaryPreferred' : 'primary');
+    assert.equal(command.$readPreference?.mode ?? 'primary', 'primary');
   }
   const viewFind = collection.startsWith('views') && commandName === 'find' && !command.projection;
   const exchange = wire?.exchanges.get(requestId);
