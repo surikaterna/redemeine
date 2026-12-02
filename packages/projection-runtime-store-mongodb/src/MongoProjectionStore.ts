@@ -14,6 +14,7 @@ import type { Checkpoint, IProjectionStore, ProjectionStoreAtomicManyResult, Pro
 import { commitAtomicMany } from './store/commitAtomicMany';
 import { buildDocumentWriteOperation } from './store/documentWriteOperationBuilder';
 import { persistCommitAtomicWithBulkWrite } from './store/persistCommitAtomicWithBulkWrite';
+import { joinedDocumentFence, withJoinedPresenceFence, type JoinedDocumentFence } from './store/sourceCommitCandidateFence';
 import { isUnknownSourceCommitOutcome, readSourceCommitChange } from './store/sourceCommitChanges';
 import { ensureSourceCommitStoreReady } from './store/sourceCommitReadiness';
 import { reconcileSetSourceCommit } from './store/sourceCommitReconciliation';
@@ -25,9 +26,7 @@ import type { MongoPatchPlanTelemetryEvent, MongoProjectionStoreOptions } from '
 
 const defaultNow = (): string => new Date().toISOString();
 
-/**
- * Mongo-backed projection store adapter with transaction-backed atomicity.
- */
+/** Mongo-backed projection store adapter with transaction-backed atomicity. */
 export class MongoProjectionStore<TState = unknown> implements IProjectionStore<TState> {
   private readonly now: () => string;
   private readonly patchPlanTelemetry: ((event: MongoPatchPlanTelemetryEvent) => void) | undefined;
@@ -39,6 +38,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   private sourceCommitReadiness: Promise<void> | undefined;
   private readonly sourceSnapshots = new WeakMap<ProjectionSourceCommitSnapshot<TState>, NativeSourceSnapshot<TState>>();
   private readonly emittedDedupeWarnings = new Set<string>();
+  private readonly documentFence: JoinedDocumentFence | undefined;
 
   constructor(private readonly options: MongoProjectionStoreOptions<TState>) {
     const membership = options.joinMembershipCollection;
@@ -49,6 +49,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
     this.now = options.now ?? defaultNow;
     this.patchPlanTelemetry = options.patchPlanTelemetry;
     this.patchPlanCacheMaxEntries = options.patchPlanCacheMaxEntries ?? 512;
+    this.documentFence = joinedDocumentFence(options);
   }
 
   get projectionChangesCapability(): 'atomic-turn-receipts-v1' | undefined {
@@ -58,7 +59,11 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   readonly sourceCommitSnapshotCapability = 'revision-cas-v1' as const;
 
   get joinMembershipCapability(): 'set-v1' | undefined {
-    return this.options.joinMembershipCollection && this.options.collection.find ? 'set-v1' : undefined;
+    return this.options.joinMembershipCollection && this.options.collection.find && this.documentFence ? 'set-v1' : undefined;
+  }
+
+  get joinedSourceCommitSnapshotCapability(): 'membership-targets-v1' | undefined {
+    return this.joinMembershipCapability ? 'membership-targets-v1' : undefined;
   }
 
   async load(documentId: string): Promise<TState | null> {
@@ -67,11 +72,17 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   }
 
   async save(documentId: string, state: TState, checkpoint: Checkpoint): Promise<void> {
-    await this.saveWithSession(documentId, state, checkpoint);
+    const updatedAt = this.now();
+    const write = (session?: ClientSession) => this.saveWithSession(documentId, state, checkpoint, updatedAt, session);
+    await (this.options.joinMembershipCollection ? this.createTransactionExecutor(true)(write) : write());
   }
 
   async delete(documentId: string): Promise<void> {
-    await this.options.collection.deleteOne({ _id: documentId });
+    if (!this.options.joinMembershipCollection) {
+      await this.options.collection.deleteOne({ _id: documentId });
+      return;
+    }
+    await this.createTransactionExecutor(true)((session) => this.options.collection.deleteOne({ _id: documentId }, { session }));
   }
 
   async commitAtomic(write: {
@@ -81,7 +92,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
     cursor: Checkpoint;
     dedupe: { upserts: Array<{ key: string; checkpoint: Checkpoint }> };
   }): Promise<void> {
-    const execute = this.createTransactionExecutor();
+    const execute = this.createTransactionExecutor(true);
 
     await execute(async (session) => {
       await persistCommitAtomicWithBulkWrite(write, session, this.options, this.now);
@@ -90,7 +101,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
 
   async commitAtomicMany(request: ProjectionStoreCommitAtomicManyRequest<TState>): Promise<ProjectionStoreAtomicManyResult> {
     return commitAtomicMany({
-      execute: this.createTransactionExecutor(),
+      execute: this.createTransactionExecutor(request.writes.some((write) => write.documents.length !== 0)),
       request,
       collection: this.options.collection,
       dedupeCollection: this.options.dedupeCollection,
@@ -110,20 +121,16 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
     if (request.joinMembership && !this.joinMembershipCapability) throw new Error('Join membership sets are not configured.');
     await this.initializeProjectionSourceCommitStore();
     // Negative candidate reads and membership rows must describe the same database instant.
-    // Keep the scalar/direct snapshot path untouched.
     const read = () => request.joinMembership
       ? this.createTransactionExecutor()((session) => readMongoSourceSnapshot(request, this.options, session))
       : readMongoSourceSnapshot(request, this.options);
-    if (request.prepareSourceCommit) {
+    if (request.prepareSourceCommit || request.joinMembership) {
       const loaded = await read();
       const proof = protectSourceSnapshot(loaded, request);
-      if (proof) {
-        this.sourceSnapshots.set(loaded.snapshot, proof);
-        registerNativeProjectionCaptureSnapshot(loaded.snapshot);
-      }
+      if (proof) this.sourceSnapshots.set(loaded.snapshot, proof);
+      if (proof?.captureEligible) registerNativeProjectionCaptureSnapshot(loaded.snapshot);
       return loaded.snapshot;
     }
-    if (request.joinMembership) return (await read()).snapshot;
     if (request.changeIdentity && this.options.changeCollection) {
       if (!request.targetDocumentIds.length && !request.links.length && request.progressStrategy === 'none') {
         return (await readMongoSourceSnapshot(request, this.options)).snapshot;
@@ -134,7 +141,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   }
 
   async initializeProjectionSourceCommitStore(): Promise<void> {
-    this.sourceCommitReadiness ??= ensureSourceCommitStoreReady(this.options, this.createTransactionExecutor());
+    this.sourceCommitReadiness ??= ensureSourceCommitStoreReady(this.options, this.createTransactionExecutor(), this.documentFence);
     return this.sourceCommitReadiness;
   }
 
@@ -143,17 +150,22 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   ): Promise<CommitProjectionSourceCommitResult> {
     const malformed = validateCommitProjectionSourceCommitRelationships(request)
       ?? (request.joinMembershipFences && !this.joinMembershipCapability ? 'Join membership sets are not configured.' : null)
+      ?? (this.options.joinMembershipCollection && !this.documentFence && request.finalDocuments.some(({ expectedRevision }) => expectedRevision === null)
+        ? 'Joined document presence fencing is not configured.' : null)
       ?? (request.additionalWrites && !this.options.changeCollection ? 'projection_changes collection is not configured' : null);
-    if (malformed) {
-      return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: malformed };
+    if (malformed) return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: malformed };
+    const candidate = snapshot && this.sourceSnapshots.get(snapshot);
+    const original = candidate && matchesSourceSnapshot(request, candidate);
+    if (!original && (request.mode === 'atomic-all-joined-witnessed' || snapshot?.joinedCommitEvidenceCapability)) {
+      return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: 'Joined commit requires the original snapshot from this store.' };
     }
     const writeId = randomUUID();
     try {
       await this.initializeProjectionSourceCommitStore();
-      const candidate = snapshot && this.sourceSnapshots.get(snapshot);
-      const observed = snapshot && candidate && matchesSourceSnapshot(request, candidate)
-        ? { loaded: candidate, captures: matchNativeProjectionCaptures(request, candidate.snapshot, snapshot) } : undefined;
-      const result = await commitMongoV2(request, this.options, this.createTransactionExecutor(), writeId, observed, snapshot !== undefined);
+      const observed = snapshot && original
+        ? { loaded: candidate, captures: candidate.captureEligible ? matchNativeProjectionCaptures(request, candidate.snapshot, snapshot) : undefined }
+        : undefined;
+      const result = await commitMongoV2(request, this.options, this.createTransactionExecutor(), writeId, observed, snapshot !== undefined, this.documentFence);
       if (result.status === 'committed' && !result.replayed) {
         try {
           await this.reportDedupeWarnings(request);
@@ -183,7 +195,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
     return row ? row.checkpoint : null;
   }
 
-  private async saveWithSession(documentId: string, state: TState, checkpoint: Checkpoint, session?: ClientSession): Promise<void> {
+  private async saveWithSession(documentId: string, state: TState, checkpoint: Checkpoint, updatedAt: string, session?: ClientSession): Promise<void> {
     const updateOptions: Pick<UpdateOptions, 'upsert' | 'session'> | undefined = session
       ? withSession<Pick<UpdateOptions, 'upsert'>>({ upsert: true }, session)
       : { upsert: true };
@@ -194,20 +206,21 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
         $set: {
           state,
           checkpoint,
-          updatedAt: this.now()
+          updatedAt
         }
       },
       updateOptions
     );
   }
 
-  private createTransactionExecutor(): TransactionExecutor {
+  private createTransactionExecutor(mayChangePresence = false): TransactionExecutor {
     const transactionOptions: TransactionOptions = {
       ...this.options.transactionOptions,
       readConcern: 'snapshot',
       writeConcern: { w: 'majority' }
     };
-    return createTransactionExecutor(() => this.options.mongoClient.startSession(), transactionOptions);
+    const execute = createTransactionExecutor(() => this.options.mongoClient.startSession(), transactionOptions);
+    return withJoinedPresenceFence(execute, mayChangePresence && Boolean(this.options.joinMembershipCollection), this.documentFence);
   }
 
   private async reconcileUnknownCommit(

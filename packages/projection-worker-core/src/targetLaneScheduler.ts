@@ -5,16 +5,26 @@ export interface ProjectionLaneScheduler {
   run<T>(keys: readonly string[], operation: () => Promise<T>): Promise<T>;
 }
 
-const schedulerLanes = new WeakMap<ProjectionLaneScheduler, ReadonlyMap<string, Lane>>();
+const schedulerState = new WeakMap<ProjectionLaneScheduler, { lanes: ReadonlyMap<string, Lane>; version: number }>();
+
+export function observeProjectionLanes(scheduler: ProjectionLaneScheduler): number | undefined {
+  return schedulerState.get(scheduler)?.version;
+}
+
+export function canReuseProjectionRead(scheduler: ProjectionLaneScheduler, stamp: number | undefined, keys: readonly string[]): boolean {
+  const state = schedulerState.get(scheduler);
+  return state !== undefined && stamp === state.version && keys.every((key) => !state.lanes.has(key));
+}
 
 export function observeProjectionLaneCountForTest(scheduler: ProjectionLaneScheduler): number {
-  const lanes = schedulerLanes.get(scheduler);
-  if (!lanes) throw new Error('Unknown projection lane scheduler');
-  return lanes.size;
+  const state = schedulerState.get(scheduler);
+  if (!state) throw new Error('Unknown projection lane scheduler');
+  return state.lanes.size;
 }
 
 export function createProjectionLaneScheduler(): ProjectionLaneScheduler {
   const lanes = new Map<string, Lane>();
+  const state = { lanes, version: 0 };
   const getLane = (key: string): Lane => {
     const existing = lanes.get(key);
     if (existing) return existing;
@@ -35,6 +45,7 @@ export function createProjectionLaneScheduler(): ProjectionLaneScheduler {
   };
 
   const release = (reservations: readonly Reservation[]): void => {
+    if (reservations.length) state.version += 1;
     for (const reservation of reservations) {
       reservation.lane.pending -= 1;
       reservation.release();
@@ -47,12 +58,13 @@ export function createProjectionLaneScheduler(): ProjectionLaneScheduler {
   const scheduler: ProjectionLaneScheduler = {
     run<T>(keys: readonly string[], operation: () => Promise<T>): Promise<T> {
       const canonicalKeys = [...new Set(keys)].sort();
+      if (canonicalKeys.length) state.version += 1;
       const reservations = canonicalKeys.map(reserve);
       return Promise.all(reservations.map((reservation) => reservation.previous))
         .then(operation)
         .finally(() => release(reservations));
     }
   };
-  schedulerLanes.set(scheduler, lanes);
+  schedulerState.set(scheduler, state);
   return scheduler;
 }

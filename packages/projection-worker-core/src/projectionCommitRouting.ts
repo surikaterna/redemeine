@@ -25,6 +25,18 @@ export interface SetRoutingEntry<TState> {
   readonly membershipKey?: string;
 }
 
+export type PreplannedSet<T> = { plan: readonly (SetRoutingEntry<T> | null)[]; ids: readonly string[] } | { error: unknown };
+
+export function preplanSetRouting<TState>(definition: ProjectionCommitDefinition<TState>, events: readonly ProjectionSourceEvent[]): PreplannedSet<TState> {
+  try {
+    const plan = planSetRouting(definition, events);
+    return { plan, ids: [...new Set(plan.flatMap((entry) => entry?.initialTargets ?? []))] };
+  } catch (error) {
+    // Let compatibility discovery verify replay before exposing a selector error.
+    return { error };
+  }
+}
+
 export function planSetRouting<TState>(definition: ProjectionCommitDefinition<TState>, events: readonly ProjectionSourceEvent[]):
   readonly (SetRoutingEntry<TState> | null)[] {
   const budget = new JoinTurnBudget();

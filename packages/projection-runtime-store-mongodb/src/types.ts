@@ -67,6 +67,8 @@ export type MongoProjectionChangesRecord = ProjectionChangesReceipt & {
 };
 
 export interface MongoCollectionLike<TDocument extends Document = Document> {
+  /** Required for a set-v1 view so independent adapters derive the same physical fence. */
+  readonly namespace?: string;
   findOne(filter: Record<string, unknown>, options?: FindOptions<TDocument>): Promise<TDocument | null>;
   find?: Collection<TDocument>['find'];
   updateOne(
@@ -84,7 +86,7 @@ export interface MongoCollectionLike<TDocument extends Document = Document> {
   listIndexes(): { toArray(): Promise<Array<Record<string, unknown>>> };
 }
 
-export type MongoClientLike = Pick<MongoClient, 'startSession'>;
+export type MongoClientLike = Pick<MongoClient, 'startSession'> & Partial<Pick<MongoClient, 'db'>>;
 
 export interface MongoProjectionStoreOptions<TState = unknown> {
   collection: MongoCollectionLike<ProjectionDocumentRecord<TState>>;

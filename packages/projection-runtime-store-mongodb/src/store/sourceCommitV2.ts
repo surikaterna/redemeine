@@ -21,6 +21,8 @@ import type {
   ProjectionLinkRecord
 } from '../types';
 import { isMongoPhysicalCapacityError } from './mongoCapacityError';
+import { acquireJoinedDocumentFence, duplicateOnIndex, JoinedDocumentFenceError, mongoErrorCode,
+  observedCandidateAbsence, type JoinedDocumentFence } from './sourceCommitCandidateFence';
 import {
   appendSourceCommitChange,
   isTransientSourceCommitError,
@@ -31,7 +33,8 @@ import {
 import {
   confirmSingleSourceWrite, didWrite, executeBatchedSourceDocuments, executeSourceDocumentWrites, planSourceDocumentWrites, revisionFilter
 } from './sourceCommitDocuments';
-import { linkId, ownId, readMongoSourceSnapshot, type LoadedSourceSnapshot, type NativeSourceSnapshot } from './sourceCommitSnapshot';
+import { linkId, matchesObservedFences, ownId, readMongoSourceSnapshot, type LoadedSourceSnapshot, type NativeSourceSnapshot } from './sourceCommitSnapshot';
+import { OWN_PROGRESS_INDEX } from './sourceCommitReadiness';
 import { writeMongoMemberships } from './sourceCommitMembership';
 
 const recordsEqual = (left: Readonly<Record<string, number>>, right: Readonly<Record<string, number>>): boolean => {
@@ -200,7 +203,10 @@ async function persistSourceCommit<TState>(
   const documentRevisions = setMode ? await executeBatchedSourceDocuments(prepared.writes, options, Boolean(request.additionalWrites), session)
     : await executeSourceDocumentWrites(prepared.writes, options, Boolean(request.additionalWrites), session);
   const linkRevisions = setMode ? await writeMongoMemberships(request, options, session) : await writeLinks(request, options, session);
-  await writeOwnProgress(request, options, session, writeId);
+  await writeOwnProgress(request, options, session, writeId).catch((error: unknown) => {
+    if (setMode && duplicateOnIndex(error, OWN_PROGRESS_INDEX)) throw new Error('projection-v2-occ:own-record', { cause: error });
+    throw error;
+  });
   return appendSourceCommitChange(request, committed(request, documentRevisions, linkRevisions), options.changeCollection, session, writeId);
 }
 
@@ -227,13 +233,8 @@ async function persistSingle<TState>(
   }
 }
 
-function matchesObservedFences<T>(fresh: LoadedSourceSnapshot<T>, observed: NativeSourceSnapshot<T>): boolean {
-  return [...fresh.rows].every(([id, row]) => {
-    const previous = observed.rows.get(id);
-    return row?.v2Revision === previous?.v2Revision && row?.v2WriteId === previous?.v2WriteId && row?.updatedAt === previous?.updatedAt
-      && row?.v2ObservedUpdatedAt === previous?.v2ObservedUpdatedAt
-      && (!row || !Object.hasOwn(row, 'checkpoint'));
-  });
+class RejectedSourceCommit extends Error {
+  constructor(readonly result: CommitProjectionSourceCommitResult) { super('Source commit rejected in transaction.'); }
 }
 
 async function runSourceCommit<TState>(
@@ -241,19 +242,32 @@ async function runSourceCommit<TState>(
   options: MongoProjectionStoreOptions<TState>,
   execute: <T>(work: (session: ClientSession) => Promise<T>) => Promise<T>,
   observed: ObservedSourceCommit<TState> | undefined,
-  writeId: string
+  writeId: string,
+  documentFence?: JoinedDocumentFence
 ): Promise<CommitProjectionSourceCommitResult> {
+  const absences = request.absentCandidateDocumentIds;
+  const changesPresence = absences || request.finalDocuments.some(({ expectedRevision }) => expectedRevision === null);
+  const executeFenced: typeof execute = (work) => execute(async (session) => {
+    if (changesPresence && documentFence) await acquireJoinedDocumentFence(documentFence, session);
+    if (absences && !documentFence) throw new JoinedDocumentFenceError('Joined document presence fencing is not configured.');
+    if (absences && !await observedCandidateAbsence(absences, options, session)) {
+      throw new Error('projection-v2-occ:joined candidate is no longer absent');
+    }
+    return work(session);
+  });
   if (observed?.captures) {
     const prepared = prepareSourceCommit(request, options, observed.loaded, writeId, observed.captures);
     if (!('writes' in prepared)) return prepared;
     if (canWriteSingle(request, observed.loaded)) return persistSingle(request, options, prepared);
-    return execute((session) => persistSourceCommit(request, options, session, prepared, writeId));
+    return executeFenced((session) => persistSourceCommit(request, options, session, prepared, writeId));
   }
-  return execute(async (session) => {
+  return executeFenced(async (session) => {
     const loaded = await readMongoSourceSnapshot(snapshotForCommit(request), options, session);
-    if (observed && !matchesObservedFences(loaded, observed.loaded)) return conflict('projection source snapshot changed');
-    const prepared = prepareSourceCommit(request, options, loaded, writeId);
-    return 'writes' in prepared ? persistSourceCommit(request, options, session, prepared, writeId) : prepared;
+    const prepared = observed && !matchesObservedFences(loaded, observed.loaded)
+      ? conflict('projection source snapshot changed') : prepareSourceCommit(request, options, loaded, writeId);
+    if ('writes' in prepared) return persistSourceCommit(request, options, session, prepared, writeId);
+    if (changesPresence && documentFence) throw new RejectedSourceCommit(prepared);
+    return prepared;
   });
 }
 
@@ -281,8 +295,13 @@ function classifyCommitError(request: CommitProjectionSourceCommitRequest, error
   if (error instanceof MongoChangeAppendValidationError) return terminal(error.message);
   if (error instanceof Error && error.message.startsWith('Detected legacy writer after first touch:')) return terminal(error.message);
   if (error instanceof Error && error.message === 'projection-v2-occ:projection_changes') return conflict(error.message);
-  if (request.joinMembershipFences && error instanceof Error && (error.message.startsWith('projection-v2-occ:')
-    || ('code' in error && error.code === 11000))) return conflict(error.message);
+  if (error instanceof JoinedDocumentFenceError) return terminal(error.message);
+  if (request.joinMembershipFences && error instanceof Error) {
+    if (error.message.startsWith('projection-v2-occ:') || duplicateOnIndex(error, '_id_')) {
+      return conflict(error.message);
+    }
+    if (mongoErrorCode(error) === 11000 || mongoErrorCode(error) === 121) return terminal(error.message);
+  }
   if (request.finalDocuments.some((document) => document.legacyOriginal) && error instanceof Error) {
     return terminal(`First-touch transaction outcome requires operator inspection: ${error.message}`);
   }
@@ -299,18 +318,19 @@ export async function commitMongoV2<TState>(
   execute: <T>(work: (session: ClientSession) => Promise<T>) => Promise<T>,
   writeId: string,
   observed?: ObservedSourceCommit<TState>,
-  preparedRequest = false
+  preparedRequest = false,
+  documentFence?: JoinedDocumentFence
 ): Promise<CommitProjectionSourceCommitResult> {
   // The store validates the complete request before readiness or opening a write transaction.
   let result: CommitProjectionSourceCommitResult;
   try {
-    result = await runSourceCommit(request, options, execute, observed, writeId);
+    result = await runSourceCommit(request, options, execute, observed, writeId, documentFence);
   } catch (error) {
     if (error instanceof ProjectionPersistedJoinMembershipError || error instanceof ProjectionJoinCapacityError) {
       return resolveMembershipReadRejection(request, options, error);
     }
     if (error instanceof ProjectionJoinMembershipValidationError) return terminal(error.message);
-    result = classifyCommitError(request, error);
+    result = error instanceof RejectedSourceCommit ? error.result : classifyCommitError(request, error);
   }
   if (result.status === 'committed' || !request.additionalWrites) return result;
   const applicationId = request.progress.strategy === 'none' ? writeId : undefined;
