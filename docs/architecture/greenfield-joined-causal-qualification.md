@@ -146,3 +146,24 @@ commit and process-death gates described above.
 | PR #183 | 8.0.14 | `938575f` | `3436e7e99a2f3e876b4de1cb6fa78cc3ca2ef9785c300459971ab4806cfdadc0` |
 | PR #184 milestone | 6.0.27 | `ca2b886` | `905147d55ffbd83ec41d6553898924339ea2baccbaa67b94ed79db439738df3e` |
 | PR #184 milestone | 8.0.14 | `ca2b886` | `db7d374a35cdaae9e48cc4e328a0e6bd5a6ce596a1fb59941a16ca5e66fedb77` |
+
+## Replica-set discovery requalification
+
+The discovery-enabled runner matched all 32 warm command orders, role and write
+item counts, reply bytes, and Rabbit bytes on both Mongo majors. Each Mongo
+request is 49 bytes smaller because the driver no longer sends the pinned
+client's `primaryPreferred` field. The command gates still require two commands
+for direct inline/off, five for sailing inline/off, and one for an empty route.
+The driver handles discovery through its existing monitoring, not a per-turn
+probe. The historical latency table above is not a like-for-like comparison of
+pinned versus discovery-enabled clients.
+
+The final code and test revision `7f52f50` passed `GREENFIELD_MEASURED=6`
+from clean checkouts on both versions, including `rejectPinnedSecondary` and
+`joinedElectionAndHandoff`. Per-delivery command, item and Mongo byte counts
+matched the 100-sample discovery runs.
+
+| Mongo | Clean smoke receipt SHA-256 |
+|---|---|
+| 6.0.27 | `b86c8f2168b208e853f5d1874bb56af79b123c29b4ae7d85ef22559bc00152d4` |
+| 8.0.14 | `19e3242120a33a35a5c6690386b1e91d7c912de681a0eb0366bf4c3a3fe06af0` |
