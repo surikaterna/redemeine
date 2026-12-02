@@ -1,8 +1,10 @@
 import {
   isCanonicalProjectionUuid,
   isCompleteCommitRangeCapability,
+  isProjectionJsonValue,
   type ProjectionCompleteCommitRangeReader,
   type ProjectionCompleteCommitRangeRequest,
+  type ProjectionCompleteCommitRangeResult,
   type ProjectionSourceCommit,
   validateCompleteCommitRange
 } from '@redemeine/projection-runtime-core';
@@ -25,10 +27,31 @@ export async function readLeanRecoveryInterval(
     throw new Error('Recovery requires an unsliced complete-commit range reader for the configured partition.');
   }
   const result = await reader.readCompleteRange({ ...request });
-  if (result.status !== 'complete' || result.hasMore !== false || result.continuationAfterSequence !== throughSequence
-    || result.commits.length !== count || !validateCompleteCommitRange(request, result).valid
-    || !result.commits.every(({ commit }) => hasLeanCommitIdentities(commit))) {
-    throw new Error('Recovery did not return the full valid contiguous interval within budget.');
+  try {
+    const commits = captureRecoveryCommits(result, request, count);
+    if (commits) return commits;
+  } catch {
+    // Unsupported shapes that cannot be cloned or validated fail the entire interval.
   }
-  return structuredClone(result.commits.map(({ commit }) => commit));
+  throw new Error('Recovery did not return the full valid contiguous interval within budget.');
+}
+
+function captureRecoveryCommits(
+  result: ProjectionCompleteCommitRangeResult,
+  request: ProjectionCompleteCommitRangeRequest,
+  count: number
+): readonly ProjectionSourceCommit[] | undefined {
+  // Require data-only objects and dense arrays before cloning; never read accessor values.
+  if (!isProjectionJsonValue(result)) return undefined;
+  const captured: ProjectionCompleteCommitRangeResult = structuredClone(result);
+  if (captured.status !== 'complete' || captured.hasMore !== false || captured.continuationAfterSequence !== request.throughSequence
+    || !Array.isArray(captured.commits) || captured.commits.length !== count || captured.encodedByteLength > request.maxBytes) {
+    return undefined;
+  }
+  // Isolate each commit even if the reader shared a payload object with another commit.
+  const snapshot = { ...captured, commits: captured.commits.map((entry) => structuredClone(entry)) };
+  if (!validateCompleteCommitRange(request, snapshot).valid
+    || !snapshot.commits.every(({ commit }) =>
+      Object.keys(commit.events).length === commit.events.length && hasLeanCommitIdentities(commit))) return undefined;
+  return snapshot.commits.map(({ commit }) => commit);
 }

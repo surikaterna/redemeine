@@ -34,8 +34,9 @@ prove that a structurally valid suffix contains every persisted event.
 - `recover({ sourceId, afterSequence, throughSequence, maxCommits, maxBytes })` explicitly drains
   and disconnects Rabbit, then uses an optional complete-commit reader bound to the same partition
   (pass `partitionId` to `createTapewormCompleteCommitRangeReader` for indexed Tapeworm wires).
-  It validates the whole contiguous interval before applying any commit through the same
-  coordinator. It does not settle any Rabbit notification. An invalid or unsuccessful recovery
+  It snapshots the reader's plain data (including dense event arrays) and validates the whole
+  contiguous interval before applying any commit through the same coordinator.
+  It does not settle any Rabbit notification. An invalid or unsuccessful recovery
   remains paused; retry from an explicit boundary, or establish continuity through another safe
   resolution before reopening. Never derive the interval from a target marker or use it to insert
   effects into state that has already overtaken a gap.

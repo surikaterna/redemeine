@@ -2,7 +2,8 @@ import { describe, expect, it, jest } from '@jest/globals';
 import type {
   ProjectionCompleteCommitRange,
   ProjectionCompleteCommitRangeReader,
-  ProjectionCompleteCommitRangeRequest
+  ProjectionCompleteCommitRangeRequest,
+  ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
 import type { LeanProjectionDispatchOutcome } from '../src';
 import { Channel, COMPLETED, confirmed, delivery, normalized, OTHER_SOURCE, SOURCE, tick, UNRESOLVED, workerFixture } from './leanRabbitFixture';
@@ -16,6 +17,31 @@ function complete(): ProjectionCompleteCommitRange {
     status: 'complete', commits: [0, 1, 2].map((sequence) => ({ commit: normalized(sequence), encodedByteLength: 100 })),
     continuationAfterSequence: 2, hasMore: false, encodedByteLength: 300
   };
+}
+
+function replaceSecond(change: (commit: ProjectionSourceCommit) => unknown): ProjectionCompleteCommitRange {
+  const result = complete();
+  const [first, second, last] = result.commits;
+  return {
+    ...result,
+    commits: [first!, { ...second!, commit: change(second!.commit) as ProjectionSourceCommit }, last!]
+  };
+}
+
+function sparseEvents(commit: ProjectionSourceCommit) {
+  const first = commit.events[0];
+  const events = [first, first, { ...first, eventIndex: 2, streamVersion: first.streamVersion + 2, eventId: OTHER_SOURCE }];
+  Reflect.deleteProperty(events, '1');
+  return { ...commit, events };
+}
+
+class InheritedCommit {
+  #commit: ProjectionSourceCommit;
+  constructor(commit: ProjectionSourceCommit) { this.#commit = commit; }
+  get streamId() { return this.#commit.streamId; }
+  get commitId() { return this.#commit.commitId; }
+  get commitSequence() { return this.#commit.commitSequence; }
+  get events() { return this.#commit.events; }
 }
 
 function recoveryFixture() {
@@ -69,6 +95,9 @@ describe('exceptional recovery', () => {
     ['second commit malformed', () => ({ ...complete(), commits: complete().commits.map((entry, index) => ({
       ...entry, commit: { ...entry.commit, commitId: index === 1 ? 'bad' : entry.commit.commitId }
     })) })],
+    ['sparse events in second commit', () => replaceSecond(sparseEvents)],
+    ['empty events in second commit', () => replaceSecond((commit) => ({ ...commit, events: [] }))],
+    ['inherited fields in second commit', () => replaceSecond((commit) => new InheritedCommit(commit))],
     ['sliced', () => ({ ...complete(), hasMore: true })],
     ['oversized', () => ({ ...complete(), encodedByteLength: 303, commits: complete().commits.map((entry) => ({
       ...entry, encodedByteLength: 101
@@ -77,10 +106,48 @@ describe('exceptional recovery', () => {
     const { worker, process, readCompleteRange, channel } = recoveryFixture();
     readCompleteRange.mockResolvedValueOnce(result());
     await worker.resume(confirmed);
+    await worker.start(channel);
     await expect(worker.recover(request)).rejects.toThrow('full valid contiguous interval');
     expect(process).not.toHaveBeenCalled();
+    expect(channel.ack).not.toHaveBeenCalled();
+    expect(channel.nack).not.toHaveBeenCalled();
     expect(worker.paused?.kind).toBe('recovery');
     await expect(worker.start(channel)).rejects.toThrow('recovery');
+  });
+
+  it('rejects accessor-backed commit fields without evaluating the getter', async () => {
+    const { worker, process, readCompleteRange } = recoveryFixture();
+    const get = jest.fn(() => normalized(1).events);
+    readCompleteRange.mockResolvedValueOnce(replaceSecond((commit) => Object.defineProperty(commit, 'events', { get })));
+    await worker.resume(confirmed);
+    await expect(worker.recover(request)).rejects.toThrow('full valid contiguous interval');
+    expect(get).not.toHaveBeenCalled();
+    expect(process).not.toHaveBeenCalled();
+    expect(worker.paused?.kind).toBe('recovery');
+  });
+
+  it('dispatches validated data snapshots independent of reader state and other commits', async () => {
+    const { worker, process, readCompleteRange } = recoveryFixture();
+    const result = complete();
+    const shared = { count: 1 };
+    const second = result.commits[1]!.commit;
+    result.commits[0]!.commit.events[0].payload = shared;
+    second.events[0].payload = shared;
+    readCompleteRange.mockResolvedValueOnce(result);
+    process.mockImplementationOnce(async (commit) => {
+      expect(commit.events[0].payload).not.toBe(shared);
+      commit.events[0].payload.count = 5;
+      shared.count = 10;
+      second.streamId = OTHER_SOURCE;
+      return COMPLETED;
+    });
+    await worker.resume(confirmed);
+    await worker.recover(request);
+    expect(process).toHaveBeenCalledTimes(3);
+    expect(process).toHaveBeenNthCalledWith(2, {
+      ...normalized(1), events: [{ ...normalized(1).events[0], payload: { count: 1 } }]
+    });
+    expect(process).toHaveBeenNthCalledWith(3, normalized(2));
   });
 
   it('bounds the request before reading and stays paused on unavailable history', async () => {
