@@ -138,12 +138,14 @@ function commandKey({ phase, namespace, command }: Command, db: string) {
   return `${phase} ${normalized} ${command}`;
 }
 
-export function checkCommands(commands: readonly Command[], db: string, { joined, recording, mode }: DeliveryScenario) {
+export function checkCommands({ commands, sequence }: Sample, db: string, { joined, recording, mode }: DeliveryScenario) {
   const scenario = { joined, recording, mode };
   // Match command *multiplicities*, not order. Unlisted namespaces (including the presence sidecar) must be untouched.
   const expected = [
     ...(mode === 'indexed' ? indexedNotification : []),
     ...expectedAdmission(scenario),
+    // The first warmup creates and rereads the initially missing coverage row.
+    ...(sequence === 1 ? ['admission fixture.transport update', 'admission fixture.transport find'] : []),
     ...expectedProjection(scenario),
     'coverage fixture.transport update'
   ];

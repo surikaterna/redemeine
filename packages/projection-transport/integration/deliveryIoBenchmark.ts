@@ -125,7 +125,7 @@ async function collect(fixture: Fixture, scenario: DeliveryScenario, publisher: 
     const commit = fixture.makeCommit(++sequence, targets);
     await fixture.source.insertOne(commit, { writeConcern: { w: 'majority' } });
     const sample = await publisher.publish(commit);
-    checkCommands(sample.commands, db.databaseName, scenario);
+    checkCommands(sample, db.databaseName, scenario);
     if (initialProbes) assert.deepEqual(await loadProbes(), initialProbes, 'Default delivery mutated source probes');
     await assertDurable(fixture, scenario, commit, targets);
     return sample;
