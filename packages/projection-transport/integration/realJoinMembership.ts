@@ -25,6 +25,7 @@ import { runFenceWriteBudget } from './joinFenceWriteBudget';
 import { runSetCollationCutover } from './realJoinResourceCollation';
 import { runFenceCapacityRace, runFenceRereadRace } from './joinFenceCapacityRace';
 import { runExpansionCapacityMatrix } from './joinExpansionCapacity';
+import { runJoinedIncarnationRace } from './joinIncarnationRace';
 
 function mongoResources(db: Db, client: MongoClient) {
   const collection = db.collection<ProjectionDocumentRecord<State>>('views');
@@ -184,6 +185,11 @@ async function main() {
     }
     await runJoinInvalidRows(db(), client);
     await runJoinReceiptRaces(db(), client);
+    for (const recording of [false, true]) {
+      await runJoinedIncarnationRace(db(), client, false, recording);
+      await runJoinedIncarnationRace(db(), client, true, recording);
+      await runJoinedIncarnationRace(db(), client, true, recording, true);
+    }
     for (const fallback of [false, true]) {
       const database = db();
       const store = mongoResources(database, client).makeStore();

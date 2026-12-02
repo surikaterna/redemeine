@@ -47,6 +47,19 @@ export async function acquireJoinedDocumentFence({ collection, key }: JoinedDocu
   }
 }
 
+/** Verify the worker can write the actual key, then roll back the probe even on success. */
+export async function probeJoinedDocumentFence(fence: JoinedDocumentFence, execute: TransactionExecutor): Promise<void> {
+  const probed = new Error('Abort joined document fence readiness probe.');
+  try {
+    await execute(async (session) => {
+      await acquireJoinedDocumentFence(fence, session);
+      throw probed;
+    });
+  } catch (error) {
+    if (error !== probed) throw error;
+  }
+}
+
 export async function observedCandidateAbsence<TState>(
   ids: readonly string[], { collection }: MongoProjectionStoreOptions<TState>, session: ClientSession
 ): Promise<boolean> {

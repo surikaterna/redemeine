@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   isCanonicalProjectionUuid, JoinTurnBudget, joinMembershipKey, projectionUuidToBase64Url22,
   type CommitProjectionSourceCommitRequest, type LoadProjectionSourceCommitSnapshotRequest,
@@ -144,7 +145,7 @@ export async function readMongoSourceSnapshot<TState>(
     ...(ownRecord?.v2WriteId !== undefined ? { ownWriteId: ownRecord.v2WriteId } : {}) };
 }
 
-function canFence<TState>(row: ProjectionDocumentRecord<TState> | null): boolean {
+function canCaptureRow<TState>(row: ProjectionDocumentRecord<TState> | null): boolean {
   return row === null || (Number.isSafeInteger(row.v2Revision) && row.v2ObservedUpdatedAt === undefined
     && isCanonicalProjectionUuid(row.v2WriteId) && !Object.hasOwn(row, 'checkpoint')
     && typeof row.updatedAt === 'string' && row.state !== undefined);
@@ -152,15 +153,30 @@ function canFence<TState>(row: ProjectionDocumentRecord<TState> | null): boolean
 
 export interface NativeSourceSnapshot<TState> extends LoadedSourceSnapshot<TState> {
   request: LoadProjectionSourceCommitSnapshotRequest;
+  captureEligible: boolean;
 }
 
-/** Capture private fences; the detached BSON state is shared under the draft-only contract. */
+export function matchesObservedFences<T>(fresh: LoadedSourceSnapshot<T>, observed: NativeSourceSnapshot<T>): boolean {
+  return [...fresh.rows].every(([id, row]) => {
+    const previous = observed.rows.get(id);
+    if (!row || !previous) return row === previous;
+    return row.v2Revision === previous.v2Revision && row.v2WriteId === previous.v2WriteId && row.updatedAt === previous.updatedAt
+      && row.v2ObservedUpdatedAt === previous.v2ObservedUpdatedAt
+      && Object.hasOwn(row, 'checkpoint') === Object.hasOwn(previous, 'checkpoint')
+      && isDeepStrictEqual(row.checkpoint, previous.checkpoint);
+  });
+}
+
+/** Keep private row identities even if a legacy target makes native state capture ineligible. */
 export function protectSourceSnapshot<TState>(
   loaded: LoadedSourceSnapshot<TState>, request: LoadProjectionSourceCommitSnapshotRequest
 ): NativeSourceSnapshot<TState> | undefined {
-  if ([...loaded.rows.values()].some((row) => !canFence(row))) return undefined;
-  const rows = new Map([...loaded.rows].map(([id, row]) => [id, row ? { ...row } : null]));
-  return { rows, request: structuredClone(request), snapshot: {
+  const captureEligible = request.prepareSourceCommit === true && [...loaded.rows.values()].every(canCaptureRow);
+  if (!captureEligible && !request.joinMembership) return undefined;
+  const rows = new Map([...loaded.rows].map(([id, row]) => [id, row ? {
+    ...row, ...(Object.hasOwn(row, 'checkpoint') ? { checkpoint: structuredClone(row.checkpoint!) } : {})
+  } : null]));
+  return { rows, captureEligible, request: structuredClone(request), snapshot: {
     ...loaded.snapshot,
     targets: loaded.snapshot.targets.map((target) => ({ ...target, sourceProgress: { ...target.sourceProgress } })),
     links: loaded.snapshot.links.map((link) => ({ ...link })),

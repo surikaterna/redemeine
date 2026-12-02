@@ -244,7 +244,8 @@ async function reduceAttempt<TState>(
     return { kind: 'done', outcome: await checkDeferredReceipt(options, commit, attempt)
       ?? failed('terminal', 'Legacy in-document cutover forbids fanout or link mutation.', attempt) };
   }
-  const result = await commitReduction(options, commit, reduction, attempt, native ? snapshot : undefined);
+  const witnessed = native || snapshot.joinCandidateAbsenceCapability === 'atomic-absence-v1';
+  const result = await commitReduction(options, commit, reduction, attempt, witnessed ? snapshot : undefined);
   if (setPlan && result.kind === 'done' && result.outcome.status === 'terminal' && result.outcome.reason === JOIN_MEMBERSHIP_FENCE_CAPACITY) {
     return capacityRejection(options, commit, result.outcome.reason, attempt, confirmCapacity);
   }

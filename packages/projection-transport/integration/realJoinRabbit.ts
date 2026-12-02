@@ -53,7 +53,11 @@ export async function runJoinRabbit(db: Db, client: MongoClient, uri: string) {
     const channel = await rabbit.createConfirmChannel();
     await deliverTail(channel, queue, setup, (observeSettlement) => new ProjectionRabbitWorker({
       queue, deadLetterExchange: `${queue}.dlx`, deadLetterRoutingKey: 'failed', prefetch: 1, maxMessageBytes: 100_000,
-      retryBackoffMs: 100, coordinator, sourceTail, initialize: () => sourceOrder.initialize(), observeSettlement,
+      retryBackoffMs: 100, coordinator, sourceTail, observeSettlement,
+      initialize: async () => {
+        await store.initializeProjectionSourceCommitStore();
+        await sourceOrder.initialize();
+      },
       scheduleRetry: async () => { throw new Error('Unexpected retry in set-mode stack.'); }
     }));
     await channel.close();

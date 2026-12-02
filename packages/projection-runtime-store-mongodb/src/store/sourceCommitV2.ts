@@ -33,7 +33,7 @@ import {
 import {
   confirmSingleSourceWrite, didWrite, executeBatchedSourceDocuments, executeSourceDocumentWrites, planSourceDocumentWrites, revisionFilter
 } from './sourceCommitDocuments';
-import { linkId, ownId, readMongoSourceSnapshot, type LoadedSourceSnapshot, type NativeSourceSnapshot } from './sourceCommitSnapshot';
+import { linkId, matchesObservedFences, ownId, readMongoSourceSnapshot, type LoadedSourceSnapshot, type NativeSourceSnapshot } from './sourceCommitSnapshot';
 import { OWN_PROGRESS_INDEX } from './sourceCommitReadiness';
 import { writeMongoMemberships } from './sourceCommitMembership';
 
@@ -233,13 +233,8 @@ async function persistSingle<TState>(
   }
 }
 
-function matchesObservedFences<T>(fresh: LoadedSourceSnapshot<T>, observed: NativeSourceSnapshot<T>): boolean {
-  return [...fresh.rows].every(([id, row]) => {
-    const previous = observed.rows.get(id);
-    return row?.v2Revision === previous?.v2Revision && row?.v2WriteId === previous?.v2WriteId && row?.updatedAt === previous?.updatedAt
-      && row?.v2ObservedUpdatedAt === previous?.v2ObservedUpdatedAt
-      && (!row || !Object.hasOwn(row, 'checkpoint'));
-  });
+class RejectedSourceCommit extends Error {
+  constructor(readonly result: CommitProjectionSourceCommitResult) { super('Source commit rejected in transaction.'); }
 }
 
 async function runSourceCommit<TState>(
@@ -268,9 +263,11 @@ async function runSourceCommit<TState>(
   }
   return executeFenced(async (session) => {
     const loaded = await readMongoSourceSnapshot(snapshotForCommit(request), options, session);
-    if (observed && !matchesObservedFences(loaded, observed.loaded)) return conflict('projection source snapshot changed');
-    const prepared = prepareSourceCommit(request, options, loaded, writeId);
-    return 'writes' in prepared ? persistSourceCommit(request, options, session, prepared, writeId) : prepared;
+    const prepared = observed && !matchesObservedFences(loaded, observed.loaded)
+      ? conflict('projection source snapshot changed') : prepareSourceCommit(request, options, loaded, writeId);
+    if ('writes' in prepared) return persistSourceCommit(request, options, session, prepared, writeId);
+    if (changesPresence && documentFence) throw new RejectedSourceCommit(prepared);
+    return prepared;
   });
 }
 
@@ -333,7 +330,7 @@ export async function commitMongoV2<TState>(
       return resolveMembershipReadRejection(request, options, error);
     }
     if (error instanceof ProjectionJoinMembershipValidationError) return terminal(error.message);
-    result = classifyCommitError(request, error);
+    result = error instanceof RejectedSourceCommit ? error.result : classifyCommitError(request, error);
   }
   if (result.status === 'committed' || !request.additionalWrites) return result;
   const applicationId = request.progress.strategy === 'none' ? writeId : undefined;

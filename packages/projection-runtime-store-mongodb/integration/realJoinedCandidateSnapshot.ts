@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   captureProjectionSourceEvent, JOIN_MEMBERSHIP_FORMAT, joinMembershipKey, sealProjectionCaptureRequest,
@@ -305,7 +305,28 @@ async function checkLegacyPresenceWriterPaths(db: Db, client: MongoClient) {
   }
 }
 
+async function checkSidecarReadiness(db: Db, client: MongoClient) {
+  const { store, options, views } = fixture(db, client, 'sidecar_readiness');
+  const sidecar = db.collection<{ _id: string; token: string }>('_redemeine_join_document_fences');
+  const key = createHash('sha256').update(views.namespace).digest('hex');
+  await db.admin().command({ configureFailPoint: 'failCommand', mode: { times: 1 }, data: {
+    failCommands: ['update'], errorCode: 13
+  } });
+  await assert.rejects(() => store.initializeProjectionSourceCommitStore(), /cannot write the dedicated joined document fence/);
+  assert.equal(await options.dedupeCollection.countDocuments(), 0);
+  assert.equal(await sidecar.findOne({ _id: key }), null);
+  const fresh = new MongoProjectionStore(options);
+  await fresh.initializeProjectionSourceCommitStore();
+  assert.equal(await sidecar.findOne({ _id: key }), null, 'startup must not leave a fence rotation');
+  await fresh.save('joined', { visits: 1 }, { sequence: 0 });
+  const before = await sidecar.findOne({ _id: key });
+  assert(before);
+  await new MongoProjectionStore(options).initializeProjectionSourceCommitStore();
+  assert.deepEqual(await sidecar.findOne({ _id: key }), before, 'restart must not rotate an existing fence');
+}
+
 export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoClient) {
+  await checkSidecarReadiness(db, client);
   await checkDiscoveryRetry(db, client);
   await checkCoherentDiscovery(db, client);
   await checkCandidateAppears(db, client, false);
@@ -314,7 +335,7 @@ export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoCli
   await checkCandidateReplaced(db, client, true);
   await checkViewSchemaAndWatch(db, client);
   await checkLegacyPresenceWriterPaths(db, client);
-  return { discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
+  return { sidecarReadiness: 'passed', discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
     viewSchemaUniqueAndRawWatch: 'passed', legacyPresenceWriterPaths: 'passed', preparedVsFallbackNegativeWriteSkew: [
     await checkWriteSkew(db, client, false), await checkWriteSkew(db, client, true)
   ] };

@@ -124,16 +124,13 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
     const read = () => request.joinMembership
       ? this.createTransactionExecutor()((session) => readMongoSourceSnapshot(request, this.options, session))
       : readMongoSourceSnapshot(request, this.options);
-    if (request.prepareSourceCommit) {
+    if (request.prepareSourceCommit || request.joinMembership) {
       const loaded = await read();
       const proof = protectSourceSnapshot(loaded, request);
-      if (proof) {
-        this.sourceSnapshots.set(loaded.snapshot, proof);
-        registerNativeProjectionCaptureSnapshot(loaded.snapshot);
-      }
+      if (proof) this.sourceSnapshots.set(loaded.snapshot, proof);
+      if (proof?.captureEligible) registerNativeProjectionCaptureSnapshot(loaded.snapshot);
       return loaded.snapshot;
     }
-    if (request.joinMembership) return (await read()).snapshot;
     if (request.changeIdentity && this.options.changeCollection) {
       if (!request.targetDocumentIds.length && !request.links.length && request.progressStrategy === 'none') {
         return (await readMongoSourceSnapshot(request, this.options)).snapshot;
@@ -144,7 +141,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   }
 
   async initializeProjectionSourceCommitStore(): Promise<void> {
-    this.sourceCommitReadiness ??= ensureSourceCommitStoreReady(this.options, this.createTransactionExecutor());
+    this.sourceCommitReadiness ??= ensureSourceCommitStoreReady(this.options, this.createTransactionExecutor(), this.documentFence);
     return this.sourceCommitReadiness;
   }
 
@@ -164,7 +161,8 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
       await this.initializeProjectionSourceCommitStore();
       const candidate = snapshot && this.sourceSnapshots.get(snapshot);
       const observed = snapshot && candidate && matchesSourceSnapshot(request, candidate)
-        ? { loaded: candidate, captures: matchNativeProjectionCaptures(request, candidate.snapshot, snapshot) } : undefined;
+        ? { loaded: candidate, captures: candidate.captureEligible ? matchNativeProjectionCaptures(request, candidate.snapshot, snapshot) : undefined }
+        : undefined;
       const result = await commitMongoV2(request, this.options, this.createTransactionExecutor(), writeId, observed, snapshot !== undefined, this.documentFence);
       if (result.status === 'committed' && !result.replayed) {
         try {

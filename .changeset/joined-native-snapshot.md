@@ -6,3 +6,5 @@
 ---
 
 Load joined memberships and their candidate projection documents in one MongoDB snapshot on uncontended turns. Keep projection callbacks outside the read transaction and reload under ordered target lanes on contention. A separate transactional presence fence serializes omitted-candidate absence checks with creations and deletes without writing anything synthetic to views or membership. Provision the reserved `_redemeine_join_document_fences` collection and upgrade all writers of a set-v1 view together. Custom adapters must explicitly attest atomic absence support on snapshots before receiving absent-candidate fences.
+
+Initialize joined Mongo stores before consumption to verify sidecar write access without rotating the fence. Joined fallback commits preserve the original incarnation of each target even when another document in the same turn requires legacy adoption; a replaced document triggers a reload instead of a stale write.
