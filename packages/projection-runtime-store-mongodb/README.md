@@ -1,5 +1,88 @@
 # MongoDB projection runtime store
 
+## Greenfield service
+
+Use `MongoGreenfieldProjectionStore` with `createGreenfieldProjectionCommitCoordinator`.
+Supply a retryable-writes-enabled MongoClient connected to a MongoDB 6 or 8 replica set,
+one database name and a registration per projection/generation. Match `changesCollection`
+to the coordinator's `projectionChanges` setting. Set `directOnly: true` **only** for
+definitions with no joined aggregate bindings. A primary handler on a joined definition
+can discover a membership edit while reducing an event; its original view observation
+must already belong to a coherent snapshot. No startup collection command is needed; do
+not call the older store's initialization API for this path.
+
+Use fresh collections with simple default collation and ordinary unique `_id` indexes.
+Each generation has an exclusive view collection: `_id` is the target ID, `state` is the
+portable JSON value, and `revision`, `incarnation`, and (inline only) `sourceProgress` are
+separate metadata. A shared `engine` collection holds `kind: 'members'` and `kind: 'cursor'`
+rows with namespaced tuple IDs; own-record progress is **per target and source**, not a
+source checkpoint. A configured `changes` collection holds immutable per-application
+receipts; there are no receipt reads on admission, replay, or resolution. Provision
+namespace permissions out of band. Do not mix these collections with legacy stores
+or add TTL/index policies that discard markers and history.
+
+The adapter persists the full portable JSON `state`, not an Immer patch as a Mongo
+modifier. Only UUID22 is interpolated into a BSON update path; nested state keys with dots
+or dollar signs are literal data. BSON-specific types, negative zero and other
+nonportable state are not supported with recording either on or off. Mongo document size
+and nesting limits also apply to the physical view (including all inline markers) and
+to each receipt. The adapter does not spill or evict any data on capacity errors.
+
+One exclusive owner must serialize Rabbit deliveries, recovery, administration and
+shutdown. Keep the same store and session while it owns the namespaces; the causal
+session orders later majority/snapshot reads after the owner's acknowledged writes.
+`resolvePendingCommit()` can retry only the original transaction commit when the
+session survives; `committed` is durable resolution and `idle` is not evidence about
+a prior owner. The driver's bounded retryable
+`updateOne` retains the original statement identity while it runs, but the public
+driver API does not expose that identity for retry after the call fails. The store
+latches `unresolved` on exhausted direct retries or uncertain errors and will not
+replay, resolve based on a later read, or close while the mutation is unresolved.
+After process/client loss the host must preserve the pause and independently prove
+the old operation's durable outcome and inability to publish again before allowing
+another owner. Neither a new store nor broker redelivery provides that evidence.
+
+Run the real replica-set gate with Docker (three free loopback ports starting at
+`REDEMEINE_MONGO_PORT`, default `27134`):
+
+```shell
+pnpm exec turbo run build --filter=@redemeine/projection-runtime-store-mongodb --filter=@redemeine/projection-worker-core
+REDEMEINE_MONGO_MAJOR=6 pnpm --filter @redemeine/projection-runtime-store-mongodb run test:greenfield-mongo
+REDEMEINE_MONGO_MAJOR=8 pnpm --filter @redemeine/projection-runtime-store-mongodb run test:greenfield-mongo
+```
+
+For the rollback vector the test replica set disables primary catch-up and chained
+replication. The harness stops both followers from fetching the original attempt,
+observes local-only state, and elects a follower before permitting replication.
+It requires the old primary's rollback ID to change before the test replays.
+
+In the small existing-view vectors below, `V`, `E`, and `C` are the physical view,
+`engine`, and optional `changes` collections in the projection database. `commit`
+is `admin.commitTransaction` with majority write concern. The joined read commit
+is a **read-only** transaction, including on no-work. The adapter never runs a
+normal-path confirmation read.
+
+| Vector | Inline, off | Inline, on | Own record, off | Own record, on |
+|---|---|---|---|---|
+| Startup registration | 0 | 0 | 0 | 0 |
+| Direct, fresh | `V.find`, `V.update` (2) | `V.find`, `V.update`, `C.insert`, commit (4) | `V.find`, `E.find`, commit, `V.update`, `E.update`, commit (6) | same + `C.insert` before write commit (7) |
+| Direct, replay | `V.find` (1) | `V.find` (1) | `V.find`, `E.find`, commit (3) | same (3) |
+| Sailing A/B → A/C (or reverse) | `E.find`, `V.find`, commit, `V.update`, `E.update`, commit (6) | same + `C.insert` before write commit (7) | inline/off + second `E.find` for cursors before read commit (7) | same + `C.insert` before write commit (8) |
+| Sailing replay; no new recipient | `E.find`, `V.find`, commit (3) | same (3) | `E.find`, `V.find`, `E.find`, commit (4) | same (4) |
+| Empty routed join | `E.find`, commit (2) | same (2) | same (2) | same (2) |
+
+The Sailing update batches contain three view items and one changed membership
+item, with three additional engine cursor items for own-record progress. Changed
+recipient replay has the same command trace, with one view and, if separate, one
+cursor item; recording appends one receipt in either case. A cleared membership uses
+`E.delete`, separately batched from engine replacements. Optional lazy membership
+edits may add one batched `E.find` and one `_id`-only `V.find` for unseen members
+inside the same read snapshot. Larger result sets and write batches may require
+driver `getMore` or wire batching; the direct point read specifies a single batch.
+These are store/dispatch gates, not Rabbit-to-ACK latency or throughput measurements.
+
+## Legacy commit-native store
+
 Commit-native projection writes require a transaction-capable MongoDB replica set or sharded deployment. Call
 `initializeProjectionSourceCommitStore()` during startup. Initialization creates and verifies the unique, non-TTL
 own-record progress index and proves that snapshot/majority transactions are available; startup fails closed otherwise.

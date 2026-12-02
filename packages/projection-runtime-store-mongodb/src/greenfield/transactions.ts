@@ -1,0 +1,50 @@
+import type { ProjectionGreenfieldWriteOutcome } from '@redemeine/projection-runtime-core';
+import { type ClientSession, MongoBulkWriteError, MongoServerError, type TransactionOptions } from 'mongodb';
+
+export const majority = { w: 'majority', journal: true } as const;
+export const binary = { locale: 'simple' } as const;
+const transaction: TransactionOptions = { readConcern: { level: 'snapshot' }, writeConcern: majority, readPreference: 'primary' };
+
+export class VersionConflict extends Error {}
+export type Unresolved = { readonly status: 'unresolved'; readonly reason: string };
+export type Acknowledgement = { readonly status: 'committed' } | Unresolved;
+
+export function message(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+/** The callback cannot publish any writes; commit is never attempted if the body throws. */
+export async function stageTransaction<T>(session: ClientSession, timeoutMS: number, body: () => Promise<T>): Promise<T> {
+  session.startTransaction(transaction);
+  try {
+    return await body();
+  } catch (error) {
+    if (session.inTransaction()) await session.abortTransaction({ timeoutMS }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Retrying commitTransaction preserves lsid/txnNumber. Never retry the transaction body here. */
+export async function acknowledgeTransaction(session: ClientSession, timeoutMS: number): Promise<Acknowledgement> {
+  try {
+    await session.commitTransaction({ timeoutMS });
+  } catch {
+    try {
+      await session.commitTransaction({ timeoutMS });
+    } catch (error) {
+      return { status: 'unresolved', reason: message(error, 'Mongo transaction commit could not be resolved.') };
+    }
+  }
+  return { status: 'committed' };
+}
+
+export function isServerCode(error: unknown, ...codes: number[]): boolean {
+  return (error instanceof MongoServerError || error instanceof MongoBulkWriteError)
+    && typeof error.code === 'number' && codes.includes(error.code);
+}
+
+export function rejectedBody(error: unknown): ProjectionGreenfieldWriteOutcome {
+  // None of these transaction-body errors can publish the staged writes: we never sent commit.
+  const terminal = isServerCode(error, 2, 10334, 121, 17280, 175, 8000, 11000);
+  return { status: terminal ? 'terminal' : 'retryable', reason: message(error, 'Mongo transaction body did not commit.') };
+}

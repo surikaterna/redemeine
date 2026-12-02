@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { MongoClient } from 'mongodb';
+import { directCases } from './direct';
+import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
+import { placements } from './fixture';
+import { atomicFailure, bindingCases, sailingCases } from './joined';
+
+const uri = process.env.REDEMEINE_MONGO_URI;
+assert(uri, 'REDEMEINE_MONGO_URI must name the real replica set');
+const monitored = new MongoClient(uri, { appName: 'redemeine-greenfield-owner', monitorCommands: true, retryWrites: true });
+const control = new MongoClient(uri, { appName: 'redemeine-greenfield-control', writeConcern: { w: 'majority', journal: true } });
+const database = (name: string) => control.db(`gf_${name}_${randomUUID().slice(0, 8)}`);
+
+try {
+  await Promise.all([monitored.connect(), control.connect()]);
+  const { version } = await control.db('admin').command({ buildInfo: 1 });
+  assert.equal(version, process.env.REDEMEINE_EXPECTED_MONGO_VERSION);
+  await retryOriginalUpdate(monitored, database('update_retry'));
+  await readProofFailure(monitored, database('read_proof'));
+  for (const [placement, history] of placements) {
+    await directCases(monitored, database('direct'), placement, history);
+    await sailingCases(monitored, database('sailing'), placement, history, false);
+    await sailingCases(monitored, database('changed'), placement, history, true);
+    await bindingCases(monitored, database('binding'), placement, history);
+    await atomicFailure(monitored, database('atomic'), placement, history);
+    console.log(`Mongo ${version} ${placement} history=${history}: direct, sailing, changed replay, bindings/noop, transaction rollback`);
+    await replicationFault(monitored, control, database('late_publish'), placement, history, false);
+    console.log(`Mongo ${version} ${placement} history=${history}: unresolved locally-applied operation later majority publishes`);
+    await replicationFault(monitored, control, database('repl_rollback'), placement, history, true);
+    console.log(`Mongo ${version} ${placement} history=${history}: majority absence and real replication rollback`);
+  }
+} finally {
+  await Promise.all([monitored.close(), control.close()]);
+}
