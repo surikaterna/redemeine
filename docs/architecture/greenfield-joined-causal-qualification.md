@@ -73,3 +73,67 @@ duplicate. `SIGKILL` after a majority joined commit but before the ACK leaves a
 durable atomic result, a broker redelivery and a held epoch that refuses a
 successor. The inherited direct-only before/after-majority crash checks and
 raw-store snapshot/rollback suite remain separate gates.
+
+## Measured command and byte comparison
+
+The measurements use Node 24.21.0 / pnpm 11.9.0. Command orders, items and
+byte totals match across the two Mongo majors for each revision. The entries below are
+**commands/physical write items; request/reply BSON bytes per delivery**.
+
+| Warm vector | Inline/off | Inline/on | Own-record/off | Own-record/on |
+|---|---|---|---|---|
+| Existing direct | 2/1; 984/1,657 unchanged | 4/2; 2,359/2,008 unchanged | 6/2; 2,669/2,451 unchanged | 7/3; 3,675/2,660 unchanged |
+| Empty route | 2/0 → 1/0; 796/356 → 433/214 | same | same | same |
+| Sailing, either direction | 6/4 → 5/4; 3,177/4,938 → 2,846/4,796 | 7/5 → 6/5; 4,776/5,147 → 4,445/5,005 | 7/7 → 6/7; 4,368/5,351 → 4,069/5,209 | 8/8 → 7/8; 5,967/5,560 → 5,668/5,418 |
+
+Example per physical command: sailing `[A,B]`→`[A,C]`, own-record/history on,
+normalized per delivery from 100 samples. The two engine reads and, at the
+baseline, the two commits are shown together by physical command; the receipt's
+`commandOrder` disambiguates member vs cursor reads and read vs write commits.
+
+| Namespace and command | Commands/write items | Request/reply BSON bytes | Request/reply Mongo frame bytes |
+|---|---|---|---|
+| `green_sailing_3.engine.find` | 2/0 | 1,052/895 → 1,033/895 | 1,094/937 → 1,075/937 |
+| `green_sailing_3.views.find` | 1/0 | 371/3,724 → 403/3,724 | 392/3,745 → 424/3,745 |
+| `green_sailing_3.views.update` | 1/3 | 1,033/224 | 1,054/245 |
+| `green_sailing_3.engine.update` | 1/4 | 1,288/224 | 1,309/245 |
+| `green_sailing_3.changes.insert` | 1/1 | 1,599/209 | 1,620/230 |
+| `admin.$cmd.commitTransaction` | 2/0 → 1/0 | 624/284 → 312/142 | 666/326 → 333/163 |
+
+The full-view bytes are unchanged (3,648 inline, 3,501 own-record per sailing
+delivery). The same AMQP workload carries 34,520 body bytes in 100 turns to
+`[A,C]` and 34,120 body bytes in 100 turns to `[A,B]`; the ACK frames total
+2,100 bytes in each direction's sample set. Removing the read commit does not
+remove any application items or change the write batching.
+
+## Receive-to-ACK-call latency
+
+Each cell is baseline → milestone **p50/p95/p99 in ms**. All measured sailing
+and empty-route quantiles improved in these runs; the unchanged direct control
+was mixed, including slightly worse median and p95 in both inline modes. These
+are local serialized measurements, not a production latency or throughput claim.
+
+| Mongo major | Mode | Existing direct | Empty route | Sailing to `[A,C]` | Sailing to `[A,B]` |
+|---|---|---|---|---|---|
+| 6 | Inline/off | 1.940/2.121/2.482 → 1.944/2.126/2.189 | 1.529/1.708/1.885 → 0.336/0.422/0.459 | 3.680/4.043/4.429 → 2.333/2.674/2.797 | 3.639/4.037/4.118 → 2.352/2.648/3.097 |
+| 6 | Inline/on | 2.111/2.318/2.455 → 2.129/2.383/2.454 | 1.430/1.640/2.001 → 0.306/0.367/0.417 | 3.753/4.196/4.501 → 2.405/2.823/3.163 | 3.763/4.245/4.900 → 2.405/2.806/2.943 |
+| 6 | Own/off | 3.913/4.287/4.672 → 3.485/3.724/3.842 | 1.593/1.771/1.793 → 0.301/0.379/0.470 | 4.020/4.529/4.780 → 2.454/2.885/2.944 | 3.946/4.502/5.226 → 2.400/2.870/2.904 |
+| 6 | Own/on | 3.507/4.059/4.426 → 3.238/3.553/3.593 | 1.503/1.757/1.851 → 0.296/0.395/0.643 | 3.866/4.382/4.681 → 2.559/3.121/3.211 | 3.883/4.276/4.341 → 2.560/3.145/3.467 |
+| 8 | Inline/off | 1.952/2.178/2.440 → 1.965/2.210/2.448 | 1.547/1.672/1.841 → 0.323/0.416/0.490 | 3.510/3.903/4.022 → 2.360/2.773/2.922 | 3.469/3.795/3.916 → 2.358/2.795/2.861 |
+| 8 | Inline/on | 1.953/2.210/2.710 → 2.027/2.258/2.547 | 1.419/1.569/1.664 → 0.292/0.350/0.376 | 3.578/3.956/4.139 → 2.287/2.668/2.792 | 3.561/4.059/5.853 → 2.299/2.719/2.812 |
+| 8 | Own/off | 3.025/3.331/4.119 → 3.020/3.489/3.840 | 1.360/1.481/1.552 → 0.283/0.348/0.532 | 3.544/3.934/4.087 → 2.456/3.042/3.805 | 3.568/3.903/4.035 → 2.438/2.911/3.905 |
+| 8 | Own/on | 3.152/3.395/3.820 → 3.092/3.405/3.494 | 1.433/1.564/1.642 → 0.275/0.311/0.335 | 3.757/4.436/5.409 → 2.599/3.116/3.297 | 3.801/4.333/6.350 → 2.527/3.185/4.211 |
+
+### Receipt provenance
+
+All four runs passed their real-stack checks from clean checkouts. Each receipt
+includes the 32 measured cells and the scenario names of the passing fault gates.
+The milestone receipts include the joined failure, election, recovery, unknown
+commit and process-death gates described above.
+
+| Profile | Mongo | Measured revision | Receipt SHA-256 |
+|---|---|---|---|
+| PR #183 | 6.0.27 | `938575f` | `08d2fb841d56d0350a4a8fd74abf0495f8a110250d8efabe9b934abd25413339` |
+| PR #183 | 8.0.14 | `938575f` | `3436e7e99a2f3e876b4de1cb6fa78cc3ca2ef9785c300459971ab4806cfdadc0` |
+| PR #184 milestone | 6.0.27 | `ca2b886` | `905147d55ffbd83ec41d6553898924339ea2baccbaa67b94ed79db439738df3e` |
+| PR #184 milestone | 8.0.14 | `ca2b886` | `db7d374a35cdaae9e48cc4e328a0e6bd5a6ce596a1fb59941a16ca5e66fedb77` |
