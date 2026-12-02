@@ -98,7 +98,7 @@ export async function joinedElectionAndHandoff(f: Fixture, control: MongoClient)
   });
   const first = wire(0, 'amended', { targets: ['A', 'C'] });
   const second = wire(1, 'amended', { targets: ['A', 'B'] });
-  const empty = wire(0, 'bump', {}, false, 'unbound-order');
+  const empty = wire(2, 'bump', {}, false, 'unbound-order');
   const expected = gates(joinedMode);
   await service.start();
   await receive(f, first, [epochFence, ...expected.sailing]);
@@ -106,9 +106,9 @@ export async function joinedElectionAndHandoff(f: Fixture, control: MongoClient)
   const newPrimary = await stepDown(control, original.address);
   commands.length = 0;
   await receive(f, first, expected.duplicateSailing);
-  await receive(f, empty, expected.empty);
   await joinedState(f, ['A', 'C'], 1);
   await receive(f, second, expected.sailing);
+  await receive(f, empty, expected.empty);
   assert(commands.every(({ address }) => address === newPrimary));
   for (const { commandName, command } of commands) {
     if (commandName !== 'find') continue;
@@ -118,14 +118,16 @@ export async function joinedElectionAndHandoff(f: Fixture, control: MongoClient)
   await joinedState(f, ['A', 'B'], 2);
   await service.shutdown();
   f.trace.drain();
-  await rejectPinnedSecondary(f, original.address, [second, empty, wire(2, 'amended', { targets: ['A', 'C'] })]);
+  await rejectPinnedSecondary(f, original.address, [second, empty, wire(3, 'amended', { targets: ['A', 'C'] })]);
   await handoffRecovery(f, second);
 }
 
 async function rejectPinnedSecondary(f: Fixture, secondary: string, messages: readonly ReturnType<typeof wire>[]) {
   for (const message of messages) await f.publish(message);
-  const direct = `mongodb://${secondary}/?replicaSet=greenfield&directConnection=true`;
-  await assert.rejects(f.open([joinedRegistration], { mongoUri: direct }), /requires replica-set discovery/);
+  const seed = `mongodb://${secondary}/`;
+  for (const suffix of ['?replicaSet=greenfield&directConnection=true', '', '?loadBalanced=true']) {
+    await assert.rejects(f.open([joinedRegistration], { mongoUri: seed + suffix }), /requires replica-set discovery/);
+  }
   // Neither a duplicate, an empty route nor a would-be write even reached a consumer.
   const queue = await f.rabbit.checkQueue(f.queue);
   assert.equal(queue.consumerCount, 0);
