@@ -18,3 +18,6 @@ Private nonsharded transport adapters for commit-native projections.
   changed registry fails before consumption; old bindings are never overwritten.
 
 This package does not implement shard queues, fanout, an inbox, a saga, or distributed ownership.
+
+See the [real-stack receive-to-ACK-call benchmark](integration/delivery-io.md)
+for the synthetic direct and joined delivery baselines.
