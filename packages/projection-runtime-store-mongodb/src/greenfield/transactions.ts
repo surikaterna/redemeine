@@ -1,5 +1,5 @@
 import type { ProjectionGreenfieldWriteOutcome } from '@redemeine/projection-runtime-core';
-import { type ClientSession, MongoBulkWriteError, MongoServerError, type TransactionOptions } from 'mongodb';
+import { type ClientSession, MongoBulkWriteError, MongoInvalidArgumentError, MongoServerError, type TransactionOptions } from 'mongodb';
 
 export const majority = { w: 'majority', journal: true } as const;
 export const binary = { locale: 'simple' } as const;
@@ -45,6 +45,8 @@ export function isServerCode(error: unknown, ...codes: number[]): boolean {
 
 export function rejectedBody(error: unknown): ProjectionGreenfieldWriteOutcome {
   // None of these transaction-body errors can publish the staged writes: we never sent commit.
-  const terminal = isServerCode(error, 2, 10334, 121, 17280, 175, 8000, 11000);
+  const driverBulkItemLimit = error instanceof MongoInvalidArgumentError
+    && /^Document is larger than the maximum size \d+$/.test(error.message);
+  const terminal = driverBulkItemLimit || isServerCode(error, 2, 10334, 121, 17280, 17419, 175, 8000, 11000);
   return { status: terminal ? 'terminal' : 'retryable', reason: message(error, 'Mongo transaction body did not commit.') };
 }

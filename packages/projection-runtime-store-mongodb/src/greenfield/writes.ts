@@ -4,23 +4,27 @@ import {
   projectionGreenfieldCursorKey, projectionGreenfieldHistoryKey, projectionGreenfieldMemberKey, projectionUuidToBase64Url22,
   validateJoinTargetSet
 } from '@redemeine/projection-runtime-core';
-import type { AnyBulkWriteOperation, ClientSession, Document } from 'mongodb';
-import { assertBsonCapacity } from './bsonCapacity';
+import { type AnyBulkWriteOperation, BSON, type ClientSession, type Document } from 'mongodb';
+import { assertBsonCapacity, assertBulkItemBytes, assertDocumentBytes, assertSingleWriteBytes, stateBytes, valueBytes } from './bsonCapacity';
 import type { GreenfieldRow, Namespaces } from './namespaces';
 import { binary, isServerCode, VersionConflict } from './transactions';
+import type { ViewCapacityProofs } from './viewCapacity';
 
 type ViewUpdate = { updateOne: { filter: Document; update: Document; collation: typeof binary; upsert: false } };
 type PreparedWrites = {
   inserts: GreenfieldRow[];
   updates: ViewUpdate[];
   engine: AnyBulkWriteOperation<GreenfieldRow>[];
+  direct: boolean;
 };
+type WritePreparation = { ns: Namespaces; plan: ProjectionGreenfieldCommitPlan; capacity: ViewCapacityProofs; writes: PreparedWrites };
 
 function validVersion(version: ProjectionGreenfieldViewVersion): boolean {
   return isProjectionGreenfieldSequence(version.revision) && isProjectionGreenfieldIdentifier(version.incarnation);
 }
 
-function prepareView(plan: ProjectionGreenfieldCommitPlan, view: ProjectionGreenfieldViewWrite, writes: PreparedWrites): void {
+function prepareView(preparation: WritePreparation, view: ProjectionGreenfieldViewWrite): void {
+  const { plan, writes } = preparation;
   const { targetDocumentId: _id, state, expectedVersion, nextVersion } = view;
   if (!isProjectionGreenfieldIdentifier(_id) || !isPortableProjectionChangeJson(state) || !validVersion(nextVersion)
     || nextVersion.revision !== (expectedVersion?.revision ?? 0) + 1
@@ -28,24 +32,43 @@ function prepareView(plan: ProjectionGreenfieldCommitPlan, view: ProjectionGreen
     throw new Error('Invalid greenfield Mongo view write.');
   }
   const inline = plan.progressPlacement === 'in_document';
-  const initial = { _id, state, ...nextVersion, ...(inline && { sourceProgress: { [plan.sourceProgressKey]: plan.commitSequence } }) };
-  assertBsonCapacity(initial);
-  if (!expectedVersion) writes.inserts.push(initial);
-  else writes.updates.push({ updateOne: {
-    filter: { _id, revision: expectedVersion.revision, incarnation: expectedVersion.incarnation },
-    collation: binary,
-    upsert: false,
-    update: { $set: { state, revision: nextVersion.revision, ...(inline && { [`sourceProgress.${plan.sourceProgressKey}`]: plan.commitSequence }) } }
-  } });
+  if (expectedVersion) prepareUpdate(preparation, view, expectedVersion);
+  else {
+    const row = { _id, state, ...nextVersion, ...(inline && { sourceProgress: { [plan.sourceProgressKey]: plan.commitSequence } }) };
+    assertBulkItemBytes(assertBsonCapacity(row));
+    writes.inserts.push(row);
+  }
   if (!inline) {
     const key = projectionGreenfieldCursorKey(plan, _id, plan.sourceId);
     addEngineRow(writes, key, { kind: 'cursor', sequence: plan.commitSequence });
   }
 }
 
+function prepareUpdate({ ns, plan, capacity, writes }: WritePreparation,
+  view: ProjectionGreenfieldViewWrite, expectedVersion: ProjectionGreenfieldViewVersion
+): void {
+  const { state, targetDocumentId, nextVersion: { revision } } = view;
+  const retained = capacity.retained(ns, plan, view);
+  const bytes = stateBytes(state);
+  const inline = plan.progressPlacement === 'in_document';
+  const marker = inline ? { [plan.sourceProgressKey]: plan.commitSequence } : undefined;
+  // Use null placeholders so the possibly large new state is sized only once.
+  const changedFields = BSON.calculateObjectSize({ state: null, revision, ...marker }) - 5;
+  assertDocumentBytes(retained + changedFields + bytes);
+  const filter = { _id: targetDocumentId, revision: expectedVersion.revision, incarnation: expectedVersion.incarnation };
+  const $set = { state: null, revision, ...(inline && { [`sourceProgress.${plan.sourceProgressKey}`]: plan.commitSequence }) };
+  const statementBytes = BSON.calculateObjectSize({ q: filter, u: { $set }, upsert: false, collation: binary }) + bytes;
+  if (writes.direct) assertSingleWriteBytes(statementBytes);
+  else assertBulkItemBytes(statementBytes);
+  writes.updates.push({ updateOne: { filter, upsert: false, collation: binary, update: { $set: { ...$set, state } } } });
+}
+
 function addEngineRow(writes: PreparedWrites, _id: string, fields: Document): void {
-  assertBsonCapacity({ _id, ...fields });
-  writes.engine.push({ replaceOne: { filter: { _id }, replacement: { _id, ...fields }, collation: binary, upsert: true } });
+  const replacement = { _id, ...fields };
+  const bytes = assertBsonCapacity(replacement);
+  const filter = { _id };
+  assertBulkItemBytes(BSON.calculateObjectSize({ q: filter, u: null, upsert: true, collation: binary }) + bytes);
+  writes.engine.push({ replaceOne: { filter, replacement, collation: binary, upsert: true } });
 }
 
 function prepareMembers(plan: ProjectionGreenfieldCommitPlan, writes: PreparedWrites): void {
@@ -59,11 +82,15 @@ function prepareMembers(plan: ProjectionGreenfieldCommitPlan, writes: PreparedWr
     keys.add(_id);
     validateJoinTargetSet(targetDocumentIds);
     if (targetDocumentIds.length) addEngineRow(writes, _id, { kind: 'members', targetDocumentIds });
-    else writes.engine.push({ deleteOne: { filter: { _id }, collation: binary } });
+    else {
+      const filter = { _id };
+      assertBulkItemBytes(BSON.calculateObjectSize({ q: filter, limit: 1, collation: binary }));
+      writes.engine.push({ deleteOne: { filter, collation: binary } });
+    }
   }
 }
 
-export function prepareWrites(ns: Namespaces, plan: ProjectionGreenfieldCommitPlan): PreparedWrites {
+export function prepareWrites(ns: Namespaces, plan: ProjectionGreenfieldCommitPlan, capacity: ViewCapacityProofs): PreparedWrites {
   if (!isProjectionGreenfieldSequence(plan.commitSequence) || plan.sourceProgressKey !== projectionUuidToBase64Url22(plan.sourceId)
     || (plan.progressPlacement !== 'in_document' && plan.progressPlacement !== 'own_record')
     || (ns.directOnly && plan.members.length) || !plan.views.length) throw new Error('Invalid greenfield Mongo commit plan.');
@@ -71,13 +98,16 @@ export function prepareWrites(ns: Namespaces, plan: ProjectionGreenfieldCommitPl
   if (ns.changes?.collectionName !== plan.history?.collection || (plan.history && plan.history._id !== historyId)) {
     throw new Error('Invalid greenfield Mongo changes registration or application identity.');
   }
-  if (plan.history) assertBsonCapacity(plan.history);
-  const writes: PreparedWrites = { inserts: [], updates: [], engine: [] };
+  if (plan.history) assertSingleWriteBytes(assertBsonCapacity(plan.history));
+  const direct = plan.progressPlacement === 'in_document' && !plan.history && !plan.members.length &&
+    plan.views.length === 1 && plan.views[0]!.expectedVersion !== null;
+  const writes: PreparedWrites = { inserts: [], updates: [], engine: [], direct };
+  const preparation = { ns, plan, capacity, writes };
   const targets = new Set<string>();
   for (const view of plan.views) {
     if (targets.has(view.targetDocumentId)) throw new Error('Duplicate greenfield Mongo view write.');
     targets.add(view.targetDocumentId);
-    prepareView(plan, view, writes);
+    prepareView(preparation, view);
   }
   prepareMembers(plan, writes);
   return writes;

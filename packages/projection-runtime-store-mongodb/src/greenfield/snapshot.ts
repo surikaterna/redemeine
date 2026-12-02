@@ -4,13 +4,14 @@ import {
   ProjectionGreenfieldSnapshotError, type ProjectionGreenfieldTarget, projectionGreenfieldCursorKey,
   projectionGreenfieldMemberKey, projectionUuidToBase64Url22
 } from '@redemeine/projection-runtime-core';
-import type { Collection, Document, FindOptions } from 'mongodb';
+import { BSON, type Collection, type Document, type FindOptions } from 'mongodb';
 import type { GreenfieldRow, Namespaces } from './namespaces';
 import { binary } from './transactions';
+import { observeCapacity, type ViewCapacity } from './viewCapacity';
 
-function rows(collection: Collection<GreenfieldRow>, ids: readonly string[], options: FindOptions, projection?: Document) {
+function rows<T extends Document = GreenfieldRow>(collection: Collection<GreenfieldRow>, ids: readonly string[], options: FindOptions, projection?: Document): Promise<T[]> {
   if (!ids.length) return Promise.resolve([]);
-  return collection.find(
+  return collection.find<T>(
     { _id: ids.length === 1 ? ids[0]! : { $in: ids } },
     { ...options, collation: binary, ...(ids.length === 1 && { limit: 1, singleBatch: true }), ...(projection && { projection }) }
   ).toArray();
@@ -49,10 +50,11 @@ function target(id: string, view: Document | undefined, sequence: unknown): Proj
     || !isPortableProjectionChangeJson(state)) {
     throw new ProjectionGreenfieldSnapshotError(`Invalid Mongo view ${id}.`);
   }
-  return { state, version: { revision, incarnation }, ...(sequence === undefined ? {} : { sequence }) };
+  return { state, version: Object.freeze({ revision, incarnation }), ...(sequence === undefined ? {} : { sequence }) };
 }
 
 export class SnapshotRead {
+  readonly observed: ViewCapacity[] = [];
   private readonly existingIds = new Set<string>();
   private open = true;
 
@@ -83,15 +85,20 @@ export class SnapshotRead {
     const { sourceId, progressPlacement } = this.request;
     const inline = progressPlacement === 'in_document';
     const key = projectionUuidToBase64Url22(sourceId);
-    const projection = { state: 1, revision: 1, incarnation: 1, ...(inline && { [`sourceProgress.${key}`]: 1 }) };
-    const views = new Map((await rows(this.ns.views, ids, this.options, projection)).map((row) => [row._id, row]));
+    const views = new Map<string, { row: GreenfieldRow; raw: Buffer }>();
+    for (const raw of await rows<Buffer>(this.ns.views, ids, { ...this.options, raw: true })) {
+      const row = BSON.deserialize(raw, { bsonRegExp: true }) as GreenfieldRow;
+      views.set(row._id, { row, raw });
+    }
     for (const id of views.keys()) this.existingIds.add(id);
     const cursors = inline ? undefined : readCursors(await rows(this.ns.engine,
       ids.map((id) => projectionGreenfieldCursorKey(this.request, id, sourceId)), this.options));
     return new Map(ids.map((id) => {
       const view = views.get(id);
-      const sequence = cursors ? cursors.get(projectionGreenfieldCursorKey(this.request, id, sourceId)) : view?.sourceProgress?.[key];
-      return [id, target(id, view, sequence)];
+      const sequence = cursors ? cursors.get(projectionGreenfieldCursorKey(this.request, id, sourceId)) : view?.row.sourceProgress?.[key];
+      const observed = target(id, view?.row, sequence);
+      if (view && observed) this.observed.push(observeCapacity(this.ns, observed.version, inline ? key : undefined, view.row, view.raw));
+      return [id, observed];
     }));
   }
 

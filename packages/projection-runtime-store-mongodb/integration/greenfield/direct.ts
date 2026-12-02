@@ -78,21 +78,25 @@ async function portableCases(f: ReturnType<typeof fixture>, process: ReturnType<
 }
 
 async function conflicts(f: ReturnType<typeof fixture>, source: ReturnType<typeof turn>) {
-  const before = (await f.state(order.aggregateId))!;
   const base = {
     projectionName: 'sailing_overview', projectionGeneration: 'v1', applicationId: randomUUID(),
     sourceId: source.streamId, commitId: source.commitId, commitSequence: 4, progressPlacement: 'in_document',
     sourceProgressKey: projectionUuidToBase64Url22(source.streamId),
     members: []
   } as const;
-  for (const expected of [
-    { revision: before.revision - 1, incarnation: before.incarnation },
-    { revision: before.revision, incarnation: randomUUID() }
-  ]) {
+  for (const field of ['revision', 'incarnation'] as const) {
+    const expected = await f.store.loadProjectionSourceCommitSnapshot({
+      ...base, targetDocumentIds: [order.aggregateId], routedMemberships: []
+    }, async ({ targets }) => targets.get(order.aggregateId)!.version);
     const plan: ProjectionGreenfieldCommitPlan = { ...base, views: [{
       targetDocumentId: order.aggregateId, expectedVersion: expected,
       nextVersion: { ...expected, revision: expected.revision + 1 }, state: { count: 999 }
     }] };
+    // Break the CAS on exactly one component after a valid snapshot. Test-only side writer.
+    await f.views.updateOne({ _id: order.aggregateId }, { $set: {
+      [field]: field === 'revision' ? expected.revision + 1 : randomUUID()
+    } });
+    const before = await f.state(order.aggregateId);
     f.commands.length = 0;
     assert.equal((await f.store.commitProjectionSourceCommit(plan)).status, 'retryable');
     requireTrace(f.commands, ['update:views']);

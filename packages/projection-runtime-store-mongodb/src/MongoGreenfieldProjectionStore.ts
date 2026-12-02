@@ -5,7 +5,8 @@ import {
 import type { ClientSession, FindOptions } from 'mongodb';
 import { type MongoGreenfieldProjectionStoreOptions, type Namespaces, registerNamespaces } from './greenfield/namespaces';
 import { SnapshotRead } from './greenfield/snapshot';
-import { type Acknowledgement, acknowledgeTransaction, majority, message, rejectedBody, stageTransaction, type Unresolved } from './greenfield/transactions';
+import { type Acknowledgement, acknowledgeTransaction, majority, message, rejectedBody, stageTransaction, type Unresolved, VersionConflict } from './greenfield/transactions';
+import { ViewCapacityProofs } from './greenfield/viewCapacity';
 import { prepareWrites, writeTransaction } from './greenfield/writes';
 
 export type MongoGreenfieldCommitResolution = Acknowledgement | { readonly status: 'idle' };
@@ -18,12 +19,14 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
   private readonly namespace: ReturnType<typeof registerNamespaces>;
   private readonly session: ClientSession;
   private readonly timeoutMS: number;
+  private readonly capacity = new ViewCapacityProofs();
   private active = false;
   private closed = false;
   private pending?: { kind: 'update' | 'commit'; failure: Unresolved };
 
   constructor(options: MongoGreenfieldProjectionStoreOptions) {
     if (!options.client.options.retryWrites) throw new Error('Greenfield Mongo requires retryWrites on the owner client.');
+    if (options.client.options.autoEncryption) throw new Error('Greenfield Mongo does not support automatic BSON encryption.');
     this.timeoutMS = options.timeoutMS ?? 5000;
     if (!Number.isSafeInteger(this.timeoutMS) || this.timeoutMS <= 0) throw new Error('Invalid greenfield Mongo timeout.');
     this.namespace = registerNamespaces(options.client.db(options.database), options);
@@ -43,13 +46,18 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
       }
       const options: FindOptions = { session: this.session, timeoutMS: this.timeoutMS, readPreference: 'primary' };
       if (ns.directOnly && request.progressPlacement === 'in_document' && request.targetDocumentIds.length <= 1) {
-        return await new SnapshotRead(ns, request, { ...options, readConcern: { level: 'majority' } }).run(callback);
+        const read = new SnapshotRead(ns, request, { ...options, readConcern: { level: 'majority' } });
+        const result = await read.run(callback);
+        this.capacity.confirm(read.observed);
+        return result;
       }
-      const observed = await stageTransaction(this.session, this.timeoutMS, () => new SnapshotRead(ns, request, options).run(callback));
+      const read = new SnapshotRead(ns, request, options);
+      const result = await stageTransaction(this.session, this.timeoutMS, () => read.run(callback));
       const outcome = await acknowledgeTransaction(this.session, this.timeoutMS);
       // This transaction was read-only; a failed commit proof cannot publish any engine mutations.
       if (outcome.status !== 'committed') throw new Error(outcome.reason);
-      return observed;
+      this.capacity.confirm(read.observed);
+      return result;
     } finally {
       this.active = false;
     }
@@ -101,14 +109,11 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
     let writes: ReturnType<typeof prepareWrites>;
     try {
       ns = this.namespace(plan);
-      writes = prepareWrites(ns, plan);
+      writes = prepareWrites(ns, plan, this.capacity);
     } catch (error) {
-      return { status: 'terminal', reason: message(error, 'Invalid greenfield Mongo commit plan.') };
+      return { status: error instanceof VersionConflict ? 'retryable' : 'terminal', reason: message(error, 'Invalid greenfield Mongo commit plan.') };
     }
-    const direct = writes.updates[0];
-    if (direct && plan.views.length === 1 && !writes.engine.length && !plan.history) {
-      return this.updateOne(ns.views, direct);
-    }
+    if (writes.direct) return this.updateOne(ns.views, writes.updates[0]!);
     try {
       await stageTransaction(this.session, this.timeoutMS, () => writeTransaction(ns, plan, writes, this.session, this.timeoutMS));
     } catch (error) {
@@ -125,7 +130,7 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
     const { filter, update, ...options } = prepared.updateOne;
     try {
       const result = await views.updateOne(filter, update, {
-        ...options, session: this.session, writeConcern: majority, timeoutMS: this.timeoutMS
+        ...options, session: this.session, readPreference: 'primary', writeConcern: majority, timeoutMS: this.timeoutMS
       });
       if (result.acknowledged && result.upsertedCount === 0) {
         if (result.matchedCount === 1) return { status: 'committed' } as const;
