@@ -104,6 +104,8 @@ async function checkCoherentDiscovery(db: Db, client: MongoClient) {
     _id: membershipId, format: JOIN_MEMBERSHIP_FORMAT, aggregateType: 'Order', aggregateId: 'amended',
     targetDocumentIds: ['A', 'B'], revision: 1
   });
+  // Keep the collection catalog stable; older MongoDB versions can retry on concurrent collection creation.
+  await views.insertMany(['A', 'B'].map((_id) => ({ _id, state: { visits: 1 }, updatedAt: now, v2Revision: 1, v2WriteId: randomUUID() })));
   let armed = false;
   const dedupeCollection = new Proxy(options.dedupeCollection, { get(target, prop) {
     if (prop === 'findOne') return async (query: Filter<ProjectionDedupeRecord>, findOptions: FindOptions<ProjectionDedupeRecord>) => {
@@ -122,10 +124,10 @@ async function checkCoherentDiscovery(db: Db, client: MongoClient) {
   armed = true;
   const snapshot = await load(hooked, plan, ['A', 'C']);
   assert.deepEqual(snapshot.joinMemberships?.[0]?.targetDocumentIds, ['A', 'B']);
-  assert.deepEqual(snapshot.targets.map(({ targetDocumentId, revision }) => [targetDocumentId, revision]), [['A', null], ['B', null], ['C', null]]);
+  assert.deepEqual(snapshot.targets.map(({ targetDocumentId, revision }) => [targetDocumentId, revision]), [['A', 1], ['B', 1], ['C', null]]);
   const next = await load(store, plan, ['A', 'C']);
   assert.deepEqual(next.joinMemberships?.[0]?.targetDocumentIds, ['A', 'C']);
-  assert.deepEqual(next.targets.map(({ targetDocumentId, revision }) => [targetDocumentId, revision]), [['A', null], ['C', 1]]);
+  assert.deepEqual(next.targets.map(({ targetDocumentId, revision }) => [targetDocumentId, revision]), [['A', 1], ['C', 1]]);
 }
 
 function blockAfterCandidateDelete(options: MongoProjectionStoreOptions<State>) {
