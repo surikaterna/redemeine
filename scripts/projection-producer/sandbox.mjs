@@ -80,10 +80,12 @@ export class Qualification {
   }
 
   async databases(mongoImage, rabbitImage, step) {
+    step('Rabbit container creation');
+    this.startRabbit(rabbitImage);
     step('Mongo replica set bootstrap');
     await this.startMongo(mongoImage);
     step('Rabbit startup');
-    await this.startRabbit(rabbitImage);
+    await this.waitRabbit();
     step('in-network controller startup');
     this.startController();
   }
@@ -123,18 +125,23 @@ export class Qualification {
     );
   }
 
-  async startRabbit(rabbitImage) {
+  startRabbit(rabbitImage) {
     const env = this.environment('rabbit', {
       RABBITMQ_DEFAULT_USER: 'admin',
       RABBITMQ_DEFAULT_PASS: this.secrets.admin,
-      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: '+S 2:2'
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: '+S 2:2',
+      RABBITMQ_CTL_ERL_ARGS: '+S 2:2 +SDcpu 2 +SDio 2'
     });
     this.rabbit = this.run('rabbit', rabbitImage, { args: ['--network-alias', 'rabbit', '--env-file', env] });
+  }
+
+  async waitRabbit() {
     await until(() => {
       try {
         docker('exec', this.rabbit, 'rabbitmqctl', 'await_startup', '--timeout', '3');
         return true;
       } catch {
+        assert(inspect('container', this.rabbit).State.Running, 'Rabbit exited during startup');
         return false;
       }
     }, 'Rabbit startup');
