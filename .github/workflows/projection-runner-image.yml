@@ -1,0 +1,57 @@
+name: Projection runner image smoke
+
+on:
+  pull_request:
+    paths:
+      - 'packages/projection*/**'
+      - 'packages/aggregate/**'
+      - 'packages/kernel/**'
+      - 'scripts/projection-runner-image/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'tsconfig*.json'
+      - 'tsup.config.base.ts'
+      - 'turbo.json'
+      - 'LICENSE'
+      - '.github/workflows/projection-runner-image.yml'
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.21.0'
+          cache: pnpm
+      - name: Fetch pinned public build inputs
+        run: |
+          pnpm install --frozen-lockfile
+          docker pull node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
+          docker pull mongo:8.0.14@sha256:6eaaf8b194dc2c78a61deae63f1c163c2e55769c2157d6406f517d902694c792
+          docker pull rabbitmq:4.1.4-alpine@sha256:b736d649308e1b3e1a116c3f36986b605ee3d03e88f10166be2900083d2e63f2
+      - name: Validate inputs and build explicit synthetic application
+        run: |
+          node --test scripts/projection-runner-image/*.test.mjs
+          bash scripts/projection-runner-image/prepare-fixture.sh "$RUNNER_TEMP/fixture"
+          node scripts/projection-runner-image/build.mjs "$RUNNER_TEMP/fixture" main.js pnpm-lock.yaml "$RUNNER_TEMP/runner-receipts"
+      - name: Smoke immutable local image in isolated Rabbit and Mongo stack
+        run: node scripts/projection-runner-image/smoke.mjs "$RUNNER_TEMP/runner-receipts"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: projection-runner-image-receipts
+          path: ${{ runner.temp }}/runner-receipts/*.json
+          if-no-files-found: error
+          retention-days: 14
