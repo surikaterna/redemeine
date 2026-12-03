@@ -99,12 +99,18 @@ function cursorStats({ executionStats: s, queryPlanner: p }) {
   };
 }
 
-export async function explain(context, request) {
+export async function explainFinds(context, request) {
   const baseline = await twoFind(context, request);
-  const { engine, views, session } = context;
   const finds = {};
+  const { engine, views, session } = context;
   if (request.members.length) finds.members = cursorStats(await find(engine, request.members, session).explain('executionStats'));
   if (baseline.ids.length) finds.views = cursorStats(await find(views, baseline.ids, session).explain('executionStats'));
+  return finds;
+}
+
+export async function explain(context, request) {
+  const finds = await explainFinds(context, request);
+  const { engine, views, session } = context;
   const agg = await context.db.command({
     explain: { aggregate: 1, pipeline: pipeline(context, request), cursor: { batchSize }, collation, allowDiskUse: false },
     verbosity: 'executionStats'
@@ -124,7 +130,7 @@ export async function explain(context, request) {
   });
   const joins = stages.filter((s) => s.foreign);
   assert.deepEqual(joins.map((stage) => stage.foreign), [engine.collectionName, views.collectionName]);
-  assert.equal(joins[0].totalDocsExamined, baseline.members.length);
+  assert.equal(joins[0].totalDocsExamined, finds.members?.nReturned ?? 0);
   assert.equal(joins[1].totalDocsExamined, request.existing);
   for (const stage of joins) {
     assert.equal(stage.collectionScans, 0);

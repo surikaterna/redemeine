@@ -8,7 +8,7 @@ import { methods } from './reads.mjs';
 
 // Use the existing transport workspace's locked RabbitMQ client, with no runtime changes.
 const require = createRequire(new URL('../../../projection-transport/package.json', import.meta.url));
-const { connect } = require('amqplib');
+export const { connect } = require('amqplib');
 const queue = 'lookup-benchmark';
 const collation = { locale: 'simple' };
 const tx = { readPreference: 'primary', writeConcern: { w: 'majority', j: true } };
@@ -41,21 +41,21 @@ async function apply(context, method, event) {
   return BSON.calculateObjectSize(row.state);
 }
 
-async function consumer(connection, context) {
+export async function consumer(connection, handle, queueName = queue) {
   const channel = await connection.createConfirmChannel();
-  await channel.assertQueue(queue, { durable: true });
+  await channel.assertQueue(queueName, { durable: true });
   await channel.prefetch(1);
   let pending;
-  await channel.consume(queue, async (message) => {
+  await channel.consume(queueName, async (message) => {
     if (!pending) throw new Error('Unscheduled delivery');
     const { method, resolve, reject } = pending;
     try {
       assert(message && !message.fields.redelivered);
       const receive = performance.now();
-      const stateBsonBytes = await apply(context, method, JSON.parse(message.content.toString()));
+      const result = await handle(method, JSON.parse(message.content.toString()));
       channel.ack(message);
       const ack = performance.now();
-      resolve({ receive, ack, stateBsonBytes });
+      resolve({ ...result, receive, ack });
     } catch (error) {
       reject(error);
     }
@@ -65,7 +65,7 @@ async function consumer(connection, context) {
       const handled = new Promise((resolve, reject) => { pending = { method, resolve, reject }; });
       const deadline = setTimeout(() => pending?.reject(new Error('Delivery did not reach ACK within 60 seconds')), 60_000);
       try {
-        assert(channel.sendToQueue(queue, body, { persistent: true }));
+        assert(channel.sendToQueue(queueName, body, { persistent: true }));
         const [result] = await Promise.all([handled, channel.waitForConfirms()]);
         return result;
       } finally {
@@ -77,8 +77,8 @@ async function consumer(connection, context) {
       // Channel close round trip follows the ACKs; any unsettled delivery would be requeued.
       await channel.close();
       const verified = await connection.createChannel();
-      assert.equal(await verified.get(queue, { noAck: false }), false);
-      await verified.deleteQueue(queue);
+      assert.equal(await verified.get(queueName, { noAck: false }), false);
+      await verified.deleteQueue(queueName);
       await verified.close();
     }
   };
@@ -132,7 +132,7 @@ export async function ackBenchmark(context, tap, clientOptions, schedule) {
   const independent = new MongoClient(tap.uri, clientOptions);
   const connection = await connect(process.env.LOOKUP_RABBIT_URI);
   try {
-    const broker = await consumer(connection, context);
+    const broker = await consumer(connection, async (method, event) => ({ stateBsonBytes: await apply(context, method, event) }));
     const runs = [];
     for (const scenario of scenarios().filter(({ name }) => name.endsWith('-hot'))) {
       runs.push(await cell(context, independent.db(context.db.databaseName), tap, broker, scenario, schedule));
