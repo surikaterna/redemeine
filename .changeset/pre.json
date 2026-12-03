@@ -57,6 +57,7 @@
     "mirage-nested-list-static-commands",
     "mirage-scalar-cache-identity",
     "mirage-typesafe-dx",
+    "native-join-membership-sets",
     "neat-sagas-organize",
     "observed-projection-tail",
     "plain-legacy-envelopes",

@@ -1,5 +1,12 @@
 # @redemeine/projection-router-core
 
+## 0.1.1-pre.6
+
+### Patch Changes
+
+- Updated dependencies [[`b3bd3b9`](https://github.com/surikaterna/redemeine/commit/b3bd3b92462cfffd7fd835ae065e4ef660750fa6)]:
+  - @redemeine/projection@0.2.0-pre.6
+
 ## 0.1.1-pre.5
 
 ### Patch Changes
