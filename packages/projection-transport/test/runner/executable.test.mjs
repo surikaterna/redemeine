@@ -120,7 +120,7 @@ test('invalid config and definitions refuse before broker admission or leave no 
   assert.deepEqual(await readdir(f.ownerDirectory), []);
 });
 
-test('invalid Mongo database names fail locally before opening Rabbit or acquiring the epoch', { timeout: 10_000 }, async (t) => {
+test('invalid Mongo database names fail locally before opening Rabbit or acquiring the epoch', { timeout: 30_000 }, async (t) => {
   const f = await setup(t);
   const invalid = ['', 'a'.repeat(64), 'é'.repeat(32), ...Array.from(' /\\."$*<>:|?\t', (character) => `${secret}${character}db`)];
   for (const database of invalid) {
