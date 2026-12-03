@@ -90,8 +90,9 @@ WiredTiger cache and 256 MiB oplog settings in both arms.
 
 ## Measurement and limits
 
-See the [generated tables](greenfield-sailing-amendment-results.md) and
-the [compressed raw receipts](greenfield-sailing-amendment-receipts/).
+See the [generated tables](greenfield-sailing-amendment-results.md).
+The compressed raw receipts are checked into the repository under
+`docs/architecture/greenfield-sailing-amendment-receipts/`.
 Mongo byte counts are uncompressed loopback OP_MSG request and reply
 lengths, including protocol overhead, not physical storage writes.
 The write-phase total includes the view update, cursor update and
