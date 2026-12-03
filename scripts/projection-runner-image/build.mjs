@@ -30,7 +30,9 @@ function stage(ctx, app, entry, lock, revision) {
     baseLocalImageId: baseImage,
     sourceDateEpoch: Number(git('show', '-s', '--format=%ct', revision))
   };
-  for (const name of ['start', 'probe']) copyFileSync(join(here, `${name}.mjs`), join(target, `.redemeine-${name}.mjs`));
+  for (const name of ['start', 'probe', 'owner-admin', 'owner-mount']) {
+    copyFileSync(join(here, `${name}.mjs`), join(target, `.redemeine-${name}.mjs`));
+  }
   writeFileSync(join(target, '.redemeine-entry.mjs'), `import ${JSON.stringify(`./${entry}`)};\n`);
   writeFileSync(join(target, '.redemeine-dependencies.json'), json(dependencyNotices(target, files)));
   copyFileSync(join(repo, 'LICENSE'), join(ctx, 'LICENSE'));

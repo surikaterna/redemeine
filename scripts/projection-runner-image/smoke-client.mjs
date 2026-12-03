@@ -107,6 +107,16 @@ async function observe(stage) {
 
 const [action, input] = process.argv.slice(2);
 switch (action) {
+  case 'setup':
+    await withBroker(async (channel) => {
+      await channel.assertExchange(env.REDEMEINE_DEAD_LETTER_EXCHANGE, 'direct', { durable: true });
+      await channel.assertQueue(env.REDEMEINE_RABBIT_QUEUE, {
+        durable: true,
+        deadLetterExchange: env.REDEMEINE_DEAD_LETTER_EXCHANGE,
+        deadLetterRoutingKey: env.REDEMEINE_DEAD_LETTER_ROUTING_KEY
+      });
+    });
+    break;
   case 'first':
     await publish([...['A', 'B', 'C'].map((id, i) => message(i, id)), message(0, undefined, ['A', 'B'])]);
     break;

@@ -25,7 +25,7 @@
       "--env-file",
       "<env-file>",
       "--mount",
-      "type=volume,source=<owner-volume>,target=/var/lib/redemeine-projection",
+      "type=volume,source=<owner-volume>,target=/var/lib/redemeine-projection,volume-nocopy",
       "<local-image-id>"
     ],
     "graceSeconds": "Greater than REDEMEINE_DRAIN_MS in seconds, with supervisor margin (40 for default drain). No automatic restart.",
@@ -35,7 +35,7 @@
     "provisioningMode": "docker-env-file",
     "contract": {
       "required": {
-        "REDEMEINE_MONGO_URI": "MongoDB URI, mongodb:// or mongodb+srv://",
+        "REDEMEINE_MONGO_URI": "MongoDB URI (mongodb:// or mongodb+srv://) with replicaSet naming the actual replica set; directConnection=true and loadBalanced=true are not supported. Example: mongodb://mongo-a:27017,mongo-b:27017/?replicaSet=projection-rs",
         "REDEMEINE_MONGO_DATABASE": "Portable MongoDB database name, at most 63 UTF-8 bytes",
         "REDEMEINE_RABBIT_URI": "AMQP URI, amqp:// or amqps://",
         "REDEMEINE_RABBIT_QUEUE": "Externally provisioned durable consumer queue with matching dead letter settings",
@@ -60,7 +60,12 @@
     "ownerUid": 10001,
     "ownerGid": 10001,
     "directoryMode": "0700",
-    "persistenceContract": "Use one explicitly provisioned persistent local named volume per exclusive namespace set. Verify ownership/mode in container, retain across replacement, never swap in empty volume to bypass an active/paused marker. No tmpfs, network storage, shared-host ownership, or automatic marker removal."
+    "provisioningMode": "explicit-once-no-copy",
+    "provisionArgv": ["node", "scripts/projection-runner-image/owner-volume.mjs", "provision", "<local-image-id>", "<owner-volume>"],
+    "beforeLaunchArgv": ["node", "scripts/projection-runner-image/owner-volume.mjs", "verify", "<local-image-id>", "<owner-volume>"],
+    "provisionStamp": ".redemeine-owner-provisioned-v1",
+    "supportedFilesystemTypes": ["btrfs", "ext2", "ext3", "ext4", "f2fs", "xfs", "zfs"],
+    "persistenceContract": "Commission exactly one new, empty, local-driver volume with no driver options per exclusive namespace set; serialize commissioning and launches. Bind the volume to its namespace in operator inventory and preserve the original backing storage across replacement. Never provision on restart or recover by substituting, deleting, restoring or recreating a volume. The provisioning stamp is not an ownership marker or proof of historical continuity. Startup rejects unsupported or detectable ephemeral filesystems, not arbitrary storage loss, rollback or lookalike backing."
   },
   "lifecycle": {
     "readinessContract": {
@@ -73,6 +78,14 @@
     "cleanHandoffContract": {
       "exitCode": 0,
       "diagnostic": "projection-runner: signal",
+      "checkStoppedArgv": [
+        "node",
+        "scripts/projection-runner-image/owner-volume.mjs",
+        "check-stopped",
+        "<stopped-container-image-id>",
+        "<owner-volume>",
+        "<stopped-container>"
+      ],
       "requiresAbsent": ["projection-owner.active", "projection-owner.paused"],
       "unsafe": "Any pause, timeout, unclean exit or unknown state requires investigation; preserve the owner volume and no force-unlock."
     },

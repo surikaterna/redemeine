@@ -1,27 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { env } from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { docker, inspect, logs } from './docker.mjs';
+import { ownerMount } from './owner-volume.mjs';
+
+export { docker, inspect, localDaemon, logs } from './docker.mjs';
 
 export const services = {
   mongo: 'mongo:8.0.14@sha256:6eaaf8b194dc2c78a61deae63f1c163c2e55769c2157d6406f517d902694c792',
   rabbit: 'rabbitmq:4.1.4-alpine@sha256:b736d649308e1b3e1a116c3f36986b605ee3d03e88f10166be2900083d2e63f2'
-};
-
-function command(args) {
-  const result = spawnSync('docker', args, { encoding: 'utf8', timeout: 35000 });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, `docker ${args[0]}: ${result.stderr}`);
-  return result;
-}
-
-export const docker = (...args) => command(args).stdout.trim();
-export const inspect = (kind, name) => JSON.parse(docker(kind, 'inspect', name))[0];
-export const logs = (name) => {
-  const { stdout, stderr } = command(['logs', name]);
-  return { stdout: stdout.trim(), stderr: stderr.trim() };
 };
 
 export async function until(fn, label, timeout = 25000) {
@@ -31,14 +19,6 @@ export async function until(fn, label, timeout = 25000) {
     await delay(100);
   }
   assert.fail(`Timed out: ${label}`);
-}
-
-export function localDaemon() {
-  const endpoint =
-    env.DOCKER_CONTEXT || !env.DOCKER_HOST
-      ? docker('context', 'inspect', docker('context', 'show'), '--format', '{{.Endpoints.docker.Host}}')
-      : env.DOCKER_HOST;
-  assert(endpoint.startsWith('unix://'), 'The smoke requires a local Docker daemon.');
 }
 
 export class Sandbox {
@@ -66,9 +46,10 @@ export class Sandbox {
   resource(kind, name, create) {
     const identity = create();
     this.cleanup.unshift(() => {
-      docker(kind, 'rm', ...(kind === 'container' ? ['-fv'] : []), kind === 'volume' ? name : identity);
       const filter = kind === 'volume' ? [`name=^${identity}$`] : [`id=${identity}`];
-      assert(!docker(kind, 'ls', ...(kind === 'container' ? ['-a'] : []), '-q', '--filter', ...filter));
+      const exists = () => docker(kind, 'ls', ...(kind === 'container' ? ['-a'] : []), '-q', '--filter', ...filter);
+      if (exists()) docker(kind, 'rm', ...(kind === 'container' ? ['-fv'] : []), kind === 'volume' ? name : identity);
+      assert(!exists());
     });
     return identity;
   }
@@ -96,10 +77,6 @@ export class Sandbox {
     if (diagnostic !== undefined) assert.deepEqual(output, { stdout: '', stderr: diagnostic });
   }
 
-  ownerArgs(readOnly = false) {
-    return `type=volume,source=${this.volume},target=/var/lib/redemeine-projection${readOnly ? ',readonly' : ''}`;
-  }
-
   withOwnerVolume(readOnly, script) {
     return docker(
       'run',
@@ -108,7 +85,7 @@ export class Sandbox {
       '--network=none',
       '--read-only',
       '--mount',
-      this.ownerArgs(readOnly),
+      ownerMount(this.volume, readOnly),
       this.imageId,
       '-e',
       `const fs = require('node:fs'), dir = '/var/lib/redemeine-projection'; ${script}`

@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { sha256 } from './build-input.mjs';
+import { stampName } from './owner-mount.mjs';
+import { checkStopped, initializeOwnerVolume, ownerMount, requireLocalVolume } from './owner-volume.mjs';
 import { docker, inspect, localDaemon, logs, Sandbox, services, until } from './smoke-docker.mjs';
+import { assertRejectedMounts } from './smoke-owner.mjs';
 
 const here = import.meta.dirname;
 const hardening = ['--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges'];
@@ -11,12 +16,12 @@ const ready = '/app/.redemeine-probe.mjs';
 const active = { 'projection-owner.active': [10001, 10001, '600'] };
 
 function assertOwner(box, files) {
-  assert.deepEqual(JSON.parse(box.ownerFiles()), { directory: [10001, 10001, '700'], files });
+  assert.deepEqual(JSON.parse(box.ownerFiles()), { directory: [10001, 10001, '700'], files: { [stampName]: [0, 0, '444'], ...files } });
 }
 
-function runOwner(box, receipt, name, mount = true) {
-  const args = [...hardening, '--stop-timeout', '40', '--env-file', box.envFile];
-  if (mount) args.push('--mount', box.ownerArgs());
+function runOwner(box, receipt, name, volume, extra = []) {
+  const args = [...hardening, '--stop-timeout', '40', '--env-file', box.envFile, ...extra];
+  if (volume) args.push('--mount', ownerMount(volume));
   const owner = box.run(name, box.imageId, { args });
   const details = inspect('container', owner);
   assert.equal(details.HostConfig.ReadonlyRootfs, true);
@@ -28,8 +33,9 @@ function runOwner(box, receipt, name, mount = true) {
   assert.deepEqual([details.Path, ...details.Args], [...receipt.process.entrypoint, ...receipt.process.cmd]);
   assert.deepEqual(
     details.Mounts.map(({ Name, Destination, RW }) => [Name, Destination, RW]),
-    mount ? [[box.volume, receipt.ownerMount.containerTarget, true]] : []
+    volume ? [[volume, receipt.ownerMount.containerTarget, true]] : []
   );
+  if (volume) assert.equal(details.HostConfig.Mounts[0].VolumeOptions.NoCopy, true);
   return owner;
 }
 
@@ -143,50 +149,69 @@ async function drain(box, owner) {
   box.client('amend', '1');
   box.client('admitted', count);
   box.client('amend', '2');
-  docker('kill', '--signal=SIGTERM', owner);
-  await until(() => probe(owner, '/ready')?.[1]?.phase === 'draining', 'runner draining', 2000);
-  assert.deepEqual(probe(owner, '/ready'), [503, { phase: 'draining' }]);
-  assertOwner(box, active);
-  box.waitExit(owner, 0, 'projection-runner: signal');
-  assertOwner(box, {});
+  await Promise.all([promisify(execFile)('docker', ['stop', owner], { timeout: 45000 }), observeDraining(box, owner)]);
+  checkStopped(box.imageId, box.volume, owner);
   await expectQueue(box, 1, 0);
   box.client('observe', 'drained');
 }
 
-async function unsafeRestart(box, receipt, owner) {
+async function observeDraining(box, owner) {
+  await until(() => probe(owner, '/ready')?.[1]?.phase === 'draining', 'runner draining', 2000);
+  assert.deepEqual(probe(owner, '/ready'), [503, { phase: 'draining' }]);
+  assertOwner(box, active);
+}
+
+async function unsafeRestart(box, run, owner) {
   const count = box.client('failpoint');
   box.client('amend', '3');
   box.client('admitted', count);
   docker('kill', '--signal=SIGKILL', owner);
   box.waitExit(owner, 137);
+  assert.throws(() => checkStopped(box.imageId, box.volume, owner), /exit cleanly/);
   assertOwner(box, active);
   await expectQueue(box, 1, 0);
-  box.waitExit(runOwner(box, receipt, 'refused'), 1, 'projection-runner: startup_failed');
+  box.waitExit(run('refused'), 1, 'projection-runner: startup_failed');
   await expectQueue(box, 1, 0);
   box.client('observe', 'restarted');
   assertOwner(box, active);
 }
 
 async function scenarios(box, receipt) {
-  box.waitExit(runOwner(box, receipt, 'missing-mount', false), 2, 'projection-runner-image: invalid_owner_mount');
-  // Docker seeds metadata on empty volumes; keep a file so startup sees the bad mode.
-  box.withOwnerVolume(false, "fs.writeFileSync(dir+'/mode-fixture',''); fs.chmodSync(dir, 0o755);");
-  box.waitExit(runOwner(box, receipt, 'unprotected-mount'), 2, 'projection-runner-image: invalid_owner_mount');
-  box.withOwnerVolume(false, "fs.chmodSync(dir, 0o700); fs.unlinkSync(dir+'/mode-fixture');");
-  const first = runOwner(box, receipt, 'first');
+  const run = (name, volume = box.volume, extra) => runOwner(box, receipt, name, volume, extra);
+  box.client('setup');
+  await assertRejectedMounts(box, run, () => expectQueue(box, 0, 0));
+  initializeOwnerVolume(box.imageId, box.volume);
+  assert.throws(() => initializeOwnerVolume(box.imageId, box.volume), /owner_admin_refused/);
+  requireLocalVolume(box.volume);
+  assertOwner(box, {});
+  box.withOwnerVolume(false, 'fs.chmodSync(dir, 0o755);');
+  box.waitExit(run('unprotected-mount'), 2, 'projection-runner-image: invalid_owner_mount');
+  box.withOwnerVolume(false, 'fs.chmodSync(dir, 0o700);');
+  await rejectInvalidMongoUris(box, run);
+  const first = run('first');
   await waitReady(first);
   assertOwner(box, active);
-  box.waitExit(runOwner(box, receipt, 'overlapping-owner'), 1, 'projection-runner: startup_failed');
+  box.waitExit(run('overlapping-owner'), 1, 'projection-runner: startup_failed');
   box.client('first');
   box.client('observe', 'first');
   await expectQueue(box, 0, 1);
   await until(() => inspect('container', first).State.Health?.Status === 'healthy', 'container healthcheck');
   await drain(box, first);
-  const next = runOwner(box, receipt, 'clean-successor');
+  const next = run('clean-successor');
   await waitReady(next);
   box.client('observe', 'restarted');
   await expectQueue(box, 0, 1);
-  await unsafeRestart(box, receipt, next);
+  await unsafeRestart(box, run, next);
+}
+
+async function rejectInvalidMongoUris(box, run) {
+  const uris = { standalone: '', direct: '?replicaSet=smoke&directConnection=true', balancer: '?loadBalanced=true' };
+  for (const [name, query] of Object.entries(uris)) {
+    const owner = run(name, box.volume, ['-e', `REDEMEINE_MONGO_URI=mongodb://mongo:27017/${query}`]);
+    box.waitExit(owner, 1, 'projection-runner: startup_failed');
+    await expectQueue(box, 0, 0);
+    assertOwner(box, {});
+  }
 }
 
 async function main([directory, ...extra]) {
@@ -194,6 +219,7 @@ async function main([directory, ...extra]) {
   localDaemon();
   const bytes = readFileSync(join(directory, 'runner.json'));
   const receipt = JSON.parse(bytes);
+  assert.equal(receipt.configuration.contractSha256, sha256(readFileSync(join(here, 'contract.json'))));
   const imageId = receipt.image.localImageId;
   assert.match(imageId, /^sha256:[a-f0-9]{64}$/u);
   const {
@@ -241,6 +267,9 @@ function writeSmoke(directory, runnerBytes, image, versions, sandbox) {
         gates: {
           readOnlyNonRoot: true,
           missingMountRefused: true,
+          absentAndUnprovisionedVolumesRefused: true,
+          tmpfsNamedVolumeRefusedAcrossSigkill: true,
+          invalidMongoTopologiesRefused: true,
           unprotectedMountRefused: true,
           overlappingOwnerRefused: true,
           directJoined: true,

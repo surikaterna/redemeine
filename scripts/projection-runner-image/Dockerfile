@@ -12,7 +12,7 @@ WORKDIR /app
 COPY --chown=0:0 app/ /app/
 COPY --chown=0:0 provenance.json LICENSE /usr/share/doc/redemeine/
 RUN chmod -R a-w,a+rX /app /usr/share/doc/redemeine \
-    && install -d -o 10001 -g 10001 -m 0700 /var/lib/redemeine-projection \
+    && install -d -m 0755 /var/lib/redemeine-projection \
     && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
