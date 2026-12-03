@@ -49,4 +49,6 @@ export interface LeanProjectionRabbitWorkerOptions {
   readonly observeDeliveryTiming?: (timing: LeanRabbitDeliveryTiming) => void | Promise<void>;
   readonly observePause?: (pause: LeanProjectionRabbitPause) => void | Promise<void>;
   readonly onConsumerCancelled?: () => void | Promise<void>;
+  /** Unexpected channel close; not emitted for intentional drain and disconnect. */
+  readonly onChannelLost?: () => void | Promise<void>;
 }

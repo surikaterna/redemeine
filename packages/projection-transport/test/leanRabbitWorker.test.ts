@@ -21,6 +21,20 @@ describe('lean Rabbit admission', () => {
     await worker.stop();
   });
 
+  it('reports peer channel loss once, not intentional shutdown', async () => {
+    const onChannelLost = jest.fn();
+    const { worker, channel } = workerFixture({ onChannelLost });
+    await worker.resume(confirmed);
+    await worker.start(channel);
+    await worker.stop();
+    expect(onChannelLost).not.toHaveBeenCalled();
+    await worker.start(channel);
+    channel.emit('close');
+    await tick();
+    expect(onChannelLost).toHaveBeenCalledTimes(1);
+    await worker.stop();
+  });
+
   it.each([
     ['byte limit', Buffer.alloc(1025), wire().id],
     ['JSON', Buffer.from('{'), wire().id],
