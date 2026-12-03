@@ -11,7 +11,11 @@ if docker container inspect "$name" >/dev/null 2>&1 || docker volume inspect "$v
   echo "Refusing to reuse $name or $volume" >&2
   exit 1
 fi
-if [[ ${LOOKUP_PHASE:-read} == ack ]] && docker container inspect "$rabbit" >/dev/null 2>&1; then
+phase="${LOOKUP_PHASE:-read}"
+case "$phase" in read|ack|amendment) ;; *) exit 2 ;; esac
+needs_rabbit=false
+if [[ "$phase" != read ]]; then needs_rabbit=true; fi
+if $needs_rabbit && docker container inspect "$rabbit" >/dev/null 2>&1; then
   echo "Refusing to reuse $rabbit" >&2
   exit 1
 fi
@@ -19,7 +23,7 @@ fi
 docker volume create "$volume" >/dev/null
 cleanup() {
   docker rm -f -v "$name" >/dev/null 2>&1 || true
-  if [[ ${LOOKUP_PHASE:-read} == ack ]]; then docker rm -f -v "$rabbit" >/dev/null 2>&1 || true; fi
+  if $needs_rabbit; then docker rm -f -v "$rabbit" >/dev/null 2>&1 || true; fi
   docker volume rm "$volume" >/dev/null
 }
 trap cleanup EXIT
@@ -36,7 +40,7 @@ done
 docker exec "$name" mongosh --quiet --eval \
   'const r=rs.initiate({_id:"lookupbench",members:[{_id:0,host:"127.0.0.1:27017"}]}); if (r.ok !== 1) throw Error(EJSON.stringify(r));' >&2
 port="$(docker port "$name" 27017/tcp)"
-if [[ ${LOOKUP_PHASE:-read} == ack ]]; then
+if $needs_rabbit; then
   docker run -d --name "$rabbit" --memory=512m --memory-swap=512m --cpus=1 \
     -e RABBITMQ_DEFAULT_USER=lookup -e RABBITMQ_DEFAULT_PASS=lookup \
     -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 +A 4' -e 'RABBITMQ_CTL_ERL_ARGS=+S 2:2' \
@@ -52,5 +56,8 @@ if [[ ${LOOKUP_PHASE:-read} == ack ]]; then
   fi
   rabbit_port="$(docker port "$rabbit" 5672/tcp)"
   export LOOKUP_RABBIT_URI="amqp://lookup:lookup@127.0.0.1:${rabbit_port##*:}"
+  export LOOKUP_RABBIT_CONTAINER="$rabbit"
 fi
-LOOKUP_UPSTREAM_PORT="${port##*:}" LOOKUP_CONTAINER="$name" node --expose-gc main.mjs
+entry=main.mjs
+if [[ "$phase" == amendment ]]; then entry=../amendment-benchmark/main.mjs; fi
+LOOKUP_UPSTREAM_PORT="${port##*:}" LOOKUP_CONTAINER="$name" node --expose-gc "$entry"

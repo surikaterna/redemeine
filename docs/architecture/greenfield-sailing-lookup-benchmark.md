@@ -2,6 +2,8 @@
 
 `redemeine-r2k9`, PR #185. Benchmark only, based on the primary-only joined reads
 qualified in #184 (`f91879e`). Neither read variant is wired into the runtime.
+For the matched write comparison with the two finds held fixed, see the
+[one-line amendment benchmark](greenfield-sailing-amendment-benchmark.md).
 
 ## What was compared
 
