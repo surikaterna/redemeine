@@ -9,7 +9,7 @@ import { hostIo } from './hostIo';
 import { epochFailure, joinedElectionAndHandoff, readFailure } from './joinedCausality';
 import { joinedLatePublication, joinedProcessDeath, latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
-import { runnerDeliveryAndDrain, runnerPause } from './productionRunner';
+import { runnerDeliveryAndDrain, runnerPause, runnerRejectsInvalidDatabase } from './productionRunner';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
 
@@ -27,8 +27,8 @@ async function main() {
     assert.equal(hosts.length, 3);
     const rabbitVersion = rabbit.connection.serverProperties.version;
     assert.equal(rabbitVersion, '4.1.4');
-    const run = async <T>(label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<T>) => {
-      const f = await fixture(mongo.db(`green_${label}`), admin);
+    const run = async <T>(label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<T>, database = `green_${label}`) => {
+      const f = await fixture(mongo.db(database), admin);
       try { return await operation(f); } finally { await f.clean(); }
     };
     const withWire = async (label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<unknown>) => {
@@ -41,7 +41,9 @@ async function main() {
     };
     const benchmarks: Record<string, unknown> = {};
     await run('startup', pristineStartup);
-    await run('runner_delivery', (f) => runnerDeliveryAndDrain(f, mongo));
+    await withWire('runner_invalid_db', runnerRejectsInvalidDatabase);
+    const maxLengthRunnerDatabase = `green_runner-${'å'.repeat(25)}`; // 63 UTF-8 bytes.
+    await run('runner_delivery', (f) => runnerDeliveryAndDrain(f, mongo), maxLengthRunnerDatabase);
     await withWire('runner_terminal', (f) => runnerPause(f, mongo, false));
     await withWire('runner_unresolved', (f) => runnerPause(f, mongo, true));
     const host = await run('host', hostIo);
@@ -76,7 +78,7 @@ async function main() {
       realSemantics: ['pristineStartup', 'deadLetter', 'lostAck', 'exceptionalRecovery', 'cleanPausedRecovery', 'latePublication',
         'partialDefinitions', 'drainOwnership', 'processDeathAfterMajority', 'processDeathBeforeMajority',
         'joinedEpochFailure', 'joinedReadFailure', 'joinedLatePublication', 'joinedProcessDeath', 'joinedElectionAndHandoff',
-        'rejectPinnedSecondary', 'runnerDeliveryAndDrain', 'runnerTerminalHandoff', 'runnerUnresolvedOwnerHeld']
+        'rejectPinnedSecondary', 'runnerRejectsInvalidDatabase', 'runnerDeliveryAndDrain', 'runnerTerminalHandoff', 'runnerUnresolvedOwnerHeld']
     }, null, 2)}\n`, { flag: 'wx' });
   } finally {
     await Promise.all([mongo.close(), rabbit.close()]);

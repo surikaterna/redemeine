@@ -34,6 +34,14 @@ function rabbitUri(env: Environment) {
   return value;
 }
 
+function mongoDatabase(env: Environment) {
+  const field = 'REDEMEINE_MONGO_DATABASE';
+  const value = setting(env, field);
+  // Use MongoDB's portable name rules without contacting the server the driver will discover.
+  if (Buffer.byteLength(value, 'utf8') > 63 || /[ /\\."$*<>:|?]/u.test(value)) throw new InvalidRunnerSetting(field);
+  return value;
+}
+
 export function readRunnerConfig(env: Environment) {
   if (Object.keys(env).some((key) => key.startsWith('MONGODB_LOG_'))) throw new InvalidRunnerSetting('MONGODB_LOG_*');
   const ownerDirectory = setting(env, 'REDEMEINE_OWNER_DIRECTORY');
@@ -48,7 +56,7 @@ export function readRunnerConfig(env: Environment) {
       ownerDirectory,
       mongoUri,
       rabbitUrl: rabbitUri(env),
-      database: setting(env, 'REDEMEINE_MONGO_DATABASE'),
+      database: mongoDatabase(env),
       engineCollection: setting(env, 'REDEMEINE_ENGINE_COLLECTION', 'engine'),
       queue: setting(env, 'REDEMEINE_RABBIT_QUEUE'),
       partitionId: setting(env, 'REDEMEINE_PARTITION_ID'),

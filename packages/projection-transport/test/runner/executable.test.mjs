@@ -120,6 +120,16 @@ test('invalid config and definitions refuse before broker admission or leave no 
   assert.deepEqual(await readdir(f.ownerDirectory), []);
 });
 
+test('invalid Mongo database names fail locally before opening Rabbit or acquiring the epoch', { timeout: 10_000 }, async (t) => {
+  const f = await setup(t);
+  const invalid = ['', 'a'.repeat(64), 'é'.repeat(32), ...Array.from(' /\\."$*<>:|?\t', (character) => `${secret}${character}db`)];
+  for (const database of invalid) {
+    await run(t, { ...f.env, REDEMEINE_MONGO_DATABASE: database, REDEMEINE_STARTUP_MS: '1000' }).expectExit(2, 'invalid_config (REDEMEINE_MONGO_DATABASE)');
+    assert.equal(f.connections, 0);
+    assert.deepEqual(await readdir(f.ownerDirectory), []);
+  }
+});
+
 test('clean paused handoff stays offline; an existing active marker is never removed', { timeout: 10_000 }, async (t) => {
   const f = await setup(t);
   await writeFile(join(f.ownerDirectory, ownerFiles.paused), 'recovery');

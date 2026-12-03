@@ -10,7 +10,7 @@ import { awaitEvidence, type Fixture, majority, ORDER, PARTITION, type Row, SAIL
 import { type MongoWire, mongoWire } from './mongoWire';
 import { type RabbitWire, rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
 
-async function runner(f: Fixture, mongoUri: string, rabbitUrl = f.options.rabbitUrl) {
+async function runner(f: Fixture, mongoUri: string, rabbitUrl = f.options.rabbitUrl, database = f.db.databaseName) {
   const portReservation = createServer().listen(0, '127.0.0.1');
   await once(portReservation, 'listening');
   const address = portReservation.address();
@@ -21,7 +21,7 @@ async function runner(f: Fixture, mongoUri: string, rabbitUrl = f.options.rabbit
     env: {
       REDEMEINE_OWNER_DIRECTORY: f.options.ownerDirectory,
       REDEMEINE_MONGO_URI: mongoUri,
-      REDEMEINE_MONGO_DATABASE: f.db.databaseName,
+      REDEMEINE_MONGO_DATABASE: database,
       REDEMEINE_RABBIT_URI: rabbitUrl,
       REDEMEINE_RABBIT_QUEUE: f.queue,
       REDEMEINE_PARTITION_ID: PARTITION,
@@ -62,6 +62,27 @@ async function ready(owner: Awaited<ReturnType<typeof runner>>) {
     assert.deepEqual(await response.json(), { phase: 'ready' });
     return true;
   }, 'production runner ready');
+}
+
+export async function runnerRejectsInvalidDatabase(f: Fixture) {
+  const { mongo, rabbit } = f.measured!;
+  await f.rabbit.assertQueue(f.queue, { durable: true, deadLetterExchange: f.options.deadLetterExchange, deadLetterRoutingKey: f.dead });
+  const owner = await runner(f, mongo.uri, rabbit.url, 'invalid/name');
+  try {
+    await awaitEvidence(() => owner.child.exitCode !== null || rabbit.connections > 0 || undefined, 'runner refused invalid database');
+    if (rabbit.connections) {
+      await ready(owner);
+      assert.fail(`Invalid database reached /ready=200 with ${(await f.rabbit.checkQueue(f.queue)).consumerCount} Rabbit consumer(s)`);
+    }
+    assert.deepEqual(await owner.exit, [2, null], owner.logs);
+    assert.equal(owner.logs, 'projection-runner: invalid_config (REDEMEINE_MONGO_DATABASE)\n');
+    assert.equal(rabbit.connections, 0);
+    assert.equal((await f.rabbit.checkQueue(f.queue)).consumerCount, 0);
+    assert.equal(mongo.connections, 0);
+    await f.mark(false);
+  } finally {
+    await owner.close();
+  }
 }
 
 async function publishAndAck(f: Fixture, rabbit: RabbitWire, message: ReturnType<typeof wire>, acks: number) {

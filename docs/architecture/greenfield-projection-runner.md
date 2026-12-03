@@ -34,12 +34,14 @@ Values below are environment variables on the launched process. Set URI secrets 
 | `REDEMEINE_RABBIT_QUEUE`, `REDEMEINE_PARTITION_ID` | Required; dedicated queue and expected producer partition |
 | `REDEMEINE_DEAD_LETTER_EXCHANGE`, `REDEMEINE_DEAD_LETTER_ROUTING_KEY` | Required; downstream binding/queue provisioned separately |
 | `REDEMEINE_MONGO_URI` | Required; named replica-set discovery URI, not a direct or load-balanced connection |
-| `REDEMEINE_MONGO_DATABASE` | Required; reserved namespace, not inferred from the URI |
+| `REDEMEINE_MONGO_DATABASE` | Required; reserved database name, not inferred from the URI; at most 63 UTF-8 bytes |
 | `REDEMEINE_ENGINE_COLLECTION` | `engine`; separate from all registered views/history |
 | `REDEMEINE_MONGO_TIMEOUT_MS` | `5000`; per-operation deadline, range 1–300000 |
 | `REDEMEINE_MAX_MESSAGE_BYTES` | `65536`; range 1–67108864 |
 | `REDEMEINE_HEALTH_PORT` | `8080`; TCP 1–65535 on IPv4 loopback only |
 | `REDEMEINE_STARTUP_MS`, `REDEMEINE_DRAIN_MS` | `30000` each; range 1–300000 |
+
+Use a portable MongoDB database name. The runner rejects empty names, control characters, spaces, and any of `/ \ . " $ * < > : | ?` before acquiring the owner epoch or opening Rabbit. Non-ASCII names can be used within the byte limit. This check is local; it does not check whether the database exists or is reachable.
 
 Set the supervisor's termination grace period above the drain deadline. Do not automatically restart a failed runner on nonzero exit; treat it as requiring an operator decision. Keep driver/runtime diagnostic tracing disabled in production; the runner refuses `MONGODB_LOG_*` settings. Runner messages are limited to fixed outcome codes, setting names, and known pause kinds, not input values, exception text, broker metadata, or payloads.
 
