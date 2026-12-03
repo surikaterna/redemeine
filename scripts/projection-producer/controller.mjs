@@ -21,8 +21,12 @@ const majority = { readConcern: { level: 'majority' } };
 const order = { aggregateType: 'Order', aggregateId: 'Order42' };
 const watch = 'qualification.capture';
 const orderStream = '00000000-0000-4000-8000-000000000001';
-const directStream = '00000000-0000-4000-8000-000000000002';
 const laneStream = '00000000-0000-4000-8000-000000000003';
+const sailingStreams = {
+  A: '00000000-0000-4000-8000-000000000004',
+  B: '00000000-0000-4000-8000-000000000005',
+  C: '00000000-0000-4000-8000-000000000002'
+};
 const env = process.env;
 
 async function mongo(uri, fn) {
@@ -96,10 +100,9 @@ class CommitDb extends Db {
 }
 
 function fixture(step) {
-  if (step === 'direct') return [directStream, { aggregateType: 'Sailing', aggregateId: 'C' }, ['scheduled'], {}];
-  if (step === 'A' || step === 'B') {
-    const id = `00000000-0000-4000-8000-00000000000${step === 'A' ? 4 : 5}`;
-    return [id, { aggregateType: 'Sailing', aggregateId: step }, ['scheduled'], {}];
+  if (step === 'direct' || Object.hasOwn(sailingStreams, step)) {
+    const id = step === 'direct' ? 'C' : step;
+    return [sailingStreams[id], { aggregateType: 'Sailing', aggregateId: id }, ['scheduled'], {}];
   }
   if (step === 'negative') return [laneStream, order, ['amended'], { sailingIds: ['B'] }];
   if (step === 'initial') return [orderStream, order, ['amended', 'amended'], { sailingIds: ['A', 'B'] }];
@@ -126,12 +129,12 @@ async function append(step) {
     assert(row);
     assert.equal(row.streamId, streamId);
     assert.equal(row.partitionId, 'master');
-    assert.equal(row.commitSequence, step === 'warm' ? 1 : 0);
+    assert.equal(row.commitSequence, step === 'warm' || step === 'direct' ? 1 : 0);
     assert.deepEqual(
       row.events.map(({ id, type, payload, aggregateType, aggregateId }) => ({ id, type, payload, aggregateType, aggregateId })),
       input.map(({ id, type, payload, aggregateType, aggregateId }) => ({ id, type, payload, aggregateType, aggregateId }))
     );
-    const versions = step === 'initial' ? [0, 1] : step === 'warm' ? [2] : [0];
+    const versions = step === 'initial' ? [0, 1] : step === 'warm' ? [2] : step === 'direct' ? [1] : [0];
     assert.deepEqual(
       row.events.map(({ version }) => version),
       versions
@@ -142,11 +145,11 @@ async function append(step) {
 
 async function capture(expected) {
   return rabbit('positive', async (channel) => {
-    const message = await channel.get(watch, { noAck: false });
+    // This is the observer copy, not the runner delivery under test.
+    const message = await channel.get(watch, { noAck: true });
     if (!message) return null;
     assert.equal(message.properties.messageId, expected);
     const body = JSON.parse(message.content);
-    channel.ack(message);
     return { body, sha256: sha256(message.content) };
   });
 }
@@ -166,7 +169,6 @@ async function projection(stage) {
   return mongo(env.ADMIN_MONGO, async (client) => {
     const db = client.db('views');
     const marker = projectionUuidToBase64Url22(orderStream);
-    const direct = projectionUuidToBase64Url22(directStream);
     const member = projectionGreenfieldMemberKey({ projectionName: 'sailingManifest', projectionGeneration: 'v1' }, order);
     const ids = stage === 'initial' ? ['A', 'B'] : ['A', 'C'];
     const evidence = {};
@@ -175,7 +177,7 @@ async function projection(stage) {
       const applied = stage === 'direct' ? undefined : stage === 'warm' ? 1 : id !== 'C' ? 0 : undefined;
       assert.deepEqual(row?.state, { id, orderIds: stage !== 'direct' && ids.includes(id) ? ['Order42'] : [] });
       assert.equal(row?.sourceProgress?.[marker], applied);
-      if (id === 'C') assert.equal(row?.sourceProgress?.[direct], 0);
+      assert.equal(row?.sourceProgress?.[projectionUuidToBase64Url22(sailingStreams[id])], id === 'C' ? 1 : 0);
       evidence[id] = row;
     }
     if (stage === 'direct') return evidence;

@@ -12,6 +12,10 @@ export const exchange = 'tapeworm.master.commits';
 export const queue = 'rdm.projection.commits';
 export const checkpoint = 'qualification';
 export const runnerImage = 'sha256:538422f51d0593d0a9fd4b6f7f50ca8cd51aaa53476dda23de129ea9a3aa0295';
+export const qualifiedServices = {
+  mongo: 'mongo:8.0.17@sha256:f76c917358b2c4ca1272dd160c82a762408e4e35c8174bf0aede36e7423dbf74',
+  rabbit: 'rabbitmq:4.1.4-management@sha256:1021c980f89ffafd43a7a0a583a847a2ba71f1f1ad9a574136849fcce167180b'
+};
 const runnerSha = '098dabf5e91ced11d331ebc4668d375e574b05fc71370226651390d974f8d739';
 const smokeSha = '40d2eed756b2cbb1e4636a0f9fc5188d287565ab2b63067f6c685de3a79298d3';
 

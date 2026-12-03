@@ -34,7 +34,16 @@ async function worker(box, receipt, name) {
       ) === 'true'
     );
   });
+  box.checkNoDefaultRoute(id);
   return id;
+}
+
+async function waitBoundary(box, id, lane) {
+  await wait(box, `${lane} initial checkpoint boundary`, () => {
+    assert(inspect('container', id).State.Running, 'Stock dispatcher exited before its checkpoint boundary');
+    return box.control('positions')[lane];
+  });
+  box.checkNoDefaultRoute(id);
 }
 
 function stop(box, id, role) {
@@ -106,8 +115,11 @@ async function positive(box, step, dropped = false) {
   assert.equal(result.delivery.redelivered, false);
   assert.equal(result.pub.sha256, captured.sha256);
   assert.equal(result.delivery.sha256, captured.sha256);
-  await wait(box, 'producer durable checkpoint advance', () => box.control('positions').positive?.token === fixture.token);
-  return { id: fixture.id, sequence: fixture.sequence, events: fixture.events, ...result, commands: delta(box, before) };
+  const checkpoint = await wait(box, 'producer durable checkpoint advance', () => {
+    const position = box.control('positions').positive;
+    return position?.token === fixture.token ? position : null;
+  });
+  return { id: fixture.id, sequence: fixture.sequence, events: fixture.events, checkpoint, ...result, commands: delta(box, before) };
 }
 
 const directBudget = ['views.sailing_manifests.find', 'views.sailing_manifests.update'];
@@ -146,7 +158,8 @@ async function expectEmpty(box, lane, consumers) {
 
 async function negative(box, publisher) {
   const id = box.publisher(publisher, 'negative');
-  const before = await wait(box, 'negative initial checkpoint boundary', () => box.control('positions').negative);
+  await waitBoundary(box, id, 'negative');
+  const before = box.control('positions').negative;
   const fixture = box.control('append', 'negative');
   const result = await wait(box, 'stock mandatory Basic.Return', () => {
     const wire = events(box);
@@ -169,28 +182,43 @@ async function negative(box, publisher) {
   return { ...result, checkpointBefore: before, checkpointWhileReturning: during, checkpointAfter: after, noWorkerDelivery: true };
 }
 
-export async function scenarios(box, runner, publisher) {
+export async function scenarios(box, runner, publisher, evidence, step) {
   const run = (name) => worker(box, runner, name);
+  step('positive runner and stock publisher startup');
   const first = await run('first');
   const stock = box.publisher(publisher, 'positive');
-  await wait(box, 'positive initial checkpoint boundary', () => box.control('positions').positive);
-  const cold = await positive(box, 'A');
-  const seed = await positive(box, 'B');
-  const direct = await positive(box, 'direct');
+  await waitBoundary(box, stock, 'positive');
+  step('cold Sailing A');
+  const cold = (evidence.cold = await positive(box, 'A'));
+  step('seed Sailing B');
+  const seed = (evidence.seed = await positive(box, 'B'));
+  step('seed Sailing C');
+  const seedC = (evidence.seedC = await positive(box, 'C'));
+  step('direct Sailing C and command budget');
+  const direct = (evidence.direct = await positive(box, 'direct'));
   assert.deepEqual(direct.commands, directBudget);
-  box.control('projection', 'direct');
-  const initial = await positive(box, 'initial');
-  box.control('projection', 'initial');
+  evidence.directState = box.control('projection', 'direct');
+  step('multi-event Order and initial membership');
+  const initial = (evidence.initial = await positive(box, 'initial'));
+  evidence.initialState = box.control('projection', 'initial');
+  step('warm Order and Sailing join with lost ACK');
   assert.equal(box.control('arm').armed, true);
-  const warm = await positive(box, 'warm', true);
+  const warm = (evidence.warm = await positive(box, 'warm', true));
   assert.deepEqual(warm.commands, [...orderBudget, ...joinedBudget]);
-  const saved = box.control('projection', 'warm');
-  const replay = await redelivery(box, run, first, warm, saved);
+  evidence.budgets = {
+    directSailing: direct.commands.length,
+    directOrder: warm.commands.slice(0, orderBudget.length).length,
+    joinedSailing: warm.commands.slice(orderBudget.length).length
+  };
+  const saved = (evidence.saved = box.control('projection', 'warm'));
+  step('clean handoff and actual broker redelivery');
+  evidence.replay = await redelivery(box, run, first, warm, saved);
   stop(box, stock, 'stock');
-  const unroutable = await negative(box, publisher);
+  step('unroutable stock publish and checkpoint invariance');
+  evidence.unroutable = await negative(box, publisher);
   assert.deepEqual(box.control('projection', 'warm'), saved);
   const wire = events(box);
-  const expected = [cold.id, seed.id, direct.id, initial.id, warm.id];
+  const expected = [cold.id, seed.id, seedC.id, direct.id, initial.id, warm.id];
   assert.deepEqual(
     wire.filter((e) => e.method === 'publish' && e.tenant === 'positive').map(({ messageId }) => messageId),
     expected
@@ -207,12 +235,13 @@ export async function scenarios(box, runner, publisher) {
       ['ack', false],
       ['ack', false],
       ['ack', false],
+      ['ack', false],
       ['ack', true],
       ['ack', false]
     ]
   );
   traces(box);
-  return { cold, seed, direct, initial, warm, replay, unroutable, saved, sourceReads: [0, 0] };
+  evidence.sourceReads = [0, 0];
 }
 
 export async function infrastructure(box, runner) {

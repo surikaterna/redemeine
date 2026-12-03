@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { docker, inspect, localDaemon } from '../projection-runner-image/docker.mjs';
 import { services } from '../projection-runner-image/smoke-docker.mjs';
-import { runnerReceipt, source, stockEntrypoint } from './pins.mjs';
+import { qualifiedServices, runnerReceipt, source, stockEntrypoint } from './pins.mjs';
 import { Qualification } from './sandbox.mjs';
 import { infrastructure, scenarios } from './scenarios.mjs';
 
@@ -56,10 +56,10 @@ function publisherImage(id) {
   return details.Id;
 }
 
-function serviceImage(reference, tag) {
-  assert(reference?.startsWith(`${tag}@`) && /@sha256:[a-f0-9]{64}$/u.test(reference), `Verified ${tag} digest required`);
+function serviceImage(reference, approved) {
+  assert(reference === approved, `Approved service digest required: ${approved}`);
   const details = image(reference);
-  assert(details.RepoDigests.includes(`${tag.split(':')[0]}@${reference.split('@')[1]}`), 'Local digest mismatch');
+  assert(details.RepoDigests.includes(`${reference.split(':')[0]}@${reference.split('@')[1]}`), 'Local digest mismatch');
   return details.Id;
 }
 
@@ -99,7 +99,11 @@ async function qualify(box, receipt, result, infra, publisher) {
   step('commission runner owner volume');
   box.commission();
   step(infra ? 'infrastructure readiness and fixture' : 'stock publication, projection, redelivery and return');
-  result.measurements = infra ? await infrastructure(box, receipt) : await scenarios(box, receipt, publisher);
+  if (infra) result.measurements = await infrastructure(box, receipt);
+  else {
+    result.measurements = {};
+    await scenarios(box, receipt, publisher, result.measurements, step);
+  }
   result.status = infra ? 'infrastructure-only' : 'passed';
 }
 
@@ -109,8 +113,9 @@ async function main() {
   const { root, output } = privateRoot(values['run-root'], values.receipt);
   const { network, receipt, evidence } = preflight(values);
   const publisher = infra ? null : publisherImage(values['publisher-image-id']);
-  const mongo = infra ? image(services.mongo).Id : serviceImage(values['mongo-image'], 'mongo:8.0.17');
-  const rabbit = infra ? image(services.rabbit).Id : serviceImage(values['rabbit-image'], 'rabbitmq:4.1.4-management');
+  const refs = infra ? services : qualifiedServices;
+  const mongo = infra ? image(refs.mongo).Id : serviceImage(values['mongo-image'], refs.mongo);
+  const rabbit = infra ? image(refs.rabbit).Id : serviceImage(values['rabbit-image'], refs.rabbit);
   const temp = mkdtempSync(join(root, 'private-'));
   const box = new Qualification(temp, network);
   const result = {
@@ -121,6 +126,7 @@ async function main() {
     publisher: publisher && { id: publisher, ...source },
     mongo,
     rabbit,
+    serviceReferences: refs,
     runnerLaunch: receipt.invocation.argv,
     topology: { internal: true, gateway: 'isolated', publishedPorts: [], exchange: 'tapeworm.master.commits' }
   };
@@ -130,6 +136,13 @@ async function main() {
     result.status = 'failed';
     result.failedPhase = phase;
     result.diagnostic = /QUAL_DIAG (?:unknown|(?:controller|wire)\.mjs:\d+:\d+) (?:unknown|\d+)/u.exec(error?.message ?? '')?.[0];
+    result.failureLocation = /(?:scenarios|sandbox)\.mjs:\d+:\d+/u.exec(error?.stack ?? '')?.[0];
+    result.timeout = /^Timed out: ([a-z0-9 -]+)$/iu.exec(error?.message ?? '')?.[1];
+    try {
+      result.producerDiagnostics = box.producerDiagnostics();
+    } catch {
+      result.producerDiagnostics = 'unavailable';
+    }
     process.exitCode = 1;
   } finally {
     phase = 'run-owned cleanup';

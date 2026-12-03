@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { docker, inspect } from '../projection-runner-image/docker.mjs';
+import { docker, inspect, logs } from '../projection-runner-image/docker.mjs';
 import { checkStopped, initializeOwnerVolume } from '../projection-runner-image/owner-volume.mjs';
 import { until } from '../projection-runner-image/smoke-docker.mjs';
 import { checkpoint, exchange, harness, queue, runnerImage } from './pins.mjs';
@@ -15,6 +15,7 @@ export class Qualification {
   constructor(root, network) {
     this.root = root;
     this.network = network;
+    this.producers = {};
     this.volume = `${network}-owner`;
     this.label = `org.redemeine.producer-sandbox=${secret()}`;
     this.secrets = Object.fromEntries(['admin', 'pubpos', 'pubneg', 'worker', 'mongo', 'srcpos', 'srcneg', 'target'].map((role) => [role, secret()]));
@@ -219,9 +220,18 @@ export class Qualification {
     return rows.length === 4 && rows.every(({ messages_ready, messages_unacknowledged }) => messages_ready === 0 && messages_unacknowledged === 0);
   }
 
+  checkNoDefaultRoute(id) {
+    const table = docker('exec', id, 'cat', '/proc/net/route');
+    const destinations = table
+      .split('\n')
+      .slice(1)
+      .map((line) => line.trim().split(/\s+/u)[1]);
+    assert(destinations.length > 0 && !destinations.includes('00000000'), 'Runtime container must have no IPv4 default route');
+  }
+
   publisher(image, lane) {
     const positive = lane === 'positive';
-    return this.run(`publisher-${lane}`, image, {
+    const id = this.run(`publisher-${lane}`, image, {
       args: [
         '--stop-timeout',
         '20',
@@ -240,6 +250,40 @@ export class Qualification {
         })
       ]
     });
+    this.producers[lane] = id;
+    return id;
+  }
+
+  producerDiagnostics() {
+    return Object.fromEntries(
+      Object.entries(this.producers).map(([lane, id]) => {
+        const {
+          State: { Running: running, ExitCode: exitCode }
+        } = inspect('container', id);
+        const { stdout, stderr } = logs(id);
+        const text = `${stdout}\n${stderr}`;
+        const categories = [
+          /Dispatcher started/u,
+          /Dispatcher retry/u,
+          /Dispatcher fatal/u,
+          /Authentication failed/iu,
+          /not authorized/iu,
+          /ACCESS[_ -]REFUSED/iu,
+          /NOT[_ -]ALLOWED/iu,
+          /ECONNREFUSED/u,
+          /ENOTFOUND/u,
+          /MongoServerSelectionError/u,
+          /Expected BSON Timestamp/u,
+          /MODULE_NOT_FOUND/u,
+          /ERR_[A-Z_]+/u,
+          /Could not decode/u,
+          /namespace/iu,
+          /timed out/iu,
+          /server selection/iu
+        ];
+        return [lane, { running, exitCode, categories: categories.filter((pattern) => pattern.test(text)).map(({ source }) => source) }];
+      })
+    );
   }
 
   worker(receipt, name) {

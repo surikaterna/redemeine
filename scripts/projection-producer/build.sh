@@ -22,7 +22,9 @@ mkdir "$root/context"
 git -C "$1" archive "$pin" package.json package-lock.json turbo.json tsconfig.base.json \
   packages/tapeworm packages/tapeworm_dispatcher_mdb_rmq > "$root/context.tar"
 [[ $(sha256sum < "$root/context.tar" | cut -d' ' -f1) == "$archive" ]]
-tar -xf "$root/context.tar" -C "$root/context"
+# The context's parent is private; retain tracked file modes so the stock
+# nonroot process can read COPYed manifests in the resulting image.
+tar --same-permissions -xf "$root/context.tar" -C "$root/context"
 if ! timeout --kill-after=5 180 docker buildx build --builder default --network=none --pull=false \
   --platform linux/amd64 --progress plain --load --iidfile "$root/iid" \
   --build-arg REVISION="$pin" --build-arg VERSION=0.2.0 --build-arg CORE_VERSION=0.6.0 \
