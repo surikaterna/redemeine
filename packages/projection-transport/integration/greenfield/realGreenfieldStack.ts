@@ -9,6 +9,7 @@ import { hostIo } from './hostIo';
 import { epochFailure, joinedElectionAndHandoff, readFailure } from './joinedCausality';
 import { joinedLatePublication, joinedProcessDeath, latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
+import { runnerDeliveryAndDrain, runnerPause } from './productionRunner';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
 
@@ -40,6 +41,9 @@ async function main() {
     };
     const benchmarks: Record<string, unknown> = {};
     await run('startup', pristineStartup);
+    await run('runner_delivery', (f) => runnerDeliveryAndDrain(f, mongo));
+    await withWire('runner_terminal', (f) => runnerPause(f, mongo, false));
+    await withWire('runner_unresolved', (f) => runnerPause(f, mongo, true));
     const host = await run('host', hostIo);
     await withWire('paused_handoff', cleanPausedRecovery);
     for (const [index, mode] of modes.entries()) {
@@ -72,7 +76,7 @@ async function main() {
       realSemantics: ['pristineStartup', 'deadLetter', 'lostAck', 'exceptionalRecovery', 'cleanPausedRecovery', 'latePublication',
         'partialDefinitions', 'drainOwnership', 'processDeathAfterMajority', 'processDeathBeforeMajority',
         'joinedEpochFailure', 'joinedReadFailure', 'joinedLatePublication', 'joinedProcessDeath', 'joinedElectionAndHandoff',
-        'rejectPinnedSecondary']
+        'rejectPinnedSecondary', 'runnerDeliveryAndDrain', 'runnerTerminalHandoff', 'runnerUnresolvedOwnerHeld']
     }, null, 2)}\n`, { flag: 'wx' });
   } finally {
     await Promise.all([mongo.close(), rabbit.close()]);

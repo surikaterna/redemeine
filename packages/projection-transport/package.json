@@ -12,6 +12,10 @@
     "./greenfield": {
       "types": "./dist/greenfield.d.ts",
       "import": "./dist/greenfield.js"
+    },
+    "./runner": {
+      "types": "./dist/runner.d.ts",
+      "import": "./dist/runner.js"
     }
   },
   "files": [
@@ -19,8 +23,8 @@
   ],
   "scripts": {
     "build": "tsup",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.integration.json --noEmit",
-    "test": "pnpm exec jest --config ../../jest.config.js --roots packages/projection-transport/test",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.integration.json --noEmit && tsc -p tsconfig.examples.json",
+    "test": "node --test test/runner/*.test.mjs && pnpm exec jest --config ../../jest.config.js --roots packages/projection-transport/test",
     "test:real-stack": "bash integration/run-real-stack.sh",
     "test:greenfield-stack": "bash integration/run-greenfield-stack.sh",
     "test:real-join-memberships": "tsx integration/realJoinMembership.ts",

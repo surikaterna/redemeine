@@ -9,7 +9,7 @@ This is the clean-deployment path from PR #183 (`redemeine-50t2`). It does **not
 3. Use a clean database/namespace and immutable registry per deployment. View collections are exclusive; `engine` stores tagged membership and optional target-local cursors, and optionally configure a separate `changes` history collection. Existing collections of the correct schema survive **clean** host stop/start. The service does not check or create collections on startup, bind a producer exchange, verify permissions by writing, or attest to previous namespace contents. Do not mount a legacy database or reuse a prior owner's namespace with a new directory.
 4. Put the replica-set name explicitly in `mongoUri` (for example `mongodb://db1:27017,db2:27017,db3:27017/?replicaSet=orders`) and make the advertised members reachable so the driver can discover the current primary. Do not use `directConnection=true`, `loadBalanced=true`, a standalone, a mongos, or an endpoint that hides replica-set discovery. Unsupported URI options are rejected before Rabbit admission, even for direct-only definitions. This matters for no-write decisions too: in direct-connection mode the Node driver would send `primaryPreferred` even for a `primary` read. With supported discovery, the driver selects the new primary after an election; the service adds no per-delivery topology probe.
 
-The private workspace entry point composes the owner, Rabbit, coordinator and Mongo; a host supplies definitions and starts it:
+For an unattended executable with signals, deadlines and local health, use the [compiled application runner](greenfield-projection-runner.md). The private service entry point composes the owner, Rabbit, coordinator and Mongo; a custom host supplies definitions and starts it:
 
 ```typescript
 import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
@@ -39,7 +39,7 @@ const service = await openGreenfieldProjectionService<[{ count: number }]>({
       }
     }
   }],
-  observePause: (pause) => { console.error('Projection admission paused:', pause); }
+  observePause: ({ kind }) => { console.error('Projection admission paused:', kind); }
 });
 if (service.paused) {
   // An unattended launcher must return the pause cleanly, not exit with a held epoch.

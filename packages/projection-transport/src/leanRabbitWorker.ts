@@ -18,6 +18,7 @@ interface Session {
   readonly seen: WeakSet<RabbitDelivery>;
   accepting: boolean;
   closed: boolean;
+  closing: boolean;
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -170,10 +171,11 @@ export class LeanProjectionRabbitWorker {
 
   private openSession(channel: LeanProjectionRabbitChannel): Session {
     const session: Session = {
-      channel, seen: new WeakSet(), accepting: false, closed: false,
+      channel, seen: new WeakSet(), accepting: false, closed: false, closing: false,
       onClose: () => {
         session.accepting = false;
         session.closed = true;
+        if (!session.closing && !this.stopping) notify(this.options.onChannelLost, undefined);
       }
     };
     channel.once('close', session.onClose);
@@ -203,6 +205,7 @@ export class LeanProjectionRabbitWorker {
     await this.turn;
     const session = this.session;
     if (!session) return;
+    session.closing = true;
     try {
       if (!session.closed) await session.channel.close();
     } catch (error) {
