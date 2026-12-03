@@ -38,13 +38,20 @@ Our workflow follows the standard GitHub Flow model:
    ```bash
    corepack enable
    corepack install
-   pnpm install --frozen-lockfile --ignore-scripts
+   pnpm install --frozen-lockfile
    ```
 4. Run tests frequently:
     ```bash
     pnpm exec turbo run test --continue
     ```
 5. Commit your changes and open a **Pull Request**.
+
+`pnpm install` sets up Husky automatically. On commit, Husky runs
+`pnpm run format:staged` to format staged files with Biome and preserve unstaged edits.
+
+The `qualify` PR check verifies formatting on the files the PR changes and runs
+`pnpm lint` across the workspace. To fix a
+reported file locally, run `pnpm exec biome format --write -- path/to/file`.
 
 See [Releasing packages](docs/releasing.md) for version PRs, nonpublishing packed
 checks and the explicitly approved publication procedure. Run `pnpm run test:release:simple`

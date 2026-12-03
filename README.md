@@ -137,7 +137,7 @@ a contributor prerequisite, installer, or packer. Keep `pnpm-lock.yaml` authorit
 corepack enable
 corepack install
 # Install dependencies
-pnpm install --frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile
 
 # Build all packages
 pnpm exec turbo run build
