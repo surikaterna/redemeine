@@ -7,6 +7,9 @@ export type {
   ProjectionWarning
 } from './types';
 export * from './contracts/joinMembership';
+export * from './joinSeed';
+export * from './contracts/joinSeedProvenance';
+export { prepareProjectionSeedWrite } from './contracts/projectionSeedWrite';
 export * from './contracts/dispatchBinding';
 export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets } from './joinCandidateRouting';
 export type {

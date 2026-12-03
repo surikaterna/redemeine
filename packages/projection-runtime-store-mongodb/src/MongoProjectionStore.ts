@@ -7,7 +7,7 @@ import type {
   ProjectionUuidBase64Url22
 } from '@redemeine/projection-runtime-core';
 import {
-  matchNativeProjectionCaptures, registerNativeProjectionCaptureSnapshot, validateCommitProjectionSourceCommitRelationships
+  matchNativeProjectionCaptures, prepareProjectionSeedWrite, registerNativeProjectionCaptureSnapshot, validateCommitProjectionSourceCommitRelationships
 } from '@redemeine/projection-runtime-core';
 import { BSON, type ClientSession, type TransactionOptions, type UpdateOptions } from 'mongodb';
 import type { Checkpoint, IProjectionStore, ProjectionStoreAtomicManyResult, ProjectionStoreCommitAtomicManyRequest } from './contracts';
@@ -61,6 +61,10 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
     return this.options.joinMembershipCollection && this.options.collection.find ? 'set-v1' : undefined;
   }
 
+  get joinSeedCapability(): 'atomic-join-seed-v1' | undefined {
+    return this.joinMembershipCapability ? 'atomic-join-seed-v1' : undefined;
+  }
+
   async load(documentId: string): Promise<TState | null> {
     const row = await this.options.collection.findOne({ _id: documentId });
     return row ? row.state : null;
@@ -108,6 +112,9 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
 
   async loadProjectionSourceCommitSnapshot(request: LoadProjectionSourceCommitSnapshotRequest): Promise<ProjectionSourceCommitSnapshot<TState>> {
     if (request.joinMembership && !this.joinMembershipCapability) throw new Error('Join membership sets are not configured.');
+    if (request.joinSeedVersion !== undefined && (request.joinSeedVersion !== 1 || !request.joinMembership || !this.joinSeedCapability)) {
+      throw new Error('Join initialization is not configured.');
+    }
     await this.initializeProjectionSourceCommitStore();
     // Negative candidate reads and membership rows must describe the same database instant.
     // Keep the scalar/direct snapshot path untouched.
@@ -118,6 +125,7 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
       const loaded = await read();
       const proof = protectSourceSnapshot(loaded, request);
       if (proof) {
+        if (request.joinSeedVersion === 1) loaded.snapshot.joinSeedReadSet = 'revision-cas-v1';
         this.sourceSnapshots.set(loaded.snapshot, proof);
         registerNativeProjectionCaptureSnapshot(loaded.snapshot);
       }
@@ -141,6 +149,9 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   async commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>, snapshot?: ProjectionSourceCommitSnapshot<TState>
   ): Promise<CommitProjectionSourceCommitResult> {
+    const prepared = prepareProjectionSeedWrite(request);
+    if (typeof prepared === 'string') return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: prepared };
+    request = prepared;
     const malformed = validateCommitProjectionSourceCommitRelationships(request)
       ?? (request.joinMembershipFences && !this.joinMembershipCapability ? 'Join membership sets are not configured.' : null)
       ?? (request.additionalWrites && !this.options.changeCollection ? 'projection_changes collection is not configured' : null);
