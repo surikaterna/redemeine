@@ -89,7 +89,8 @@ const rejectMalformed = (reason: string): CommitProjectionSourceCommitResult => 
   reason
 });
 
-const validateDocuments = <TState>(request: CommitProjectionSourceCommitRequest<TState>, state: V2State): string | null => {
+const validateDocuments = <TState>(request: CommitProjectionSourceCommitRequest<TState>, state: V2State,
+  documents: ReadonlyMap<string, StoredDocument<TState>>): string | null => {
   const ids = new Set<string>();
   for (const document of request.finalDocuments) {
     if (ids.has(document.targetDocumentId)) return `duplicate document ${document.targetDocumentId}`;
@@ -97,6 +98,9 @@ const validateDocuments = <TState>(request: CommitProjectionSourceCommitRequest<
     const key = documentKey(request.projectionName, request.projectionGeneration, document.targetDocumentId);
     const actual = state.documentMetadata.get(key)?.revision ?? null;
     if (actual !== document.expectedRevision) return `document revision conflict for ${document.targetDocumentId}`;
+  }
+  for (const id of request.absentCandidateDocumentIds ?? []) {
+    if (documents.has(id)) return `joined candidate is no longer absent: ${id}`;
   }
   return null;
 };
@@ -175,7 +179,7 @@ export const loadV2Snapshot = <TState>(
       const link = state.links.get(linkKey(request.projectionName, request.projectionGeneration, aggregateType, aggregateId));
       return { aggregateType, aggregateId, targetDocumentId: link?.targetDocumentId ?? null, revision: link?.revision ?? null };
     }),
-    ...(joinMemberships ? { joinMemberships } : {}),
+    ...(joinMemberships ? { joinMemberships, joinCandidateAbsenceCapability: 'atomic-absence-v1' as const } : {}),
     ownRecordSequence: request.progressStrategy !== 'own_record' || request.sourceId === undefined
       ? null
       : state.ownProgress.get(ownKey(request.projectionName, request.projectionGeneration, request.sourceId)) ?? null,
@@ -286,7 +290,7 @@ export const commitV2 = <TState>(
   request: CommitProjectionSourceCommitRequest<TState>,
   documents: Map<string, StoredDocument<TState>>,
   current: V2State,
-  allowCapture = false
+  allowCapture = false, checkOriginal?: () => boolean
 ): { result: CommitProjectionSourceCommitResult; documents?: Map<string, StoredDocument<TState>>; state?: V2State } => {
   const malformed = validateCommitProjectionSourceCommitRelationships(request);
   if (malformed) return { result: rejectMalformed(malformed) };
@@ -300,7 +304,8 @@ export const commitV2 = <TState>(
         : rejectMalformed('projection change source commit or collection identity mismatch') };
     }
   }
-  const failure = validateDocuments(request, current) ?? validateLinks(request, current) ?? validateProgress(request, current);
+  if (checkOriginal && !checkOriginal()) return { result: reject('projection source snapshot changed') };
+  const failure = validateDocuments(request, current, documents) ?? validateLinks(request, current) ?? validateProgress(request, current);
   const patchCheck = request.validateStateChanges || request.additionalWrites || request.finalDocuments.some(({ statePatch }) => statePatch?.kind === 'ordered')
     ? validateChangeSnapshot(request, documents, current, failure === null, allowCapture) : {};
   if (patchCheck.failure) return { result: rejectMalformed(patchCheck.failure) };
@@ -320,7 +325,6 @@ export const commitV2 = <TState>(
   if (change) current.changes.set(change.resumeToken, structuredClone(result));
   return { documents: appliedDocuments.documents, state, result };
 };
-
 export const deleteV2TargetMetadata = (state: V2State, targetDocumentId: string): void => {
   for (const [key, metadata] of state.documentMetadata) {
     if (metadata.targetDocumentId === targetDocumentId) state.documentMetadata.delete(key);

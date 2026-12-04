@@ -26,18 +26,32 @@ if (originalMongo !== expectedMongoVersion || acceptedMongo !== expectedMongoVer
 }
 const oldScenarios = ['normal-seq0', 'before-save', 'after-p', 'after-all', 'after-coverage',
   'gap-catchup', 'reconnect-redelivery', 'terminal-poison', 'durable-retry', 'reduced-registry',
-  'unknown-source-retry'];
+  'unknown-source-retry', 'joined-rabbit-default-and-recovery', 'direct-rabbit-default', 'joined-rabbit-indexed-mismatch',
+  'direct-rabbit-indexed-mismatch'];
 const acceptedScenarios = ['empty-B=-1', 'unnotified-seq0', 'B0-H0', 'unnotified-seq1', 'none-redelivery',
   'B1-bootstrap', 'restart-unnotified', 'missing-queue', 'incompatible-topology', 'invalid-birth',
   'retained-gap', 'missing-B', 'B3-joined-manual-seed'];
 const poison = old.poison as Record<string, unknown> | undefined;
 const unknown = poison?.unknownSource as Record<string, unknown> | undefined;
+const trusted = old.trusted as Record<string, unknown> | undefined;
+const direct = old.direct as Record<string, unknown> | undefined;
 const joined = accepted.joined as Record<string, unknown> | undefined;
 const set = memberships.rabbit as Record<string, unknown> | undefined;
 if (memberships.mongo !== expectedMongoVersion || memberships.memoryAndMongoMemberships !== 'passed'
   || set?.name !== 'rabbit-set-gap-attach' || set.covered !== 2 || set.index !== 'sourceRange' || set.acknowledgements !== 1
   || set.membershipRevision !== 2 || JSON.stringify(set.receipts) !== '[1,2]' || JSON.stringify(set.targets) !== '["A","B","C"]') {
   throw new Error('Real join-membership or set-mode broker evidence is missing.');
+}
+for (const mode of [trusted, direct]) {
+  if (mode?.warmSourceCommands !== 0 || mode.warmProbeChanged !== false || mode.indexedMismatchRejected !== true
+    || mode.indexedMismatchRedelivered !== true) {
+    throw new Error('Default Rabbit delivery or explicit indexed mismatch evidence is missing.');
+  }
+}
+if (trusted?.covered !== 7
+  || trusted.recoveredGap !== 4 || trusted.polled !== 6 || trusted.coverageReconciled !== true
+  || trusted.brokerRedelivered !== true || trusted.approvalChangeRejected !== true) {
+  throw new Error('Trusted Rabbit delivery and recovery evidence is missing.');
 }
 if (!Array.isArray(old.crashes) || old.crashes.length !== 4 || !poison || unknown?.rejected !== true || old.gap === undefined
   || old.reducedRegistryRejected !== true || accepted.gapStatus !== 'incomplete'

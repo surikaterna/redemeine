@@ -24,6 +24,7 @@ import type { TapewormMongoRangeReader } from './tapewormMongoRangeReader';
 import type { JoinedApproval, JoinedInventory } from './joinedCutover';
 import { verifyJoinedAdoption } from './joinedAdoption';
 import { verifyJoinedSetResourceCollations } from './joinedSetResources';
+import { trustsRabbitCommit } from './trustedRabbitDispatch';
 
 export interface ProjectionTransportBindingDocument extends Document {
   _id: string;
@@ -108,6 +109,16 @@ function toCoverage(row: ProjectionTransportCoverageDocument): ProjectionSourceC
   return { queueBindingId: row.queueBindingId, sourceId: row.sourceId, sequence: row.sequence };
 }
 
+function coverageAdvanceScope(request: ProjectionSourceCoverageAdvance) {
+  const { queueBindingId, sourceId, sequence, expectedSequence } = request;
+  if (!Number.isSafeInteger(sequence) || sequence < 0 || (expectedSequence !== null
+    && (!Number.isSafeInteger(expectedSequence) || expectedSequence < 0 || sequence !== expectedSequence + 1))) {
+    throw new Error('Coverage advance must be contiguous from the immutable start anchor.');
+  }
+  return { _id: coverageId(queueBindingId, sourceId), kind: 'coverage' as const, queueBindingId, sourceId,
+    startAnchor: expectedSequence === null ? sequence : { $lte: expectedSequence } };
+}
+
 export class MongoProjectionTransportStore implements ProjectionSourceOrderPort, ProjectionQueueRegistryBindingPort {
   private setResourceReadiness: Promise<void> | undefined;
   private readiness: Promise<void> | undefined;
@@ -182,12 +193,17 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     queueTopology: ProjectionTransportProbeDocument['queueTopology']): Promise<{ record: AcceptedBaseline; highWatermark: number }> {
     await this.initialize();
     const record = await this.readAcceptedBaseline(queueId, sourceId);
+    if (!record) throw new Error('Missing baseline or indexed source reader.');
+    return { record, highWatermark: await this.probeBaseline(record, queueTopology) };
+  }
+
+  private async probeBaseline(record: AcceptedBaseline, queueTopology: ProjectionTransportProbeDocument['queueTopology']): Promise<number> {
     const reader = this.options.cutoverReadiness?.reader;
-    if (!record || !reader) throw new Error('Missing baseline or indexed source reader.');
+    if (!reader) throw new Error('Missing baseline or indexed source reader.');
     await reader.initialize();
     const highWatermark = await probeAcceptedTail(record, reader);
     await this.recordSourceProbe(record, highWatermark, queueTopology);
-    return { record, highWatermark };
+    return highWatermark;
   }
 
   async loadCoveredThrough(queueId: string, sourceId: string): Promise<number | null> {
@@ -203,6 +219,9 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
       { readConcern: { level: 'majority' } });
     if (!row || row.kind !== 'baseline') return null;
     assertAcceptedBaseline(row.record, this.options.manifest);
+    if (row.record.queueBindingId !== queueId || row.record.sourceId !== sourceId) {
+      throw new Error('Accepted baseline scope mismatch.');
+    }
     return row.record;
   }
 
@@ -214,8 +233,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     const binding = await this.readBindingDocument(queueId);
     if (!binding || !hasMatchingProjectionRegistryIdentity(binding.manifest, binding.binding)
       || !sameManifest(binding.manifest, this.options.manifest)) throw new Error('Joined registry binding changed.');
-    await verifyJoinedAdoption(this.options, () => this.setResourceReadiness
-      ??= verifyJoinedSetResourceCollations(this.options.manifest, this.options.joinedInventories ?? []));
+    await this.verifyAdoption();
   }
 
   async admitForDispatch(
@@ -228,18 +246,36 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     const boundDispatchProof = await this.verifyDispatchBinding(queueBindingId, expectedDispatchProof);
     const baseline = await this.readAcceptedBaseline(queueBindingId, commit.streamId);
     if (!baseline) throw new Error('Missing accepted-baseline cutover or source birth record.');
-    await this.verifyJoinedCutover(queueBindingId, commit.streamId);
-    await this.probeRegisteredSource(queueBindingId, commit.streamId, 'not_checked');
-    const startAnchor = baseline.startAnchor;
-    const id = coverageId(queueBindingId, commit.streamId);
+    await this.verifyAdoption();
+    if (!trustsRabbitCommit(this, queueBindingId, commit, baseline.lastAcceptedSequence)) {
+      await this.probeBaseline(baseline, 'not_checked');
+    }
+    const coverage = await this.admitCoverage(baseline);
+    return { dispatch: true, coverage, startAnchor: baseline.startAnchor, strategyScope: baseline.strategyScope, boundDispatchProof };
+  }
+
+  private verifyAdoption(): Promise<void> {
+    return verifyJoinedAdoption(this.options, () => this.setResourceReadiness
+      ??= verifyJoinedSetResourceCollations(this.options.manifest, this.options.joinedInventories ?? []));
+  }
+
+  private async admitCoverage(baseline: AcceptedBaseline): Promise<ProjectionSourceCoverage> {
+    const { queueBindingId, sourceId, startAnchor } = baseline;
+    const id = coverageId(queueBindingId, sourceId);
+    const row = await this.readCoverage(id) ?? await this.createCoverage(id, baseline);
+    if (!row || row.startAnchor !== startAnchor || row.queueBindingId !== queueBindingId || row.sourceId !== sourceId) {
+      throw new Error('Immutable source coverage scope or start anchor differs.');
+    }
+    return toCoverage(row);
+  }
+
+  private async createCoverage(id: string, { queueBindingId, sourceId, startAnchor }: AcceptedBaseline) {
     await this.options.collection.updateOne(
       { _id: id },
-      { $setOnInsert: { kind: 'coverage', queueBindingId, sourceId: commit.streamId, startAnchor, sequence: null } },
-      { upsert: true }
+      { $setOnInsert: { kind: 'coverage', queueBindingId, sourceId, startAnchor, sequence: null } },
+      { upsert: true, writeConcern: { w: 'majority' } }
     );
-    const row = await this.readCoverage(id);
-    if (!row || row.startAnchor !== startAnchor) throw new Error('Immutable source start anchor differs.');
-    return { dispatch: true, coverage: toCoverage(row), startAnchor, strategyScope: baseline.strategyScope, boundDispatchProof };
+    return this.readCoverage(id);
   }
 
   private async verifyDispatchBinding(queueBindingId: string, expected: ProjectionDispatchBindingProof): Promise<ProjectionDispatchBindingProof> {
@@ -262,23 +298,21 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
 
   async advanceCoverage(request: ProjectionSourceCoverageAdvance): Promise<ProjectionSourceCoverage> {
     await this.initialize();
-    const id = coverageId(request.queueBindingId, request.sourceId);
-    const current = await this.readCoverage(id);
-    if (!current) throw new Error('Coverage must be admitted before it can advance.');
-    this.assertContiguousAdvance(current, request);
+    const scope = coverageAdvanceScope(request);
+    const coverage = { queueBindingId: request.queueBindingId, sourceId: request.sourceId, sequence: request.sequence };
+    const predecessor = request.expectedSequence === null ? { $exists: true, $eq: null } : request.expectedSequence;
     try {
       const result = await this.options.collection.updateOne(
-        { _id: id, kind: 'coverage', sequence: request.expectedSequence },
-        { $set: { sequence: request.sequence } }
+        { ...scope, sequence: predecessor },
+        { $set: { sequence: request.sequence } },
+        { writeConcern: { w: 'majority' } }
       );
-      if (result.matchedCount === 1) return { ...toCoverage(current), sequence: request.sequence };
+      if (result.matchedCount === 1) return coverage;
     } catch (error) {
-      const reconciled = await this.reconcileCoverage(id, request);
-      if (reconciled) return reconciled;
+      if (await this.coverageReached(scope, request.sequence)) return coverage;
       throw error;
     }
-    const reconciled = await this.reconcileCoverage(id, request);
-    if (reconciled) return reconciled;
+    if (await this.coverageReached(scope, request.sequence)) return coverage;
     throw new Error('Coverage compare-and-advance conflict.');
   }
 
@@ -317,23 +351,12 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     }
   }
 
-  private assertContiguousAdvance(row: ProjectionTransportCoverageDocument, request: ProjectionSourceCoverageAdvance): void {
-    if (row.queueBindingId !== request.queueBindingId || row.sourceId !== request.sourceId) throw new Error('Coverage scope mismatch.');
-    if (request.expectedSequence !== row.sequence) throw new Error('Coverage compare-and-advance conflict.');
-    const expectedNext = row.sequence === null ? row.startAnchor : row.sequence + 1;
-    if (request.sequence !== expectedNext) throw new Error('Coverage advance must be contiguous from the immutable start anchor.');
-  }
-
-  private async reconcileCoverage(
-    id: string,
-    request: ProjectionSourceCoverageAdvance
-  ): Promise<ProjectionSourceCoverage | null> {
-    const row = await this.readCoverage(id);
-    return row?.sequence === request.sequence ? toCoverage(row) : null;
+  private async coverageReached(scope: ReturnType<typeof coverageAdvanceScope>, sequence: number): Promise<boolean> {
+    return !!await this.options.collection.findOne({ ...scope, sequence }, { readConcern: { level: 'majority' } });
   }
 
   private async readCoverage(id: string): Promise<ProjectionTransportCoverageDocument | null> {
-    const row = await this.options.collection.findOne({ _id: id, kind: 'coverage' });
+    const row = await this.options.collection.findOne({ _id: id, kind: 'coverage' }, { readConcern: { level: 'majority' } });
     return row?.kind === 'coverage' ? row : null;
   }
 

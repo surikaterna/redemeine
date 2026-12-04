@@ -148,6 +148,7 @@ export function sealProjectionCaptureRequest<T>(request: CommitProjectionSourceC
     stagedLinks: Object.freeze(request.stagedLinks.map((link) => Object.freeze({ ...link }))),
     ...(request.joinMembershipFences ? { joinMembershipFences: Object.freeze(request.joinMembershipFences.map((fence) =>
       Object.freeze({ ...fence, targetDocumentIds: Object.freeze([...fence.targetDocumentIds]) }))) } : {}),
+    ...(request.absentCandidateDocumentIds ? { absentCandidateDocumentIds: Object.freeze([...request.absentCandidateDocumentIds]) } : {}),
     ...(append ? { additionalWrites: Object.freeze([Object.freeze({ ...append, targets: Object.freeze(append.targets.map((target) =>
       Object.freeze({ ...target, transitions: sequence(target.transitions) }))) })] as const) } : {})
   });
