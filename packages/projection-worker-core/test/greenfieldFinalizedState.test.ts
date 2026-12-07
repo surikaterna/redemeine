@@ -4,7 +4,7 @@ import { InMemoryGreenfieldProjectionStore } from '../../projection-runtime-stor
 import { createGreenfieldProjectionCommitCoordinator, type ProjectionCommitRegistryInput } from '../src';
 import { Order, orderBinding, orderSource, type Placement, placements, scope, turn } from './greenfieldFixture';
 
-type State = { fields: { a?: number; b: number }; values: number[]; observed: string[] };
+type State = { fields: { a?: number; b?: number }; values: number[]; observed: string[]; blob?: string };
 type Handlers = NonNullable<ProjectionCommitRegistryInput<State>['definition']['fromStream']>['handlers'];
 
 const initial = (): State => ({ fields: { a: 1, b: 2 }, values: [1, 2], observed: [] });
@@ -15,7 +15,17 @@ const handlers: Handlers = {
     draft.fields.a = 1;
     draft.observed.push('reinserted');
   },
+  moveB(draft) {
+    delete draft.fields.b;
+    draft.fields.b = 2;
+  },
+  moveRootField(draft) {
+    const blob = draft.blob;
+    delete draft.blob;
+    if (blob !== undefined) draft.blob = blob;
+  },
   observe(draft) { draft.observed = Object.keys(draft.fields); },
+  observeRoot(draft) { draft.observed = Object.keys(draft); },
   equalArray(draft) { draft.values = [...draft.values]; },
   netNoop(draft) {
     draft.values[0] = 3;
@@ -23,14 +33,14 @@ const handlers: Handlers = {
   }
 };
 
-function setup(progressPlacement: Placement, history: boolean) {
-  const store = new InMemoryGreenfieldProjectionStore({ views: [{ ...scope, targetDocumentId: 'existing', state: initial() }] });
+function setup(progressPlacement: Placement, history: boolean, state = initial()) {
+  const store = new InMemoryGreenfieldProjectionStore({ views: [{ ...scope, targetDocumentId: 'existing', state }] });
   const write = jest.spyOn(store, 'commitProjectionSourceCommit');
   const definitions: ProjectionCommitRegistryInput<State>[] = [{
     generation: scope.projectionGeneration, ...(history ? { projectionChanges: 'changes' } : {}),
     definition: {
       name: scope.projectionName, deduplication: { strategy: progressPlacement },
-      initialState: initial, identity: () => 'existing',
+      initialState: initial, identity: () => 'existing', subscriptions: [],
       fromStream: { aggregate: { aggregateType: 'Direct' }, handlers: {} },
       joinStreams: [{
         aggregate: Order, handlers,
@@ -106,8 +116,58 @@ test('history replays order even when Immer omits a delete/reinsert alongside a 
   const input = turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['reinsert'], ['observe']);
   expect(await f.process(input)).toMatchObject({ status: 'completed' });
   const [receipt] = f.store.inspectHistory()[0]!.targets;
+  expect(receipt!.transitions[0]!.patch).toEqual([
+    { op: 'add', path: '/observed/0', value: 'reinserted' },
+    { op: 'remove', path: '/fields/a' },
+    { op: 'add', path: '/fields/a', value: 1 }
+  ]);
   const replayed = replayProjectionChangeTransition(initial(), receipt!.transitions[0]!);
   expect(Object.keys((replayed as State).fields)).toEqual(['b', 'a']);
   expect(JSON.stringify(replayProjectionChangeTransition(replayed, receipt!.transitions[1]!)))
     .toBe(JSON.stringify(f.target('existing')!.state));
+});
+
+test('two nested reorders in a 9 MiB view record only the moved fields, and replay every event exactly', async () => {
+  const before = { ...initial(), blob: 'x'.repeat(9 * 1024 * 1024) };
+  const f = setup('in_document', true, before);
+  const input = turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['reinsert'], ['observe'], ['moveB']);
+  expect(await f.process(input)).toMatchObject({ status: 'completed' });
+  const [receipt] = f.store.inspectHistory()[0]!.targets;
+  expect(receipt!.transitions[2]!.patch).toEqual([{ op: 'remove', path: '/fields/b' }, { op: 'add', path: '/fields/b', value: 2 }]);
+  expect(JSON.stringify(receipt).length).toBeLessThan(1024);
+  const replayed = receipt!.transitions.reduce<ProjectionJsonValue | undefined>(replayProjectionChangeTransition, before);
+  expect((replayed as State).observed).toEqual(['b', 'a']);
+  expect(Object.keys((replayed as State).fields)).toEqual(['a', 'b']);
+  expect(JSON.stringify(replayed)).toBe(JSON.stringify(f.target('existing')!.state));
+});
+
+test('an actual root reorder is visible to the next visit and uses field moves in history', async () => {
+  const before = { blob: 'small', ...initial() };
+  const f = setup('in_document', true, before);
+  const input = turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['moveRootField'], ['observeRoot']);
+  expect(await f.process(input)).toMatchObject({ status: 'completed' });
+  const [receipt] = f.store.inspectHistory()[0]!.targets;
+  const [first, second] = receipt!.transitions;
+  expect(first!.patch).toEqual([{ op: 'remove', path: '/blob' }, { op: 'add', path: '/blob', value: 'small' }]);
+  const replayed = replayProjectionChangeTransition(replayProjectionChangeTransition(before, first!), second!);
+  expect((replayed as State).observed).toEqual(['fields', 'values', 'observed', 'blob']);
+  expect(JSON.stringify(replayed)).toBe(JSON.stringify(f.target('existing')!.state));
+});
+
+test.each([null, 1, 'same', true])('an unchanged primitive (%s) records noop but advances progress', async (state) => {
+  const store = new InMemoryGreenfieldProjectionStore({ views: [{ ...scope, targetDocumentId: 'existing', state }] });
+  const definition: ProjectionCommitRegistryInput<ProjectionJsonValue> = {
+    generation: scope.projectionGeneration, projectionChanges: 'changes',
+    definition: {
+      name: scope.projectionName, deduplication: { strategy: 'in_document' }, initialState: () => state,
+      identity: () => 'existing', subscriptions: [], fromStream: { aggregate: Order, handlers: { noop() {} } }
+    }
+  };
+  const { process } = createGreenfieldProjectionCommitCoordinator({ store, definitions: [definition] });
+  expect(await process(turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['noop']))).toMatchObject({ status: 'completed' });
+  const transition = store.inspectHistory()[0]!.targets[0]!.transitions[0]!;
+  expect(transition).toMatchObject({ changeType: 'noop', patch: [] });
+  expect(replayProjectionChangeTransition(state, transition)).toBe(state);
+  expect(store.inspectTarget({ ...scope, sourceId: orderSource, progressPlacement: 'in_document' }, 'existing'))
+    .toMatchObject({ state, sequence: 0, version: { revision: 2 } });
 });

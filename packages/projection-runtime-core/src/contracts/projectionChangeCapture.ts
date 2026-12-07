@@ -1,5 +1,6 @@
 import { types } from 'node:util';
 import { enablePatches, Immer, type Draft } from 'immer';
+import { ProjectionChangeOrder } from './projectionChangeOrder';
 import { formatProjectionChangePointer } from './projectionChangePatch';
 import type { ProjectionChangePatchOperation, ProjectionChangeTransition } from './projectionChanges';
 import type { ProjectionJsonValue, ProjectionSourceEvent } from './sourceCommit';
@@ -40,6 +41,10 @@ function plainContainer(value: object): boolean {
 
 /** Seal detached data, not validate its JSON schema. Already owned branches are not visited. */
 export function ownProjectionState(root: unknown): boolean {
+  return sealState(root);
+}
+
+function sealState(root: unknown, order?: ProjectionChangeOrder): boolean {
   if (typeof root === 'function' || typeof root === 'symbol') return false;
   if (!root || typeof root !== 'object' || owned.has(root)) return true;
   const pending: (object | undefined)[] = [root];
@@ -57,12 +62,17 @@ export function ownProjectionState(root: unknown): boolean {
     if (active.has(value) || !plainContainer(value)) return false;
     active.add(value);
     pending.push(value, undefined);
-    for (const key of Reflect.ownKeys(value)) {
+    const keys = Reflect.ownKeys(value);
+    order?.container(value, keys);
+    for (const key of keys) {
       const field = Object.getOwnPropertyDescriptor(value, key);
       if (!field || !('value' in field)) return false;
       const child: unknown = field.value;
       if (typeof child === 'function' || typeof child === 'symbol') return false;
-      if (child && typeof child === 'object') pending.push(child);
+      if (child && typeof child === 'object' && !owned.has(child)) {
+        order?.child(value, key, child);
+        pending.push(child);
+      }
     }
   }
   // Publish ownership only after the whole input has passed and every new node is frozen.
@@ -74,7 +84,7 @@ export function ownProjectionState(root: unknown): boolean {
 /** Only an actual Immer execution mints a capture. Native payloads follow the synchronous draft-only contract. */
 export function captureProjectionSourceEvent<T>(
   before: T, event: ProjectionSourceEvent, recipe: (draft: Draft<T>) => void, creating: boolean,
-  native?: NativeCaptureOrigin
+  native?: NativeCaptureOrigin, options?: { readonly preserveKeyOrder?: boolean }
 ): { state: T; transition?: ProjectionChangeTransition } {
   if (!patchesEnabled) {
     enablePatches();
@@ -84,9 +94,10 @@ export function captureProjectionSourceEvent<T>(
   const engine = origin ? nativeImmer : immer;
   const stableBefore = origin || ownProjectionState(before);
   const [state, patches] = creating ? [engine.produce(before, recipe), []] : engine.produceWithPatches(before, recipe);
-  if (!stableBefore || (!origin && !ownProjectionState(state))) return { state };
-  // Immer reports a root replacement even when a primitive null stays null.
-  const edits = before === null && state === null ? [] : patches;
+  const order = !origin && options?.preserveKeyOrder && !Object.is(before, state) ? new ProjectionChangeOrder() : undefined;
+  if (!stableBefore || (!origin && !sealState(state, order))) return { state };
+  // Immer may report a synthetic replacement even when a primitive stays the same.
+  const edits = Object.is(before, state) ? [] : order?.complete(before, state, patches) ?? patches;
   const patch: ProjectionChangePatchOperation[] = creating
     ? [{ op: 'add', path: '', value: state as ProjectionJsonValue }]
     : edits.map(({ op, path, value }) => op === 'remove' ? { op, path: formatProjectionChangePointer(path) }

@@ -1,5 +1,6 @@
 ---
 '@redemeine/projection-worker-core': patch
+'@redemeine/projection-runtime-core': patch
 ---
 
-Keep finalized greenfield projection state between handlers, including equal-content replacements that change object key order. Preserve captured replacements and make history replay reproduce the finalized key order without materializing content-noop join candidates.
+Keep finalized greenfield projection state between handlers, including equal-content replacements that change object key order. Record unchanged primitive visits as no-ops and preserve distinct equal-array replacements. Replay finalized key order using localized history edits without materializing content-noop join candidates.

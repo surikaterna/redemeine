@@ -16,8 +16,7 @@ import {
   isPortableProjectionChangeJson,
   mergeJoinTargets,
   projectionGreenfieldHistoryKey,
-  projectionUuidToBase64Url22,
-  replayProjectionChangeTransition
+  projectionUuidToBase64Url22
 } from '@redemeine/projection-runtime-core';
 import { GreenfieldMembership, type GreenfieldMembershipEdit } from './greenfieldMembership';
 import type { GreenfieldDefinition, GreenfieldRoute } from './greenfieldRouting';
@@ -72,16 +71,6 @@ function stageContext<T>(definition: GreenfieldDefinition<T>, id: string, eventI
   };
 }
 
-function replayableTransition(
-  before: ProjectionJsonValue, state: ProjectionJsonValue, transition: ProjectionChangeTransition
-): ProjectionChangeTransition {
-  if (Object.is(before, state)) return transition;
-  const replayed = replayProjectionChangeTransition(before, transition);
-  if (replayed !== undefined && equalProjectionChangeJson(replayed, state, true)) return transition;
-  // Immer can omit key-order edits such as deleting and re-inserting an unchanged property.
-  return { ...transition, changeType: 'update', patch: [{ op: 'replace', path: '', value: state }] };
-}
-
 function applyVisit<T>(
   definition: GreenfieldDefinition<T>, route: GreenfieldRoute<T>, id: string, view: ReducedView, members: GreenfieldMembership
 ): void {
@@ -94,7 +83,7 @@ function applyVisit<T>(
     capture = captureProjectionSourceEvent(before as T, route.source, (draft) => {
       requireSynchronousResult(route.handler(draft, event, staged.context), 'handler');
       requireSynchronousResult(definition.definition.hooks?.afterEach?.(draft, event), 'afterEach');
-    }, false);
+    }, false, undefined, view.captures && { preserveKeyOrder: true });
   } finally {
     staged.close();
   }
@@ -104,7 +93,7 @@ function applyVisit<T>(
   if (!view.original && view.materializedAt === undefined
     && (route.memberKey === undefined || !equalProjectionChangeJson(before, state))) view.materializedAt = eventIndex;
   if (!capture.transition) throw new Error('Could not capture projection state transition.');
-  view.captures?.push({ state, transition: replayableTransition(before, state, capture.transition) });
+  view.captures?.push({ state, transition: capture.transition });
   for (const edit of staged.getEdits()) members.stage(edit);
 }
 

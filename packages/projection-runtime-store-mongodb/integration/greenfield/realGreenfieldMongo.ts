@@ -8,6 +8,7 @@ import { readProofFailure, replicationFault, retryOriginalUpdate } from './durab
 import { finalizedStateCases } from './finalizedState';
 import { placements } from './fixture';
 import { atomicFailure, bindingCases, sailingCases } from './joined';
+import { localizedOrderReceipts, primitiveNoopReceipts } from './orderReceipts';
 import { initialRollbackIdCleanup, partialPauseCleanup } from './topologyCleanup';
 
 const uri = process.env.REDEMEINE_MONGO_URI;
@@ -28,6 +29,9 @@ try {
   for (const delta of [-1, 1]) await retainedFieldsBoundary(monitored, database('retained_bytes'), delta);
   for (const delta of [-1, 0, 1]) await bulkStatementBoundary(monitored, database('bulk_bytes'), delta);
   console.log(`Mongo ${version}: exact retained-document and per-statement BSON size boundaries`);
+  await primitiveNoopReceipts(monitored, database('primitive_noop'));
+  await localizedOrderReceipts(monitored, database('compact_order'));
+  console.log(`Mongo ${version}: primitive noops and compact exact-order receipts for a 9 MiB view`);
   for (const [placement, history] of placements) {
     await directCases(monitored, database('direct'), placement, history);
     await finalizedStateCases(monitored, database('finalized_state'), placement, history);
