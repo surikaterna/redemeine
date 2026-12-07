@@ -2,15 +2,16 @@ import { resolve } from 'node:path'
 import { defineConfig } from 'tsup'
 import { baseConfig } from '../../tsup.config.base'
 
+// Both JS builds and DTS workers share dist. Only the package build command cleans it.
+const transportConfig = { ...baseConfig, clean: false }
+
 export default defineConfig([
   {
-    ...baseConfig,
-    clean: ['!greenfield.*', '!runner.*'],
+    ...transportConfig,
     entry: ['src/index.ts'],
   },
   {
-    ...baseConfig,
-    clean: ['!index.*'],
+    ...transportConfig,
     entry: ['src/greenfield.ts', 'src/runner.ts'],
     // Keep source-linked ownership, captures and Mongo hint checks in one module graph.
     noExternal: [/^@redemeine\/projection-runtime-core$/],
