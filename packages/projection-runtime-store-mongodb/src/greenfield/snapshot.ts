@@ -1,8 +1,8 @@
 import {
-  isPortableProjectionChangeJson, isProjectionGreenfieldIdentifier, isProjectionGreenfieldSequence,
+  certifyGreenfieldViewState, isPortableProjectionChangeJson, isProjectionGreenfieldIdentifier, isProjectionGreenfieldSequence,
   type ProjectionGreenfieldMemberBinding, type ProjectionGreenfieldSnapshot, type ProjectionGreenfieldSnapshotRequest,
   ProjectionGreenfieldSnapshotError, type ProjectionGreenfieldTarget, projectionGreenfieldCursorKey,
-  projectionGreenfieldMemberKey, projectionUuidToBase64Url22
+  projectionGreenfieldMemberKey, projectionUuidToBase64Url22, requestsGreenfieldViewEdits
 } from '@redemeine/projection-runtime-core';
 import { BSON, type Collection, type Document, type FindOptions } from 'mongodb';
 import type { GreenfieldRow, Namespaces } from './namespaces';
@@ -40,14 +40,14 @@ function readCursors(loaded: readonly Document[]): Map<string, number> {
   return result;
 }
 
-function target(id: string, view: Document | undefined, sequence: unknown): ProjectionGreenfieldTarget | null {
+function target(id: string, view: Document | undefined, sequence: unknown, capture: boolean): ProjectionGreenfieldTarget | null {
   if (sequence !== undefined && (!view || !isProjectionGreenfieldSequence(sequence))) {
     throw new ProjectionGreenfieldSnapshotError(`Invalid Mongo marker for view ${id}.`);
   }
   if (!view) return null;
   const { state, revision, incarnation } = view;
   if (!isProjectionGreenfieldSequence(revision) || !isProjectionGreenfieldIdentifier(incarnation)
-    || !isPortableProjectionChangeJson(state)) {
+    || !(capture ? certifyGreenfieldViewState(state) : isPortableProjectionChangeJson(state))) {
     throw new ProjectionGreenfieldSnapshotError(`Invalid Mongo view ${id}.`);
   }
   return { state, version: Object.freeze({ revision, incarnation }), ...(sequence === undefined ? {} : { sequence }) };
@@ -84,6 +84,7 @@ export class SnapshotRead {
   private async targets(ids: readonly string[]) {
     const { sourceId, progressPlacement } = this.request;
     const inline = progressPlacement === 'in_document';
+    const capture = requestsGreenfieldViewEdits(this.request);
     const key = projectionUuidToBase64Url22(sourceId);
     const views = new Map<string, { row: GreenfieldRow; raw: Buffer }>();
     for (const raw of await rows<Buffer>(this.ns.views, ids, { ...this.options, raw: true })) {
@@ -96,8 +97,8 @@ export class SnapshotRead {
     return new Map(ids.map((id) => {
       const view = views.get(id);
       const sequence = cursors ? cursors.get(projectionGreenfieldCursorKey(this.request, id, sourceId)) : view?.row.sourceProgress?.[key];
-      const observed = target(id, view?.row, sequence);
-      if (view && observed) this.observed.push(observeCapacity(this.ns, observed.version, inline ? key : undefined, view.row, view.raw));
+      const observed = target(id, view?.row, sequence, capture);
+      if (view && observed) this.observed.push(observeCapacity(this.ns, observed.version, inline ? key : undefined, view.row, view.raw, capture));
       return [id, observed];
     }));
   }

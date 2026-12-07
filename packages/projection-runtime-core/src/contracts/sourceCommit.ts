@@ -54,7 +54,7 @@ export function isCanonicalProjectionUuid(value: unknown): value is string {
 
 const nativeObjectConstructor = Function.prototype.toString.call(Object);
 
-function isPlainObject(value: object): boolean {
+export function isPlainProjectionJsonObject(value: object): boolean {
   const prototype = Object.getPrototypeOf(value);
   if (prototype === Object.prototype) return true;
   // structuredClone and VM boundaries can supply another realm's Object.prototype.
@@ -93,7 +93,7 @@ function validateProjectionJson(value: unknown, allowNullPrototypeRecords: boole
       continue;
     }
     if (active.has(current)) return false;
-    if (!Array.isArray(current) && !isPlainObject(current)
+    if (!Array.isArray(current) && !isPlainProjectionJsonObject(current)
       && !(allowNullPrototypeRecords && Object.getPrototypeOf(current) === null)) return false;
     const children = jsonChildren(current);
     if (!children) return false;

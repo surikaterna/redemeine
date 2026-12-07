@@ -17,7 +17,11 @@ export function assertDocumentBytes(bytes: number): void {
 
 /** Collection bulk writes (including insertMany) reject an item at, not just above, 16 MiB. */
 export function assertBulkItemBytes(bytes: number): void {
-  if (bytes >= maxDocumentBytes) throw new Error('Greenfield Mongo bulk item must be smaller than 16 MiB.');
+  if (!fitsBulkItem(bytes)) throw new Error('Greenfield Mongo bulk item must be smaller than 16 MiB.');
+}
+
+export function fitsBulkItem(bytes: number): boolean {
+  return bytes < maxDocumentBytes;
 }
 
 // MongoDB accepts a write command body up to BSONObjMaxInternalSize. The fixed envelope
@@ -25,9 +29,13 @@ export function assertBulkItemBytes(bytes: number): void {
 // header) is below 2 KiB for the single update/insert forms used here. The driver caps
 // each legacy bulk batch at 16 MiB, so those batches also fit with the envelope added.
 export function assertSingleWriteBytes(itemBytes: number): void {
-  if (itemBytes + 2048 > maxDocumentBytes + 16 * 1024) {
+  if (!fitsSingleWrite(itemBytes)) {
     throw new Error('Greenfield Mongo single write exceeds the BSON command envelope limit.');
   }
+}
+
+export function fitsSingleWrite(itemBytes: number): boolean {
+  return itemBytes + 2048 <= maxDocumentBytes + 16 * 1024;
 }
 
 export function valueBytes(value: unknown): number {
@@ -35,8 +43,12 @@ export function valueBytes(value: unknown): number {
 }
 
 export function stateBytes(state: unknown): number {
-  if (state !== null && typeof state === 'object') assertDepth(state, 2);
-  return valueBytes(state);
+  return nestedValueBytes(state, 2);
+}
+
+export function nestedValueBytes(value: unknown, depth: number): number {
+  if (value !== null && typeof value === 'object') assertDepth(value, depth);
+  return valueBytes(value);
 }
 
 function assertDepth(document: object, rootDepth: number): void {

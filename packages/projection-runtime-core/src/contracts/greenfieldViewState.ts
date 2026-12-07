@@ -1,0 +1,80 @@
+import { types } from 'node:util';
+import { isPortableProjectionChangeKey } from './projectionChangeJson';
+import { isPlainProjectionJsonObject, type ProjectionJsonValue } from './sourceCommit';
+
+type Observer = {
+  container(value: object, keys: readonly PropertyKey[]): void;
+  child(parent: object, key: PropertyKey, value: object): void;
+};
+type Frame = { readonly container: object; readonly exiting: boolean };
+const certified = new WeakSet<object>();
+const arrayPrototypes = new Set([Array.prototype, Object.getPrototypeOf(structuredClone([]))]);
+const unpairedSurrogate = /[\uD800-\uDFFF]/u;
+
+function isPortablePrimitive(value: unknown): boolean {
+  if (typeof value === 'string') return !unpairedSurrogate.test(value);
+  if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
+  return value === null || typeof value === 'boolean';
+}
+
+function portableShape(value: object, array: boolean, keys: readonly PropertyKey[]): boolean {
+  if (array) {
+    return arrayPrototypes.has(Object.getPrototypeOf(value))
+      && keys.length === (value as unknown[]).length + 1 && keys.at(-1) === 'length';
+  }
+  if (!isPlainProjectionJsonObject(value) || Object.hasOwn(value, '__proto__')) return false;
+  const member = (key: string) => Object.getOwnPropertyDescriptor(value, key)?.value;
+  return member('_bsontype') == null && (typeof member('$ref') !== 'string' || member('$id') == null);
+}
+
+function enqueue(container: object, pending: Frame[], observer?: Observer): boolean {
+  if (types.isProxy(container)) return false;
+  const array = Array.isArray(container);
+  const keys = Reflect.ownKeys(container);
+  if (!portableShape(container, array, keys)) return false;
+  observer?.container(container, keys);
+  const size = keys.length - (array ? 1 : 0);
+  for (let index = 0; index < size; index++) {
+    const key = keys[index];
+    if (typeof key !== 'string' || !(array ? key === String(index) : isPortableProjectionChangeKey(key))) return false;
+    const field = Object.getOwnPropertyDescriptor(container, key);
+    if (!field?.enumerable || !('value' in field)) return false;
+    const child: unknown = field.value;
+    if (child && typeof child === 'object') {
+      if (certified.has(child)) continue;
+      observer?.child(container, key, child);
+      pending.push({ container: child, exiting: false });
+    } else if (!isPortablePrimitive(child)) return false;
+  }
+  return true;
+}
+
+/** @internal Validate, observe key order, and seal detached/finalized data in the same pass. */
+export function certifyGreenfieldViewState(root: unknown, observer?: Observer): root is ProjectionJsonValue {
+  if (!root || typeof root !== 'object') return isPortablePrimitive(root);
+  if (certified.has(root)) return true;
+  const active = new Set<object>();
+  const complete = new Set<object>();
+  const pending: Frame[] = [{ container: root, exiting: false }];
+  for (let frame = pending.pop(); frame; frame = pending.pop()) {
+    const { container, exiting } = frame;
+    if (exiting) {
+      active.delete(container);
+      complete.add(container);
+      continue;
+    }
+    if (certified.has(container) || complete.has(container)) continue;
+    if (active.has(container)) return false;
+    active.add(container);
+    pending.push({ container, exiting: true });
+    if (!enqueue(container, pending, observer)) return false;
+  }
+  for (const container of complete) Object.freeze(container);
+  for (const container of complete) certified.add(container);
+  return true;
+}
+
+/** @internal Snapshot provenance still requires the adapter's own version fence. */
+export function isCertifiedGreenfieldViewState(value: unknown): value is ProjectionJsonValue {
+  return value && typeof value === 'object' ? certified.has(value) : isPortablePrimitive(value);
+}

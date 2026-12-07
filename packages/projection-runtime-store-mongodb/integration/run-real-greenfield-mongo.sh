@@ -43,5 +43,12 @@ docker exec "$CONTAINER" mongosh --port "$PORT" --quiet --eval \
     {_id:2,host:'127.0.0.1:$((PORT+2))',priority:1}
   ],settings:{catchUpTimeoutMillis:0,chainingAllowed:false}})" >/dev/null
 
-REDEMEINE_MONGO_URI="mongodb://127.0.0.1:$PORT,127.0.0.1:$((PORT+1)),127.0.0.1:$((PORT+2))/?replicaSet=greenfield" \
-  REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION" pnpm exec tsx integration/greenfield/realGreenfieldMongo.ts
+URI="mongodb://127.0.0.1:$PORT,127.0.0.1:$((PORT + 1)),127.0.0.1:$((PORT + 2))/?replicaSet=greenfield"
+export REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION"
+if [[ "${1:-}" == "--modifiers-only" ]]; then
+  cd ../..
+  REDEMEINE_GREENFIELD_MODIFIER_URI="$URI" pnpm exec jest --runInBand \
+    packages/projection-runtime-store-mongodb/test/liveGreenfieldViewModifiers.test.ts
+else
+  REDEMEINE_MONGO_URI="$URI" pnpm exec tsx integration/greenfield/realGreenfieldMongo.ts
+fi
