@@ -56,7 +56,7 @@ export async function localizedOrderReceipts(client: MongoClient, db: Db) {
         },
         root(draft) {
           Reflect.deleteProperty(draft, 'note');
-          draft.note = 'small';
+          draft.note = 'updated';
         },
         observe(draft) { draft.observed.push(Object.keys(draft.fields), Object.keys(draft)); }
       } }
@@ -75,7 +75,9 @@ export async function localizedOrderReceipts(client: MongoClient, db: Db) {
     ]);
     const receipt = await f.changes.findOne<ProjectionGreenfieldHistoryReceipt>({ commitId: input.commitId }, durable);
     assert.ok(BSON.calculateObjectSize(receipt!) < 2048);
-    const replayed = receipt!.targets[0]!.transitions.reduce<ProjectionJsonValue | undefined>(replayProjectionChangeTransition, initial());
+    const transitions = receipt!.targets[0]!.transitions;
+    assert.deepEqual(transitions[3]!.patch, [{ op: 'remove', path: '/note' }, { op: 'add', path: '/note', value: 'updated' }]);
+    const replayed = transitions.reduce<ProjectionJsonValue | undefined>(replayProjectionChangeTransition, initial());
     assert.equal(JSON.stringify(replayed), JSON.stringify(row?.state));
   } finally {
     await f.close();

@@ -3,7 +3,12 @@ import type { ProjectionJsonObject } from './sourceCommit';
 
 type Field = { key: string; value: object };
 type Observation = { keys: readonly PropertyKey[]; children?: Field[] };
-type PatchNode = { children: Map<string, PatchNode>; written?: true; edits?: { key: string; op: Patch['op'] }[] };
+type PatchNode = {
+  children: Map<string, PatchNode>;
+  written?: true;
+  rewritten?: true;
+  edits?: { key: string; op: Patch['op'] }[];
+};
 type Visit = { before: object; after: object; path: string[]; node?: PatchNode };
 
 function patchIndex(patches: readonly Patch[]): PatchNode {
@@ -51,6 +56,25 @@ function keepPrefix(expected: Set<string>, final: readonly string[]): number {
   return length;
 }
 
+function retainPatch(root: PatchNode, patch: Patch): boolean {
+  let node: PatchNode | undefined = root;
+  for (const key of patch.path) {
+    node = node?.children.get(String(key));
+    if (node?.rewritten) return false;
+  }
+  return true;
+}
+
+function reinsertField(visit: Visit, key: string, repairs: Patch[]): void {
+  const field = visit.node?.children.get(key);
+  // The finalized value supersedes all edits below the moved field. Don't record its
+  // payload twice, and test removal against the original presence of the field.
+  if (field) field.rewritten = true;
+  const path = [...visit.path, key];
+  if (Object.hasOwn(visit.before, key)) repairs.push({ op: 'remove', path });
+  repairs.push({ op: 'add', path, value: (visit.after as ProjectionJsonObject)[key] });
+}
+
 function repairObjectOrder(visit: Visit, observation: Observation, repairs: Patch[]): ReadonlySet<string> | undefined {
   if (Array.isArray(visit.after)) return;
   const expected = replayedKeys(visit.before, visit.node);
@@ -61,13 +85,12 @@ function repairObjectOrder(visit: Visit, observation: Observation, repairs: Patc
   // An add appends a missing key. Keep the longest prefix we can leave in place and
   // reinsert only the remaining keys, using finalized values for those subtrees.
   const suffix = final.slice(keepPrefix(expected, final));
-  const moved = new Set(suffix);
   const survivors = new Set(final);
   for (const key of expected) {
-    if (moved.has(key) || !survivors.has(key)) repairs.push({ op: 'remove', path: [...visit.path, key] });
+    if (!survivors.has(key)) repairs.push({ op: 'remove', path: [...visit.path, key] });
   }
-  for (const key of suffix) repairs.push({ op: 'add', path: [...visit.path, key], value: (visit.after as ProjectionJsonObject)[key] });
-  return moved;
+  for (const key of suffix) reinsertField(visit, key, repairs);
+  return new Set(suffix);
 }
 
 function retainedChildren(visit: Visit, observation: Observation, moved: ReadonlySet<string> | undefined): Visit[] {
@@ -108,6 +131,6 @@ export class ProjectionChangeOrder {
       const moved = repairObjectOrder(visit, observation, repairs);
       for (const child of retainedChildren(visit, observation, moved)) pending.push(child);
     }
-    return repairs.length ? [...patches, ...repairs] : patches;
+    return repairs.length ? [...patches.filter((patch) => retainPatch(node, patch)), ...repairs] : patches;
   }
 }

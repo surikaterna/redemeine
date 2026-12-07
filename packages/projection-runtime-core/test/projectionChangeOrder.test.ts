@@ -43,6 +43,15 @@ test('repair named keys with additions, escaped paths and canonical numeric keys
   expect(patch).not.toContainEqual({ op: 'remove', path: '/a~1b~0/2' });
 });
 
+test('a reorder plus edits in the moved field records the finalized value only once', () => {
+  expect(expectReplay({ first: { data: 'old' }, second: 2 }, (draft) => {
+    const first = draft.first;
+    Reflect.deleteProperty(draft, 'first');
+    draft.first = first;
+    first.data = 'new';
+  })).toEqual([{ op: 'remove', path: '/first' }, { op: 'add', path: '/first', value: { data: 'new' } }]);
+});
+
 test('order capture adds no 50,000-slot array enumeration to an ordinary leaf update', () => {
   const before = {
     rows: Array.from({ length: 50_000 }, (_, value) => ({ value })),
