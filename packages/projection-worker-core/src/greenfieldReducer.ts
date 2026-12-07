@@ -83,7 +83,7 @@ function applyVisit<T>(
     capture = captureProjectionSourceEvent(before as T, route.source, (draft) => {
       requireSynchronousResult(route.handler(draft, event, staged.context), 'handler');
       requireSynchronousResult(definition.definition.hooks?.afterEach?.(draft, event), 'afterEach');
-    }, false, undefined, view.captures && { preserveKeyOrder: true });
+    }, false);
   } finally {
     staged.close();
   }

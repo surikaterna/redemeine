@@ -44,7 +44,6 @@ export async function finalizedStateCases(client: MongoClient, db: Db, placement
     assert.deepEqual(transitions.map(({ changeType }) => changeType), ['update', 'update', 'update', 'noop']);
     const replayed = transitions.reduce<ReturnType<typeof replayProjectionChangeTransition>>(replayProjectionChangeTransition, initial());
     assert.deepEqual(replayed, row?.state);
-    assert.deepEqual(Object.keys((replayed as ReturnType<typeof initial>).values.fields), ['b', 'a']);
   } finally {
     await f.close();
   }

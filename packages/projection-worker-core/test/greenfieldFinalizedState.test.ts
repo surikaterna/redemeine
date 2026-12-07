@@ -15,17 +15,18 @@ const handlers: Handlers = {
     draft.fields.a = 1;
     draft.observed.push('reinserted');
   },
-  moveB(draft) {
-    delete draft.fields.b;
-    draft.fields.b = 2;
-  },
   moveRootField(draft) {
     const blob = draft.blob;
     delete draft.blob;
     if (blob !== undefined) draft.blob = blob;
   },
+  moveValues(draft) {
+    const values = draft.values;
+    Reflect.deleteProperty(draft, 'values');
+    draft.values = values;
+  },
   observe(draft) { draft.observed = Object.keys(draft.fields); },
-  observeRoot(draft) { draft.observed = Object.keys(draft); },
+  observeRoot(draft) { draft.observed.push(Object.keys(draft).join(',')); },
   equalArray(draft) { draft.values = [...draft.values]; },
   netNoop(draft) {
     draft.values[0] = 3;
@@ -80,14 +81,11 @@ describe.each(placements)('finalized visits %s history=%s', (placement, history)
     expect(existingReceipt!.transitions[0]).toMatchObject({ changeType: 'update',
       patch: [{ op: 'replace', path: '/fields' }] });
     const interim = replayProjectionChangeTransition(initial(), existingReceipt!.transitions[0]!);
-    expect(Object.keys((interim as State).fields)).toEqual(['b', 'a']);
-    expect(JSON.stringify(replayProjectionChangeTransition(interim, existingReceipt!.transitions[1]!)))
-      .toBe(JSON.stringify(existing!.state));
+    expect(replayProjectionChangeTransition(interim, existingReceipt!.transitions[1]!)).toEqual(existing!.state);
     expect(newReceipt!.transitions).toHaveLength(1);
     expect(newReceipt!.transitions[0]).toMatchObject({ changeType: 'create', eventIndex: 1 });
     const created = replayProjectionChangeTransition(undefined, newReceipt!.transitions[0]!);
-    expect(Object.keys((created as State).fields)).toEqual(['b', 'a']);
-    expect(JSON.stringify(created)).toBe(JSON.stringify(missing!.state));
+    expect(created).toEqual(missing!.state);
   });
 
   test('equal array replacement retains its capture; net-noop advances only the existing target', async () => {
@@ -107,51 +105,48 @@ describe.each(placements)('finalized visits %s history=%s', (placement, history)
       { changeType: 'noop', patch: [] }
     ]);
     const replayed = receipt!.transitions.reduce<ProjectionJsonValue | undefined>(replayProjectionChangeTransition, initial());
-    expect(JSON.stringify(replayed)).toBe(JSON.stringify(f.target('existing')!.state));
+    expect(replayed).toEqual(f.target('existing')!.state);
   });
 });
 
-test('history replays order even when Immer omits a delete/reinsert alongside a captured edit', async () => {
+test('history retains a meaningful edit alongside a key-only reorder without re-encoding the moved field', async () => {
   const f = setup('in_document', true);
   const input = turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['reinsert'], ['observe']);
   expect(await f.process(input)).toMatchObject({ status: 'completed' });
   const [receipt] = f.store.inspectHistory()[0]!.targets;
   expect(receipt!.transitions[0]!.patch).toEqual([
-    { op: 'add', path: '/observed/0', value: 'reinserted' },
-    { op: 'remove', path: '/fields/a' },
-    { op: 'add', path: '/fields/a', value: 1 }
+    { op: 'add', path: '/observed/0', value: 'reinserted' }
   ]);
   const replayed = replayProjectionChangeTransition(initial(), receipt!.transitions[0]!);
-  expect(Object.keys((replayed as State).fields)).toEqual(['b', 'a']);
-  expect(JSON.stringify(replayProjectionChangeTransition(replayed, receipt!.transitions[1]!)))
-    .toBe(JSON.stringify(f.target('existing')!.state));
-});
-
-test('two nested reorders in a 9 MiB view record only the moved fields, and replay every event exactly', async () => {
-  const before = { ...initial(), blob: 'x'.repeat(9 * 1024 * 1024) };
-  const f = setup('in_document', true, before);
-  const input = turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['reinsert'], ['observe'], ['moveB']);
-  expect(await f.process(input)).toMatchObject({ status: 'completed' });
-  const [receipt] = f.store.inspectHistory()[0]!.targets;
-  expect(receipt!.transitions[2]!.patch).toEqual([{ op: 'remove', path: '/fields/b' }, { op: 'add', path: '/fields/b', value: 2 }]);
-  expect(JSON.stringify(receipt).length).toBeLessThan(1024);
-  const replayed = receipt!.transitions.reduce<ProjectionJsonValue | undefined>(replayProjectionChangeTransition, before);
-  expect((replayed as State).observed).toEqual(['b', 'a']);
   expect(Object.keys((replayed as State).fields)).toEqual(['a', 'b']);
-  expect(JSON.stringify(replayed)).toBe(JSON.stringify(f.target('existing')!.state));
+  const persisted = f.target('existing')!.state as State;
+  expect(Object.keys(persisted.fields)).toEqual(['b', 'a']);
+  expect(persisted.observed).toEqual(['b', 'a']);
+  expect(replayProjectionChangeTransition(replayed, receipt!.transitions[1]!)).toEqual(persisted);
 });
 
-test('an actual root reorder is visible to the next visit and uses field moves in history', async () => {
-  const before = { blob: 'small', ...initial() };
-  const f = setup('in_document', true, before);
-  const input = turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['moveRootField'], ['observeRoot']);
+test.each([false, true])('a 9 MiB field can move twice while live handlers see every intermediate order (history=%s)', async (history) => {
+  const before = { blob: 'x'.repeat(9 * 1024 * 1024), ...initial() };
+  const f = setup('in_document', history, before);
+  const input = turn(orderSource, 0, 'Order', orderBinding.aggregateId,
+    ['moveRootField'], ['observeRoot'], ['moveValues'], ['observeRoot'], ['moveRootField'], ['observeRoot']);
   expect(await f.process(input)).toMatchObject({ status: 'completed' });
+  const persisted = f.target('existing')!.state as State;
+  const observations = ['fields,values,observed,blob', 'fields,observed,blob,values', 'fields,observed,values,blob'];
+  expect(persisted.observed).toEqual(observations);
+  expect(Object.keys(persisted)).toEqual(observations[2]!.split(','));
+  expect(f.store.inspectHistory()).toHaveLength(Number(history));
+  if (!history) return;
   const [receipt] = f.store.inspectHistory()[0]!.targets;
-  const [first, second] = receipt!.transitions;
-  expect(first!.patch).toEqual([{ op: 'remove', path: '/blob' }, { op: 'add', path: '/blob', value: 'small' }]);
-  const replayed = replayProjectionChangeTransition(replayProjectionChangeTransition(before, first!), second!);
-  expect((replayed as State).observed).toEqual(['fields', 'values', 'observed', 'blob']);
-  expect(JSON.stringify(replayed)).toBe(JSON.stringify(f.target('existing')!.state));
+  expect(JSON.stringify(receipt).length).toBeLessThan(1500);
+  let replayed: ProjectionJsonValue | undefined = before;
+  for (const [index, transition] of receipt!.transitions.entries()) {
+    const count = Math.floor((index + 1) / 2);
+    if (index % 2 === 0) expect(transition).toMatchObject({ changeType: 'noop', patch: [] });
+    replayed = replayProjectionChangeTransition(replayed, transition);
+    expect(replayed).toEqual({ ...before, observed: observations.slice(0, count) });
+  }
+  expect(replayed).toEqual(persisted);
 });
 
 test.each([null, 1, 'same', true])('an unchanged primitive (%s) records noop but advances progress', async (state) => {
