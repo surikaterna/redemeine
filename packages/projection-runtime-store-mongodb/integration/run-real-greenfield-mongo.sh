@@ -45,7 +45,10 @@ docker exec "$CONTAINER" mongosh --port "$PORT" --quiet --eval \
 
 URI="mongodb://127.0.0.1:$PORT,127.0.0.1:$((PORT + 1)),127.0.0.1:$((PORT + 2))/?replicaSet=greenfield"
 export REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION"
-if [[ "${1:-}" == "--modifiers-only" ]]; then
+if [[ "${1:-}" == "--modifier-matrix" ]]; then
+  # Do not let the Mongo package's tsconfig remap both revisions to one core module.
+  REDEMEINE_MONGO_URI="$URI" pnpm exec tsx --tsconfig ../../tsconfig.json integration/greenfield/realModifierMatrix.mjs
+elif [[ "${1:-}" == "--modifiers-only" ]]; then
   cd ../..
   REDEMEINE_GREENFIELD_MODIFIER_URI="$URI" pnpm exec jest --runInBand \
     packages/projection-runtime-store-mongodb/test/liveGreenfieldViewModifiers.test.ts

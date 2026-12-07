@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { BSON, MongoClient } from 'mongodb';
+import { fixture, loadAdapter, oracle, scope, sourceId, targetId, turn } from './modifierMatrixAdapters.mjs';
+import { cases } from './modifierMatrixCases.mjs';
+
+const uri = process.env.REDEMEINE_MONGO_URI;
+assert(uri, 'Use an isolated, real Mongo replica set.');
+const client = new MongoClient(uri, { monitorCommands: true, retryWrites: true, writeConcern: { w: 'majority', journal: true } });
+const legacyRoot = process.env.REDEMEINE_MATRIX_LEGACY;
+const candidateRoot = process.env.REDEMEINE_MATRIX_CANDIDATE;
+assert(legacyRoot && candidateRoot, 'Set absolute paths to built #175 and candidate trees.');
+const [legacy, candidate] = await Promise.all([loadAdapter(legacyRoot, true), loadAdapter(candidateRoot, false)]);
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const read = { readConcern: { level: 'majority' }, readPreference: 'primary' };
+
+function stateOperands(update) {
+  return Object.entries(update).flatMap(([op, edits]) => Object.entries(edits)
+    .filter(([path]) => path === 'state' || path.startsWith('state.')).map(([path, value]) => ({
+      op, path, valueBytes: BSON.calculateObjectSize({ v: value }) - 8,
+      ...(op === '$pop' && { direction: value })
+    })));
+}
+
+function commandProbe(db, trace, viewWrites) {
+  return ({ databaseName, commandName, command }) => {
+    if (databaseName !== db.databaseName && !(databaseName === 'admin' && commandName.includes('Transaction'))) return;
+    trace.push(`${commandName}:${command[commandName] === 1 ? databaseName : command[commandName]}`);
+    if (commandName !== 'update' || command.update !== 'views') return;
+    for (const statement of command.updates) {
+      const operands = stateOperands(statement.u);
+      const kind = operands.some(({ path }) => path === 'state') ? 'full' : operands.length ? 'modifier' : 'metadata';
+      viewWrites.push({ kind, operands, statementBytes: BSON.calculateObjectSize(statement), q: statement.q, upsert: statement.upsert });
+    }
+  };
+}
+
+function summarizeState(raw, expected) {
+  const field = Array.from(BSON.onDemand.parseToElements(raw)).find((element) =>
+    raw.toString('utf8', element[1], element[1] + element[2]) === 'state');
+  const state = raw.subarray(field[3], field[3] + field[4]);
+  const reference = BSON.serialize(expected.state);
+  const row = BSON.deserialize(raw);
+  return {
+    hash: hash(state), bytes: state.length, exact: Buffer.from(reference).equals(state),
+    content: sameContent(row.state, expected.state),
+    revision: row.revision ?? row.v2Revision, progress: row.sourceProgress, keys: Object.keys(row.state)
+  };
+}
+
+function sameContent(left, right) {
+  try { assert.deepEqual(left, right); return true; } catch { return false; }
+}
+
+function summarizeHistory(adapter, receipt, scenario, expected) {
+  if (!receipt) return null;
+  const target = receipt.targets?.find((entry) => entry.targetDocumentId === targetId);
+  let state = scenario.initial();
+  const visits = [];
+  for (const [i, transition] of (target?.transitions ?? []).entries()) {
+    try { state = adapter.core.replayProjectionChangeTransition(state, transition); }
+    catch (error) { return { replayError: error.message, transition: i }; }
+    visits.push({ kind: transition.changeType, edits: transition.patch.map(({ op, path }) => `${op}:${path}`),
+      exact: JSON.stringify(state) === expected.after[i], content: sameContent(state, JSON.parse(expected.after[i])) });
+  }
+  return { visits, rows: receipt.targets?.length, receiptBytes: BSON.calculateObjectSize(receipt) };
+}
+
+async function marker(db, adapter, mode, state) {
+  if (mode.placement === 'in_document') return state.progress?.[adapter.core.projectionUuidToBase64Url22(sourceId)] ?? null;
+  if (adapter.legacy) return (await db.collection('dedupe').findOne({}, read))?.commitSequence ?? null;
+  const id = adapter.core.projectionGreenfieldCursorKey(scope, targetId, sourceId);
+  return (await db.collection('engine').findOne({ _id: id }, read))?.sequence ?? null;
+}
+
+async function run(adapter, scenario, mode, input, expected, full = false) {
+  const db = client.db(`delta_matrix_${randomUUID().replaceAll('-', '')}`);
+  const trace = [], writes = [], observed = [];
+  const monitor = commandProbe(db, trace, writes);
+  const { process, close } = await fixture(adapter, client, db, scenario, mode, observed, full);
+  let outcome;
+  try {
+    client.on('commandStarted', monitor);
+    outcome = await process(input);
+    client.off('commandStarted', monitor);
+    const raw = await db.collection('views').findOne({ _id: targetId }, { ...read, raw: true });
+    const state = summarizeState(raw, expected);
+    const progress = await marker(db, adapter, mode, state);
+    delete state.progress;
+    const receipt = await db.collection('changes').findOne({ commitId: input.commitId }, read);
+    return {
+      status: outcome.status, reason: outcome.reason ?? outcome.definitions?.[0]?.outcome?.reason, trace, writes, state, progress,
+      callbacks: sameContent(observed, expected.before), history: summarizeHistory(adapter, receipt, scenario, expected)
+    };
+  } finally {
+    client.off('commandStarted', monitor);
+    // The test owns this whole replica set and never publishes another turn to a
+    // failed-away owner. Preserve the observed unresolved reason in the matrix.
+    try { await close(); } catch (error) { if (outcome?.status !== 'unresolved') throw error; }
+    await db.dropDatabase();
+  }
+}
+
+function divergences(a, b) {
+  const flags = [];
+  const old = a.writes.at(-1), next = b.writes.at(-1);
+  if (old && old.kind !== 'full' && (!next || next.kind === 'full')) flags.push('bounded-path-lost');
+  else if (old?.kind === 'metadata' && next?.kind !== 'metadata') flags.push('metadata-path-lost');
+  else if (old?.kind === 'modifier' && next?.kind === 'modifier'
+    && !sameContent(old.operands.map(({ op, path }) => [op, path]), next.operands.map(({ op, path }) => [op, path]))) flags.push('different-modifiers');
+  if (!a.state.exact || !a.callbacks) flags.push('legacy-ordered-state-or-visit-difference');
+  if (a.history?.visits?.some(({ exact }) => !exact)) flags.push('legacy-history-order-difference');
+  if (b.history?.visits?.some(({ exact }) => !exact)) flags.push('json-history-order-difference');
+  return flags;
+}
+
+async function matrixRow(scenario, mode) {
+  const input = turn(mode.route, scenario);
+  const expected = oracle(scenario, input);
+  const a = await run(legacy, scenario, mode, input, expected);
+  const b = await run(candidate, scenario, mode, input, expected);
+  const full = await run(candidate, scenario, mode, input, expected, true);
+  const flags = divergences(a, b);
+  if (!b.state.exact || !b.callbacks || b.progress !== 11 || b.state.revision !== 2 || b.status !== 'completed') flags.push('candidate-state/progress');
+  if (a.progress !== 11 || a.state.revision !== 2 || a.status !== 'committed') flags.push('legacy-control-status');
+  if (b.state.hash !== full.state.hash || b.progress !== full.progress || b.status !== full.status) flags.push('candidate-full-difference');
+  if (!sameContent(b.trace, full.trace)) flags.push('candidate-extra-commands');
+  if (mode.history ? b.history?.visits?.length !== scenario.visits.length || b.history.visits.some(({ content }) => !content) : b.history !== null) {
+    flags.push('candidate-history-difference');
+  }
+  return { scenario: scenario.name, ...mode, legacy: a, candidate: b, forcedFull: full, flags };
+}
+
+try {
+  const { version } = await client.db('admin').command({ buildInfo: 1 });
+  console.log(JSON.stringify({ kind: 'matrix-version', version, legacyRoot, candidateRoot }));
+  const counts = {};
+  const filter = process.env.REDEMEINE_MATRIX_CASE && new RegExp(process.env.REDEMEINE_MATRIX_CASE);
+  for (const scenario of cases) {
+    if (filter && !filter.test(scenario.name)) continue;
+    for (const route of ['direct', 'join']) for (const placement of ['in_document', 'own_record']) for (const history of [false, true]) {
+      if (scenario.historyOffOnly && history) continue;
+      const row = await matrixRow(scenario, { route, placement, history });
+      for (const flag of row.flags) counts[flag] = (counts[flag] ?? 0) + 1;
+      console.log(JSON.stringify(row));
+    }
+  }
+  console.log(JSON.stringify({ kind: 'matrix-summary', counts }));
+  const informational = new Set(['legacy-history-order-difference', 'json-history-order-difference', 'different-modifiers']);
+  if (process.env.REDEMEINE_MATRIX_STRICT && Object.keys(counts).some((flag) => !informational.has(flag))) {
+    process.exitCode = 1;
+  }
+} finally {
+  await client.close();
+}

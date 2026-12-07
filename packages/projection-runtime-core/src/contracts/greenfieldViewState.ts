@@ -8,6 +8,7 @@ type Observer = {
 };
 type Frame = { readonly container: object; readonly exiting: boolean };
 const certified = new WeakSet<object>();
+const namedKeys = new WeakMap<object, readonly string[]>();
 const arrayPrototypes = new Set([Array.prototype, Object.getPrototypeOf(structuredClone([]))]);
 const unpairedSurrogate = /[\uD800-\uDFFF]/u;
 
@@ -46,6 +47,7 @@ function enqueue(container: object, pending: Frame[], observer?: Observer): bool
       pending.push({ container: child, exiting: false });
     } else if (!isPortablePrimitive(child)) return false;
   }
+  if (!array) namedKeys.set(container, Object.freeze(keys as string[]));
   return true;
 }
 
@@ -77,4 +79,9 @@ export function certifyGreenfieldViewState(root: unknown, observer?: Observer): 
 /** @internal Snapshot provenance still requires the adapter's own version fence. */
 export function isCertifiedGreenfieldViewState(value: unknown): value is ProjectionJsonValue {
   return value && typeof value === 'object' ? certified.has(value) : isPortablePrimitive(value);
+}
+
+/** @internal Reuse keys from certification instead of enumerating the old and new records again. */
+export function greenfieldViewObjectKeys(value: object): readonly string[] | undefined {
+  return certified.has(value) ? namedKeys.get(value) : undefined;
 }

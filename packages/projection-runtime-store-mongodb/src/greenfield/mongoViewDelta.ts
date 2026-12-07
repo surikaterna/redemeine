@@ -2,6 +2,7 @@ import { type ProjectionGreenfieldViewWrite, readGreenfieldViewEdits } from '@re
 import { BSON, type Document } from 'mongodb';
 import { compileMongoStateDelta, formatMongoStateUpdate } from '../store/mongoStateDelta';
 import { nestedValueBytes, valueBytes } from './bsonCapacity';
+import { coalesceCapturedMongoEdits } from './capturedMongoEdits';
 import { ObservedElements } from './observedElements';
 import { type Element, fieldBytes, type ViewCapacity } from './viewCapacity';
 
@@ -57,7 +58,9 @@ export function prepareMongoViewDelta(view: ProjectionGreenfieldViewWrite, proof
   const hint = readGreenfieldViewEdits(view);
   const baseline = proof.baseline;
   if (!hint || !baseline || !Object.is(hint.before, baseline.state)) return undefined;
-  const delta = compileMongoStateDelta(hint.batches, baseline.state, view.state);
+  const batches = coalesceCapturedMongoEdits(hint.batches, baseline.state, view.state);
+  if (!batches) return undefined;
+  const delta = compileMongoStateDelta(batches, baseline.state, view.state);
   if (delta.mode === 'full') return undefined;
 
   const placeholders = new Map<string, Mutation>();
