@@ -6,7 +6,7 @@ import { BSON } from 'mongodb';
 import type { GreenfieldRow, Namespaces } from './namespaces';
 import { VersionConflict } from './transactions';
 
-type Element = ReturnType<typeof BSON.onDemand.parseToElements> extends Iterable<infer T> ? T : never;
+export type Element = ReturnType<typeof BSON.onDemand.parseToElements> extends Iterable<infer T> ? T : never;
 export type ViewCapacity = {
   readonly version: ProjectionGreenfieldViewVersion;
   readonly ns: Namespaces;
@@ -14,6 +14,7 @@ export type ViewCapacity = {
   readonly markerKey: string | undefined;
   /** Full stored document less the fields replaced by this turn. Includes BSON framing. */
   readonly retainedBytes: number;
+  readonly baseline?: { readonly state: unknown; readonly raw: Buffer; readonly element: Element };
 };
 
 function named(raw: Buffer, elements: Iterable<Element>, name: string) {
@@ -25,27 +26,32 @@ function named(raw: Buffer, elements: Iterable<Element>, name: string) {
   return undefined;
 }
 
-function fieldBytes(element: Element): number {
+export function fieldBytes(element: Element): number {
   return element[2] + 2 + element[4]; // UTF-8 cstring, type, value.
 }
 
-function retainedBytes(raw: Buffer, markerKey: string | undefined): number {
+function splitViewBytes(raw: Buffer, markerKey: string | undefined) {
   const elements = BSON.onDemand.parseToElements(raw);
   const state = named(raw, elements, 'state');
   const revision = named(raw, elements, 'revision');
   if (!state || !revision) throw new ProjectionGreenfieldSnapshotError('Mongo view is missing state or revision.');
-  const retained = raw.byteLength - fieldBytes(state) - fieldBytes(revision);
-  if (!markerKey) return retained;
+  let retainedBytes = raw.byteLength - fieldBytes(state) - fieldBytes(revision);
+  if (!markerKey) return { state, retainedBytes };
   const progress = named(raw, elements, 'sourceProgress');
   // If the parent is missing, the dotted $set creates an embedded document and its framing.
-  if (!progress) return retained + 2 + 'sourceProgress'.length + 5;
+  if (!progress) return { state, retainedBytes: retainedBytes + 2 + 'sourceProgress'.length + 5 };
   if (progress[0] !== 3) throw new ProjectionGreenfieldSnapshotError('Mongo sourceProgress must be a BSON document.');
   const previous = named(raw, BSON.onDemand.parseToElements(raw, progress[3]), markerKey);
-  return retained - (previous ? fieldBytes(previous) : 0);
+  if (previous) retainedBytes -= fieldBytes(previous);
+  return { state, retainedBytes };
 }
 
-export function observeCapacity(ns: Namespaces, version: ProjectionGreenfieldViewVersion, markerKey: string | undefined, row: GreenfieldRow, raw: Buffer): ViewCapacity {
-  return { ns, version, markerKey, targetId: row._id, retainedBytes: retainedBytes(raw, markerKey) };
+export function observeCapacity(ns: Namespaces, version: ProjectionGreenfieldViewVersion, markerKey: string | undefined,
+  row: GreenfieldRow, raw: Buffer, capture: boolean
+): ViewCapacity {
+  const { state, retainedBytes } = splitViewBytes(raw, markerKey);
+  return { ns, version, markerKey, targetId: row._id, retainedBytes,
+    ...(capture && { baseline: { state: row.state, raw, element: state } }) };
 }
 
 export class ViewCapacityProofs {
@@ -55,12 +61,12 @@ export class ViewCapacityProofs {
     for (const proof of observed) this.proofs.set(proof.version, proof);
   }
 
-  retained(ns: Namespaces, plan: ProjectionGreenfieldCommitPlan, view: ProjectionGreenfieldViewWrite): number {
+  require(ns: Namespaces, plan: ProjectionGreenfieldCommitPlan, view: ProjectionGreenfieldViewWrite): ViewCapacity {
     const proof = view.expectedVersion && this.proofs.get(view.expectedVersion);
     const markerKey = plan.progressPlacement === 'in_document' ? plan.sourceProgressKey : undefined;
     if (!proof || proof.ns !== ns || proof.targetId !== view.targetDocumentId || proof.markerKey !== markerKey) {
       throw new VersionConflict('Greenfield Mongo view write requires its observed version.');
     }
-    return proof.retainedBytes;
+    return proof;
   }
 }

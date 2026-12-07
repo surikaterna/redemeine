@@ -1,5 +1,6 @@
 import { types } from 'node:util';
-import { formatProjectionChangePointer, type ProjectionChangePatchOperation, type ProjectionJsonValue } from '@redemeine/projection-runtime-core';
+import { formatProjectionChangePointer } from '@redemeine/projection-runtime-core';
+import type { MongoStateEdit } from './mongoStateDelta';
 
 type ObjectState = Record<string, unknown>;
 type Token = string | number;
@@ -10,17 +11,17 @@ function plainObject(value: unknown): value is ObjectState {
     && plainPrototypes.has(Object.getPrototypeOf(value));
 }
 
-function replace(path: readonly Token[], value: unknown): ProjectionChangePatchOperation {
-  return { op: 'replace', path: formatProjectionChangePointer(path), value: value as ProjectionJsonValue };
+function replace(path: readonly Token[], value: unknown): MongoStateEdit {
+  return { op: 'replace', path: formatProjectionChangePointer(path), value };
 }
 
 function arrayEdits(
-  before: unknown[], after: unknown[], path: readonly Token[], result: ProjectionChangePatchOperation[]
+  before: unknown[], after: unknown[], path: readonly Token[], result: MongoStateEdit[]
 ): void {
   if (before.length === after.length) {
     for (let i = 0; i < after.length; i++) collect(before[i], after[i], [...path, i], result);
   } else if (after.length === before.length + 1 && before.every((value, i) => Object.is(value, after[i]))) {
-    result.push({ op: 'add', path: formatProjectionChangePointer([...path, before.length]), value: after.at(-1) as ProjectionJsonValue });
+    result.push({ op: 'add', path: formatProjectionChangePointer([...path, before.length]), value: after.at(-1) });
   } else if (before.length === after.length + 1 && after.every((value, i) => Object.is(value, before[i]))) {
     result.push({ op: 'remove', path: formatProjectionChangePointer([...path, after.length]) });
   } else {
@@ -28,7 +29,7 @@ function arrayEdits(
   }
 }
 
-function objectEdits(before: ObjectState, after: ObjectState, path: readonly Token[], result: ProjectionChangePatchOperation[]): void {
+function objectEdits(before: ObjectState, after: ObjectState, path: readonly Token[], result: MongoStateEdit[]): void {
   // These markers can change how BSON treats the *container*, not just the edited field.
   if (after._bsontype != null || (typeof after.$ref === 'string' && after.$id != null)) {
     result.push(replace(path, after));
@@ -46,11 +47,11 @@ function objectEdits(before: ObjectState, after: ObjectState, path: readonly Tok
   }
   for (const key of newKeys) {
     if (Object.hasOwn(before, key)) collect(before[key], after[key], [...path, key], result);
-    else result.push({ op: 'add', path: formatProjectionChangePointer([...path, key]), value: after[key] as ProjectionJsonValue });
+    else result.push({ op: 'add', path: formatProjectionChangePointer([...path, key]), value: after[key] });
   }
 }
 
-function collect(before: unknown, after: unknown, path: readonly Token[], result: ProjectionChangePatchOperation[]): void {
+function collect(before: unknown, after: unknown, path: readonly Token[], result: MongoStateEdit[]): void {
   if (Object.is(before, after)) return;
   if (Array.isArray(before) && Array.isArray(after) && !types.isProxy(before) && !types.isProxy(after)
     && Object.keys(before).length === before.length && Object.keys(after).length === after.length) {
@@ -63,8 +64,8 @@ function collect(before: unknown, after: unknown, path: readonly Token[], result
 }
 
 /** Derive writes from stable before/after values, not the completeness of diagnostic/history patches. */
-export function authoritativeMongoEdits(before: unknown, after: unknown): readonly ProjectionChangePatchOperation[] {
-  const result: ProjectionChangePatchOperation[] = [];
+export function authoritativeMongoEdits(before: unknown, after: unknown): readonly MongoStateEdit[] {
+  const result: MongoStateEdit[] = [];
   collect(before, after, [], result);
   return result;
 }

@@ -22,9 +22,10 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "node scripts/build-artifacts.mjs clean && tsup && node scripts/build-artifacts.mjs verify",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.integration.json --noEmit && tsc -p tsconfig.examples.json",
-    "test": "node --test test/runner/*.test.mjs && pnpm exec jest --config ../../jest.config.js --roots packages/projection-transport/test",
+    "test": "pnpm run test:consumer && node --test test/runner/*.test.mjs && pnpm exec jest --config ../../jest.config.js --roots packages/projection-transport/test",
+    "test:consumer": "node scripts/check-consumer.mjs",
     "test:real-stack": "bash integration/run-real-stack.sh",
     "test:greenfield-stack": "bash integration/run-greenfield-stack.sh",
     "test:greenfield-producer": "node ../../scripts/projection-producer/run.mjs",

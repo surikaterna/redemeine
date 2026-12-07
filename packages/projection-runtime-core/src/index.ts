@@ -9,6 +9,9 @@ export type {
 export * from './contracts/joinMembership';
 export * from './contracts/dispatchBinding';
 export * from './contracts/greenfieldCommitStore';
+export { attachGreenfieldViewEdits, beginGreenfieldViewEdits, readGreenfieldViewEdits, requestGreenfieldViewEdits, requestsGreenfieldViewEdits }
+  from './contracts/greenfieldViewEdits';
+export { certifyGreenfieldViewState, greenfieldViewObjectKeys, isCertifiedGreenfieldViewState } from './contracts/greenfieldViewState';
 export { validateProjectionGreenfieldSourceCommit } from './contracts/greenfieldSourceCommit';
 export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets, normalizeJoinCandidateResult } from './joinCandidateRouting';
 export type {

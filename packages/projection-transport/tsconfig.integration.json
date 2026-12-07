@@ -5,7 +5,8 @@
       "@redemeine/projection-runtime-core": ["../projection-runtime-core/src/index.ts"],
       "@redemeine/projection-runtime-store-mongodb": ["../projection-runtime-store-mongodb/src/index.ts"],
       "@redemeine/projection-worker-core": ["../projection-worker-core/src/index.ts"],
-      "@redemeine/projection-transport": ["./src/index.ts"]
+      "@redemeine/projection-transport": ["./src/index.ts"],
+      "@redemeine/projection-transport/runner": ["./src/runner.ts"]
     }
   },
   "include": ["integration/**/*.ts"]

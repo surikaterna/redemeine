@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
+import { type ProjectionGreenfieldCommitStore, projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
 import { BSON, type Db, Double, Long, type MongoClient } from 'mongodb';
 import { definition, durable, fixture, order, orderSource, type Placement, requireTrace, turn } from './fixture';
 
@@ -15,10 +15,14 @@ function pad(size: number, budget: number): string {
   return 'x'.repeat(budget - size);
 }
 
-function dispatcher(f: ReturnType<typeof fixture>, placement: Placement, value: string) {
+function dispatcher(f: ReturnType<typeof fixture>, placement: Placement, value: string, forceFull = false) {
+  const store: ProjectionGreenfieldCommitStore = forceFull ? {
+    loadProjectionSourceCommitSnapshot: f.store.loadProjectionSourceCommitSnapshot.bind(f.store),
+    commitProjectionSourceCommit: (plan) => f.store.commitProjectionSourceCommit({ ...plan, views: plan.views.map((view) => ({ ...view })) })
+  } : f.store;
   return f.dispatch({ ...definition(placement, true), fromStream: { aggregate: order, handlers: {
     fill(draft) { if (draft) draft.values = value; }
-  } } });
+  } } }, store);
 }
 
 async function assertHealthy(f: ReturnType<typeof fixture>) {
@@ -66,7 +70,7 @@ export async function bulkStatementBoundary(client: MongoClient, db: Db, delta: 
     q: { _id, revision: 1, incarnation }, u: { $set: { state: { count: 0, values: '' }, revision: 2 } },
     collation: { locale: 'simple' }, upsert: false
   };
-  const { process } = dispatcher(f, 'own_record', pad(BSON.calculateObjectSize(statement), limit + delta));
+  const { process } = dispatcher(f, 'own_record', pad(BSON.calculateObjectSize(statement), limit + delta), true);
   await f.views.insertOne(seed);
   f.commands.length = 0;
   const result = await process(turn(0, order, orderSource, ['fill']));

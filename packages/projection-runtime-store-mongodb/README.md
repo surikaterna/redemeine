@@ -65,15 +65,16 @@ discovery (set `replicaSet` on the client; do not enable `directConnection` or
 even for a `primary` read, allowing a demoted primary to serve a decision. A majority
 read on that secondary is not sufficient for the hosted primary-only ACK contract,
 including on duplicates or empty routes. Invalid client options fail before admission,
-without a network probe. In this composition the first joined turn in each
-new store epoch uses a bounded primary linearizable `_id` read on a reserved engine key
-to seed the owner's causal operation time. The barrier is not used as engine data,
-does not create collections and is not run at startup. Joined routing, views, own
+without a network probe. In this composition the first joined turn or direct turn
+with `own_record` progress in each new store epoch uses a bounded primary linearizable
+`_id` read on a reserved engine key to seed the owner's causal operation time.
+The barrier is not used as engine data,
+does not create collections and is not run at startup. Joined routing, views, separate
 cursors, dynamic membership reads, and presence checks then use sequential primary
 majority reads on the same causal owner session. Without interleaving namespace
 writes and with a causal floor after prior owner writes, these reads give a coherent
 decision without a read transaction. No data read, including the barrier, can resolve
-a pending mutation. The write transaction and direct-only command paths are unchanged.
+a pending mutation. Write transactions and direct inline reads are unchanged.
 
 Run the real replica-set gate with Docker (three free loopback ports starting at
 `REDEMEINE_MONGO_PORT`, default `27134`):

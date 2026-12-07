@@ -1,6 +1,10 @@
 import { types } from 'node:util';
 import { enablePatches, Immer, type Draft } from 'immer';
-import { formatProjectionChangePointer } from './projectionChangePatch';
+import { GreenfieldBsonOrder } from './greenfieldBsonOrder';
+import { GreenfieldBsonReplacements } from './greenfieldBsonReplacements';
+import { recordExactGreenfieldTransition } from './greenfieldViewEdits';
+import { certifyGreenfieldViewState, createOwnedGreenfieldState } from './greenfieldViewState';
+import { formatProjectionChangePointer, parseProjectionChangePointer } from './projectionChangePatch';
 import type { ProjectionChangePatchOperation, ProjectionChangeTransition } from './projectionChanges';
 import type { ProjectionJsonValue, ProjectionSourceEvent } from './sourceCommit';
 import type { CommitProjectionSourceCommitRequest, ProjectionSourceCommitProgress, ProjectionSourceCommitSnapshot } from './sourceCommitStore';
@@ -71,33 +75,73 @@ export function ownProjectionState(root: unknown): boolean {
   return true;
 }
 
+type GreenfieldValidation = (...args: Parameters<typeof certifyGreenfieldViewState>) => boolean;
+
+function portableGreenfieldOperand(state: unknown, edit: Exclude<ProjectionChangePatchOperation, { op: 'remove' }>,
+  validate: GreenfieldValidation
+): boolean {
+  const { value } = edit;
+  if (typeof value === 'string') {
+    let actual = state;
+    for (const key of parseProjectionChangePointer(edit.path)!) {
+      if (!actual || typeof actual !== 'object' || !Object.hasOwn(actual, key)) return validate(value);
+      actual = (actual as Record<string, unknown>)[key];
+    }
+    if (Object.is(actual, value)) return true;
+  }
+  return validate(value);
+}
+
 /** Only an actual Immer execution mints a capture. Native payloads follow the synchronous draft-only contract. */
 export function captureProjectionSourceEvent<T>(
   before: T, event: ProjectionSourceEvent, recipe: (draft: Draft<T>) => void, creating: boolean,
-  native?: NativeCaptureOrigin
+  native?: NativeCaptureOrigin, options?: { readonly greenfieldViewEdits: true }
+): { state: T; transition?: ProjectionChangeTransition } {
+  return capture(before, event, recipe, creating, native, options?.greenfieldViewEdits === true);
+}
+
+/** Only the source-linked hosted owner supplies a decoded baseline to this closure. */
+export function createOwnedGreenfieldCapture(root: object) {
+  const validate = createOwnedGreenfieldState(root);
+  return <T>(before: T, event: ProjectionSourceEvent, recipe: (draft: Draft<T>) => void) =>
+    capture(before, event, recipe, false, undefined, true, validate);
+}
+
+function capture<T>(
+  before: T, event: ProjectionSourceEvent, recipe: (draft: Draft<T>) => void, creating: boolean,
+  native: NativeCaptureOrigin | undefined, editView: boolean, ownedValidate?: GreenfieldValidation
 ): { state: T; transition?: ProjectionChangeTransition } {
   if (!patchesEnabled) {
     enablePatches();
     patchesEnabled = true;
   }
   const origin = native && nativeSnapshots.has(native.snapshot) ? { ...native } : undefined;
-  const engine = origin ? nativeImmer : immer;
-  const stableBefore = origin || ownProjectionState(before);
+  const greenfield = !origin && editView;
+  const engine = origin || greenfield ? nativeImmer : immer;
+  const validate = ownedValidate ?? certifyGreenfieldViewState;
+  const stableBefore = origin || (greenfield ? validate(before) : ownProjectionState(before));
   const [state, patches] = creating ? [engine.produce(before, recipe), []] : engine.produceWithPatches(before, recipe);
-  if (!stableBefore || (!origin && !ownProjectionState(state))) return { state };
-  // Immer reports a root replacement even when a primitive null stays null.
-  const edits = before === null && state === null ? [] : patches;
+  if (!stableBefore) return { state };
+  // Immer may report a synthetic replacement even when a primitive stays the same.
+  const edits = Object.is(before, state) ? [] : patches;
   const patch: ProjectionChangePatchOperation[] = creating
     ? [{ op: 'add', path: '', value: state as ProjectionJsonValue }]
     : edits.map(({ op, path, value }) => op === 'remove' ? { op, path: formatProjectionChangePointer(path) }
       : { op, path: formatProjectionChangePointer(path), value: value as ProjectionJsonValue });
+  const order = greenfield && !creating && !Object.is(before, state) ? new GreenfieldBsonOrder() : undefined;
+  const replacements = order && patch.some((edit) => edit.op === 'replace' && !!edit.value && typeof edit.value === 'object')
+    ? new GreenfieldBsonReplacements(before, state, patch, ownedValidate !== undefined) : undefined;
+  if (!origin && !(greenfield ? validate(state, order, replacements?.fields, before) : ownProjectionState(state))) return { state };
   for (const op of patch) {
-    if (!origin && op.op !== 'remove' && !ownProjectionState(op.value)) return { state };
+    if (!origin && op.op !== 'remove' && !(greenfield ? portableGreenfieldOperand(state, op, validate) : ownProjectionState(op.value))) return { state };
     Object.freeze(op);
   }
   const transition = Object.freeze({ eventId: event.eventId, eventIndex: event.eventIndex,
     changeType: creating ? 'create' : patch.length ? 'update' : 'noop', patch: Object.freeze(patch) } as const);
   captures.set(transition, { before, after: state, creating, origin });
+  if (greenfield && !creating) {
+    recordExactGreenfieldTransition(transition, before, state, order?.changes(before, state, patch), replacements?.edits(patch));
+  }
   return { state, transition };
 }
 

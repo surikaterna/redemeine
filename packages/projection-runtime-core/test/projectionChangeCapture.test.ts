@@ -84,3 +84,29 @@ test('native capture supports synchronous draft edits and read-only original/cur
   expect(Object.isFrozen(state.assigned)).toBe(false);
   expect(Object.isFrozen(transition?.patch)).toBe(true);
 });
+
+test('a recorded scalar edit captures one patch without re-enumerating a 50,000-item array', () => {
+  const before = {
+    rows: Array.from({ length: 50_000 }, (_, value) => ({ value })),
+    unrelated: Array.from({ length: 50_000 }, (_, value) => ({ value }))
+  };
+  expect(ownProjectionState(before)).toBe(true);
+  const keys = jest.spyOn(Object, 'keys');
+  const ownKeys = jest.spyOn(Reflect, 'ownKeys');
+  const wide = ([value]: readonly unknown[]) => Array.isArray(value) && value.length === 50_000;
+  const evidence = (() => {
+    try {
+      const { state, transition } = captureProjectionSourceEvent(before, event, draft => {
+        draft.rows[49_999]!.value = -1;
+      }, false);
+      return {
+        keys: keys.mock.calls.filter(wide).length, ownKeys: ownKeys.mock.calls.filter(wide).length,
+        patch: transition!.patch, shared: before.unrelated === state.unrelated && before.rows[0] === state.rows[0]
+      };
+    } finally {
+      keys.mockRestore();
+      ownKeys.mockRestore();
+    }
+  })();
+  expect(evidence).toEqual({ keys: 0, ownKeys: 1, patch: [{ op: 'replace', path: '/rows/49999/value', value: -1 }], shared: true });
+});

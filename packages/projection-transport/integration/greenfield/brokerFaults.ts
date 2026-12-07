@@ -19,7 +19,7 @@ export async function lostAck(f: Fixture, mode: Mode) {
     assert.deepEqual(proxy.methods.slice(8), ['60.80']);
     const first = f.trace.settled.shift()!;
     assert.equal(first.event.kind, 'ack'); // Client ACK call does not confirm broker acceptance.
-    requireCommands(f.trace.sample(f.db.databaseName, first.timing), gates(mode).direct);
+    requireCommands(f.trace.sample(f.db.databaseName, first.timing), gates(mode).firstDirect);
     assert.equal(await marker(f.db, registration, ORDER.aggregateId), 0);
     await service.stop();
     await service.start();

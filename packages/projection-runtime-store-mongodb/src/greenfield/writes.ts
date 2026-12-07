@@ -2,10 +2,14 @@ import {
   isPortableProjectionChangeJson, isProjectionGreenfieldIdentifier, isProjectionGreenfieldSequence,
   type ProjectionGreenfieldCommitPlan, type ProjectionGreenfieldViewVersion, type ProjectionGreenfieldViewWrite,
   projectionGreenfieldCursorKey, projectionGreenfieldHistoryKey, projectionGreenfieldMemberKey, projectionUuidToBase64Url22,
-  validateJoinTargetSet
+  readGreenfieldViewEdits, validateJoinTargetSet
 } from '@redemeine/projection-runtime-core';
 import { type AnyBulkWriteOperation, BSON, type ClientSession, type Document } from 'mongodb';
-import { assertBsonCapacity, assertBulkItemBytes, assertDocumentBytes, assertSingleWriteBytes, stateBytes, valueBytes } from './bsonCapacity';
+import {
+  assertBsonCapacity, assertBulkItemBytes, assertDocumentBytes, assertSingleWriteBytes, fitsBulkItem, fitsSingleWrite,
+  maxDocumentBytes, stateBytes
+} from './bsonCapacity';
+import { prepareMongoViewDelta } from './mongoViewDelta';
 import type { GreenfieldRow, Namespaces } from './namespaces';
 import { binary, isServerCode, VersionConflict } from './transactions';
 import type { ViewCapacityProofs } from './viewCapacity';
@@ -26,9 +30,12 @@ function validVersion(version: ProjectionGreenfieldViewVersion): boolean {
 function prepareView(preparation: WritePreparation, view: ProjectionGreenfieldViewWrite): void {
   const { plan, writes } = preparation;
   const { targetDocumentId: _id, state, expectedVersion, nextVersion } = view;
-  if (!isProjectionGreenfieldIdentifier(_id) || !isPortableProjectionChangeJson(state) || !validVersion(nextVersion)
+  if (!isProjectionGreenfieldIdentifier(_id) || !validVersion(nextVersion)
     || nextVersion.revision !== (expectedVersion?.revision ?? 0) + 1
     || (expectedVersion && (!validVersion(expectedVersion) || nextVersion.incarnation !== expectedVersion.incarnation))) {
+    throw new Error('Invalid greenfield Mongo view write.');
+  }
+  if (!readGreenfieldViewEdits(view) && !isPortableProjectionChangeJson(state)) {
     throw new Error('Invalid greenfield Mongo view write.');
   }
   const inline = plan.progressPlacement === 'in_document';
@@ -48,15 +55,22 @@ function prepareUpdate({ ns, plan, capacity, writes }: WritePreparation,
   view: ProjectionGreenfieldViewWrite, expectedVersion: ProjectionGreenfieldViewVersion
 ): void {
   const { state, targetDocumentId, nextVersion: { revision } } = view;
-  const retained = capacity.retained(ns, plan, view);
-  const bytes = stateBytes(state);
+  const proof = capacity.require(ns, plan, view);
   const inline = plan.progressPlacement === 'in_document';
   const marker = inline ? { [plan.sourceProgressKey]: plan.commitSequence } : undefined;
   // Use null placeholders so the possibly large new state is sized only once.
-  const changedFields = BSON.calculateObjectSize({ state: null, revision, ...marker }) - 5;
-  assertDocumentBytes(retained + changedFields + bytes);
+  const fixedStoredBytes = proof.retainedBytes + BSON.calculateObjectSize({ state: null, revision, ...marker }) - 5;
   const filter = { _id: targetDocumentId, revision: expectedVersion.revision, incarnation: expectedVersion.incarnation };
-  const $set = { state: null, revision, ...(inline && { [`sourceProgress.${plan.sourceProgressKey}`]: plan.commitSequence }) };
+  const metadata = { revision, ...(inline && { [`sourceProgress.${plan.sourceProgressKey}`]: plan.commitSequence }) };
+  const delta = prepareMongoViewDelta(view, proof, filter, metadata, fixedStoredBytes, binary);
+  const fits = writes.direct ? fitsSingleWrite : fitsBulkItem;
+  if (delta && delta.documentBytes <= maxDocumentBytes && fits(delta.statementBytes)) {
+    writes.updates.push({ updateOne: { filter, upsert: false, collation: binary, update: delta.update } });
+    return;
+  }
+  const bytes = stateBytes(state);
+  assertDocumentBytes(fixedStoredBytes + bytes);
+  const $set = { state: null, ...metadata };
   const statementBytes = BSON.calculateObjectSize({ q: filter, u: { $set }, upsert: false, collation: binary }) + bytes;
   if (writes.direct) assertSingleWriteBytes(statementBytes);
   else assertBulkItemBytes(statementBytes);

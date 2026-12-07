@@ -1,8 +1,8 @@
 import type { ClientSession, Db, Timestamp } from 'mongodb';
 import { binary } from './transactions';
 
-/** Re-establish causal continuity before the first joined read of a new owner epoch. */
-export class JoinedCausalEpoch {
+/** Re-establish causal continuity before the first multi-command causal admission of an owner epoch. */
+export class GreenfieldCausalEpoch {
   private established = false;
 
   constructor(private readonly db: Db) {}

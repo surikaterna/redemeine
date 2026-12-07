@@ -5,7 +5,7 @@ import {
 import { changeSnapshotRequest, projectionChangesRequest } from '../../projection-runtime-core/test/projectionChangesStoreConformance';
 import { reduceProjectionSourceCommit } from '../../projection-worker-core/src/projectionCommitReducer';
 import { MongoProjectionStore, type MongoProjectionChangesRecord } from '../src';
-import { authoritativeMongoEdits } from '../src/store/sourceCommitStateDelta';
+import { authoritativeMongoEdits } from '../src/store/authoritativeMongoEdits';
 import {
   createFakeMongoClient, createProjectionDedupeCollection, createProjectionDocumentCollection,
   createProjectionLinkCollection, InMemoryMongoCollection

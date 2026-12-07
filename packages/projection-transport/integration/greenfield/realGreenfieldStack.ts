@@ -9,7 +9,7 @@ import { hostIo } from './hostIo';
 import { epochFailure, joinedElectionAndHandoff, readFailure } from './joinedCausality';
 import { joinedLatePublication, joinedProcessDeath, latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
-import { runnerDeliveryAndDrain, runnerPause, runnerRejectsInvalidDatabase } from './productionRunner';
+import { runnerDeliveryAndDrain, runnerOwnedAdmission, runnerPause, runnerRejectsInvalidDatabase } from './productionRunner';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
 
@@ -42,6 +42,7 @@ async function main() {
     const benchmarks: Record<string, unknown> = {};
     await run('startup', pristineStartup);
     await withWire('runner_invalid_db', runnerRejectsInvalidDatabase);
+    await withWire('runner_owned_admission', runnerOwnedAdmission);
     const maxLengthRunnerDatabase = `green_runner-${'å'.repeat(25)}`; // 63 UTF-8 bytes.
     await run('runner_delivery', (f) => runnerDeliveryAndDrain(f, mongo), maxLengthRunnerDatabase);
     await withWire('runner_terminal', (f) => runnerPause(f, mongo, false));
@@ -78,7 +79,8 @@ async function main() {
       realSemantics: ['pristineStartup', 'deadLetter', 'lostAck', 'exceptionalRecovery', 'cleanPausedRecovery', 'latePublication',
         'partialDefinitions', 'drainOwnership', 'processDeathAfterMajority', 'processDeathBeforeMajority',
         'joinedEpochFailure', 'joinedReadFailure', 'joinedLatePublication', 'joinedProcessDeath', 'joinedElectionAndHandoff',
-        'rejectPinnedSecondary', 'runnerRejectsInvalidDatabase', 'runnerDeliveryAndDrain', 'runnerTerminalHandoff', 'runnerUnresolvedOwnerHeld']
+        'rejectPinnedSecondary', 'runnerRejectsInvalidDatabase', 'runnerOwnedAdmission', 'runnerDeliveryAndDrain', 'runnerTerminalHandoff',
+        'runnerUnresolvedOwnerHeld']
     }, null, 2)}\n`, { flag: 'wx' });
   } finally {
     await Promise.all([mongo.close(), rabbit.close()]);
