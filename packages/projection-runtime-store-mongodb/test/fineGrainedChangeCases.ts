@@ -6,17 +6,19 @@ import {
 import { reduceProjectionSourceCommit } from '../../projection-worker-core/src/projectionCommitReducer';
 
 type Line = { sku: string; quantity: number };
-export type Order = { lines: Line[]; shipping: { region: string; 'tax.rate'?: number } };
-type Edit = 'RemoveMiddle' | 'InsertMiddle' | 'EditSecond' | 'ReplaceSecond' | 'RemoveLast' | 'Append' | 'Ship' | 'UndoShip' | 'Tax' | 'Opened';
+export type Order = { lines: Line[]; shipping: { region: string; label?: string; zone?: string; priority?: boolean; 'tax.rate'?: number } };
+type Edit = 'RemoveMiddle' | 'InsertMiddle' | 'EditSecond' | 'ReplaceSecond' | 'RemoveLast' | 'Append' | 'Reverse'
+  | 'Ship' | 'UndoShip' | 'Tax' | 'Opened' | 'AddZone' | 'RemoveLabel' | 'AddSiblings';
 export interface OrderCase {
   name: string;
   edits: readonly [Edit, ...Edit[]];
   expected: Order;
   writes: readonly string[];
+  nativeWrites?: readonly string[];
 }
 
 const line = (sku: string, quantity = 1): Line => ({ sku, quantity });
-const order = (...lines: Line[]): Order => ({ lines, shipping: { region: 'EU' } });
+const order = (...lines: Line[]): Order => ({ lines, shipping: { region: 'EU', label: 'standard' } });
 export const baselineOrder = order(line('a'), line('b'), line('c'));
 export const orderSourceId = '00000000-0000-4000-8000-000000000001';
 
@@ -26,15 +28,22 @@ export const orderCases: readonly OrderCase[] = [
   { name: 'remove then edit moved line', edits: ['RemoveMiddle', 'EditSecond'],
     expected: order(line('a'), line('c', 4)), writes: ['$set:state.lines'] },
   { name: 'independent events', edits: ['EditSecond', 'Ship'],
-    expected: { ...order(line('a'), line('b', 4), line('c')), shipping: { region: 'US' } },
+    expected: { ...order(line('a'), line('b', 4), line('c')), shipping: { ...baselineOrder.shipping, region: 'US' } },
     writes: ['$set:state.lines.1.quantity', '$set:state.shipping.region'] },
   { name: 'metadata only', edits: ['Opened', ...Array<'Opened'>(31).fill('Opened')], expected: baselineOrder, writes: [] },
   { name: 'net no-op', edits: ['Ship', 'UndoShip'], expected: baselineOrder, writes: [] },
   { name: 'literal dotted key', edits: ['Tax'],
-    expected: { ...baselineOrder, shipping: { region: 'EU', 'tax.rate': 5 } }, writes: ['$set:state'] },
+    expected: { ...baselineOrder, shipping: { ...baselineOrder.shipping, 'tax.rate': 5 } }, writes: ['$set:state'] },
+  { name: 'safe leaf unset and insert', edits: ['RemoveLabel', 'AddZone'],
+    expected: { ...baselineOrder, shipping: { region: 'EU', zone: '3' } }, writes: ['$set:state.shipping.zone', '$unset:state.shipping.label'] },
+  { name: 'new siblings in BSON order', edits: ['AddSiblings'],
+    expected: { ...baselineOrder, shipping: { ...baselineOrder.shipping, zone: '3', priority: true } }, writes: ['$set:state'] },
   { name: 'nested line edit', edits: ['EditSecond'], expected: order(line('a'), line('b', 4), line('c')),
     writes: ['$set:state.lines.1.quantity'] },
-  { name: 'line replacement', edits: ['ReplaceSecond'], expected: order(line('a'), line('d'), line('c')), writes: ['$set:state.lines.1'] },
+  { name: 'line replacement', edits: ['ReplaceSecond'], expected: order(line('a'), line('d'), line('c')),
+    writes: ['$set:state.lines.1'], nativeWrites: ['$set:state.lines.1.sku'] },
+  { name: 'array reorder', edits: ['Reverse'], expected: order(line('c'), line('b'), line('a')),
+    writes: ['$set:state.lines.0', '$set:state.lines.2'], nativeWrites: ['$set:state.lines.0.sku', '$set:state.lines.2.sku'] },
   { name: 'last line removal', edits: ['RemoveLast'], expected: order(line('a'), line('b')), writes: ['$pop:state.lines'] },
   { name: 'append line', edits: ['Append'], expected: order(line('a'), line('b'), line('c'), line('d')), writes: ['$push:state.lines'] }
 ];
@@ -59,9 +68,16 @@ export function orderTurn(scenario: OrderCase, sequence: 0 | 1, snapshot: Projec
       ReplaceSecond(draft) { draft.lines[1] = line('d'); },
       RemoveLast(draft) { draft.lines.pop(); },
       Append(draft) { draft.lines.push(line('d')); },
+      Reverse(draft) { draft.lines.reverse(); },
       Ship(draft) { draft.shipping.region = 'US'; },
       UndoShip(draft) { draft.shipping.region = 'EU'; },
-      Tax(draft) { draft.shipping['tax.rate'] = 5; }
+      Tax(draft) { draft.shipping['tax.rate'] = 5; },
+      AddZone(draft) { draft.shipping.zone = '3'; },
+      RemoveLabel(draft) { delete draft.shipping.label; },
+      AddSiblings(draft) {
+        draft.shipping.zone = '3';
+        draft.shipping.priority = true;
+      }
     }).identity(() => scenario.name).deduplication({ strategy: 'own_record' }).buildCommitDefinition();
   const types = sequence === 0 ? ['Opened'] : scenario.edits;
   const events = types.map((type, eventIndex) => ({

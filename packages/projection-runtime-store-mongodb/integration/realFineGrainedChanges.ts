@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { CommandStartedEvent, Db, MongoClient } from 'mongodb';
+import { BSON, type CommandStartedEvent, type Db, type MongoClient } from 'mongodb';
 import {
   MongoProjectionStore, type MongoProjectionChangesRecord, type ProjectionDocumentRecord,
   type ProjectionDedupeRecord, type ProjectionLinkRecord
@@ -31,7 +31,7 @@ async function checkLegacyArraySet(store: MongoProjectionStore<Order>, writes: r
   assert.equal(await store.load('legacy-rollback'), null);
 }
 
-async function checkNativeOrder(
+async function checkReplayVerifiedOrder(
   store: MongoProjectionStore<Order>, scenario: OrderCase, recording: boolean, writes: readonly Write[]
 ) {
   const snapshot = () => store.loadProjectionSourceCommitSnapshot(orderSnapshotRequest(scenario));
@@ -49,7 +49,7 @@ async function checkNativeOrder(
   assert.equal(result.status, 'committed', scenario.name);
   assert.equal(result.documentRevisions[scenario.name], 2);
   assert.equal((await snapshot()).ownRecordSequence, 1);
-  assert.deepEqual(await store.load(scenario.name), scenario.expected, scenario.name);
+  assert.deepEqual(BSON.serialize({ state: await store.load(scenario.name) }), BSON.serialize({ state: scenario.expected }), scenario.name);
   const write = writes.at(-1)!;
   assert.deepEqual(write.q, { _id: scenario.name, v2Revision: 1 });
   assert.deepEqual(stateWriteShape(write.u), scenario.writes);
@@ -57,6 +57,36 @@ async function checkNativeOrder(
     assert.deepEqual(write.u.$set['state.lines'], scenario.expected.lines);
   }
   return request.additionalWrites?.[0].targets[0]?.transitions;
+}
+
+async function writePreparedOrder(store: MongoProjectionStore<Order>, scenario: OrderCase, full: boolean, writes: readonly Write[]) {
+  const load = () => store.loadProjectionSourceCommitSnapshot({ ...orderSnapshotRequest(scenario), prepareSourceCommit: true });
+  const initial = await load();
+  assert.equal((await store.commitProjectionSourceCommit(orderTurn(scenario, 0, initial, false), initial)).status, 'committed');
+  const observed = await load();
+  const request = orderTurn(scenario, 1, observed, false);
+  const [document] = request.finalDocuments;
+  assert.ok(document?.statePatch);
+  const { statePatch: _hint, ...withoutHint } = document;
+  const result = await store.commitProjectionSourceCommit(full ? { ...request, finalDocuments: [withoutHint] } : request, observed);
+  assert.equal(result.status, 'committed', scenario.name);
+  assert.equal(result.documentRevisions[scenario.name], 2);
+  const write = writes.at(-1)!;
+  assert.equal(write.q._id, scenario.name);
+  assert.equal(write.q.v2Revision, 1);
+  if (!full) assert.ok(write.q.v2WriteId, 'native write uses the observed writer fence');
+  assert.deepEqual(stateWriteShape(write.u), full ? ['$set:state'] : scenario.nativeWrites ?? scenario.writes, scenario.name);
+  assert.equal((await load()).ownRecordSequence, 1);
+  return BSON.serialize({ state: await store.load(scenario.name) });
+}
+
+async function checkPreparedVsFull(store: MongoProjectionStore<Order>, writes: readonly Write[]) {
+  for (const scenario of orderCases) {
+    const native = await writePreparedOrder(store, { ...scenario, name: `${scenario.name} prepared` }, false, writes);
+    const full = await writePreparedOrder(store, { ...scenario, name: `${scenario.name} forced full` }, true, writes);
+    assert.deepEqual(native, full, scenario.name);
+    assert.deepEqual(native, BSON.serialize({ state: scenario.expected }), scenario.name);
+  }
 }
 
 export async function checkRealFineGrainedChanges(db: Db, mongoClient: MongoClient): Promise<void> {
@@ -74,7 +104,7 @@ export async function checkRealFineGrainedChanges(db: Db, mongoClient: MongoClie
   mongoClient.on('commandStarted', monitor);
   try {
     for (const scenario of orderCases) {
-      const expectedHistory = await checkNativeOrder(store, scenario, true, writes);
+      const expectedHistory = await checkReplayVerifiedOrder(store, scenario, true, writes);
       const receipt = await changeCollection.findOne({ projectionName: scenario.name, commitSequence: 1 });
       if (receipt?.kind !== 'projection_changes') throw new Error('Missing order receipt');
       const transitions = receipt.targets[0]!.transitions;
@@ -83,8 +113,9 @@ export async function checkRealFineGrainedChanges(db: Db, mongoClient: MongoClie
     }
     const enabledFeedCommands = feedCommands;
     for (const scenario of orderCases.filter(({ name }) => ['remove then edit moved line', 'independent events', 'metadata only'].includes(name))) {
-      assert.equal(await checkNativeOrder(store, { ...scenario, name: `${scenario.name} disabled` }, false, writes), undefined);
+      assert.equal(await checkReplayVerifiedOrder(store, { ...scenario, name: `${scenario.name} disabled` }, false, writes), undefined);
     }
+    await checkPreparedVsFull(store, writes);
     assert.equal(feedCommands, enabledFeedCommands, 'disabled turns do not access an existing feed collection');
     await checkLegacyArraySet(store, writes);
   } finally {
