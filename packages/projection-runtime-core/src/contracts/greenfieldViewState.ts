@@ -6,6 +6,7 @@ type Observer = {
   container(value: object, keys: readonly PropertyKey[]): void;
   child(parent: object, key: PropertyKey, value: object): void;
 };
+type CompareFields = (container: object, keys: readonly PropertyKey[]) => ((key: string, value: unknown) => void) | undefined;
 type Frame = { readonly container: object; readonly exiting: boolean };
 const certified = new WeakSet<object>();
 const namedKeys = new WeakMap<object, readonly string[]>();
@@ -28,12 +29,13 @@ function portableShape(value: object, array: boolean, keys: readonly PropertyKey
   return member('_bsontype') == null && (typeof member('$ref') !== 'string' || member('$id') == null);
 }
 
-function enqueue(container: object, pending: Frame[], observer?: Observer): boolean {
+function enqueue(container: object, pending: Frame[], observer?: Observer, compareFields?: CompareFields): boolean {
   if (types.isProxy(container)) return false;
   const array = Array.isArray(container);
   const keys = Reflect.ownKeys(container);
   if (!portableShape(container, array, keys)) return false;
   observer?.container(container, keys);
+  const compare = compareFields?.(container, keys);
   const size = keys.length - (array ? 1 : 0);
   for (let index = 0; index < size; index++) {
     const key = keys[index];
@@ -41,6 +43,7 @@ function enqueue(container: object, pending: Frame[], observer?: Observer): bool
     const field = Object.getOwnPropertyDescriptor(container, key);
     if (!field?.enumerable || !('value' in field)) return false;
     const child: unknown = field.value;
+    compare?.(key, child);
     if (child && typeof child === 'object') {
       if (certified.has(child)) continue;
       observer?.child(container, key, child);
@@ -52,7 +55,7 @@ function enqueue(container: object, pending: Frame[], observer?: Observer): bool
 }
 
 /** @internal Validate, observe key order, and seal detached/finalized data in the same pass. */
-export function certifyGreenfieldViewState(root: unknown, observer?: Observer): root is ProjectionJsonValue {
+export function certifyGreenfieldViewState(root: unknown, observer?: Observer, compareFields?: CompareFields): root is ProjectionJsonValue {
   if (!root || typeof root !== 'object') return isPortablePrimitive(root);
   if (certified.has(root)) return true;
   const active = new Set<object>();
@@ -69,7 +72,7 @@ export function certifyGreenfieldViewState(root: unknown, observer?: Observer): 
     if (active.has(container)) return false;
     active.add(container);
     pending.push({ container, exiting: true });
-    if (!enqueue(container, pending, observer)) return false;
+    if (!enqueue(container, pending, observer, compareFields)) return false;
   }
   for (const container of complete) Object.freeze(container);
   for (const container of complete) certified.add(container);

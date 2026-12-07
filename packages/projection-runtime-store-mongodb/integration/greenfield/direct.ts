@@ -26,6 +26,8 @@ export async function directCases(client: MongoClient, db: Db, placement: typeof
   assert.equal(find!.command.readConcern.level, inline ? 'majority' : 'snapshot');
   assert.deepEqual(command.updates[0].q, { _id: order.aggregateId, revision: 1, incarnation: before.incarnation });
   assert.equal(command.updates[0].upsert, false);
+  assert.equal(command.updates[0].u.$set['state.count'], 1);
+  assert(!Object.hasOwn(command.updates[0].u.$set, 'state'));
   assert.equal(command.updates.length, 1);
   if (inline && !history) {
     assert.equal(command.writeConcern.w, 'majority');
@@ -72,7 +74,11 @@ async function portableCases(f: ReturnType<typeof fixture>, process: ReturnType<
   assert(!f.commands.some(({ commandName }) => ['insert', 'update', 'delete'].includes(commandName)));
   assert.equal(await f.marker(order.aggregateId), 1);
   await f.views.insertOne({ _id: 'null', state: null, revision: 1, incarnation: randomUUID() });
+  f.commands.length = 0;
   assert.equal((await process(turn(Number.MAX_SAFE_INTEGER, order, orderSource, ['bump', { target: 'null' }]))).status, 'completed');
+  const update = f.commands.find(({ commandName }) => commandName === 'update')!.command.updates[0].u;
+  assert.deepEqual(Object.keys(update), ['$set']);
+  assert(Object.keys(update.$set).every((key) => key !== 'state' && !key.startsWith('state.')));
   assert.equal((await f.state('null'))?.state, null);
   assert.equal(await f.marker('null'), Number.MAX_SAFE_INTEGER);
 }

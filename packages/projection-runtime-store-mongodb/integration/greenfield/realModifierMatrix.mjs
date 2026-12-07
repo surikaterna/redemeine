@@ -52,7 +52,7 @@ function sameContent(left, right) {
   try { assert.deepEqual(left, right); return true; } catch { return false; }
 }
 
-function summarizeHistory(adapter, receipt, scenario, expected) {
+function summarizeHistory(adapter, receipt, scenario, input, expected) {
   if (!receipt) return null;
   const target = receipt.targets?.find((entry) => entry.targetDocumentId === targetId);
   let state = scenario.initial();
@@ -60,7 +60,8 @@ function summarizeHistory(adapter, receipt, scenario, expected) {
   for (const [i, transition] of (target?.transitions ?? []).entries()) {
     try { state = adapter.core.replayProjectionChangeTransition(state, transition); }
     catch (error) { return { replayError: error.message, transition: i }; }
-    visits.push({ kind: transition.changeType, edits: transition.patch.map(({ op, path }) => `${op}:${path}`),
+    const identity = transition.eventIndex === i && transition.eventId === input.events[i]?.eventId;
+    visits.push({ kind: transition.changeType, edits: transition.patch.map(({ op, path }) => `${op}:${path}`), identity,
       exact: JSON.stringify(state) === expected.after[i], content: sameContent(state, JSON.parse(expected.after[i])) });
   }
   return { visits, rows: receipt.targets?.length, receiptBytes: BSON.calculateObjectSize(receipt) };
@@ -90,7 +91,7 @@ async function run(adapter, scenario, mode, input, expected, full = false) {
     const receipt = await db.collection('changes').findOne({ commitId: input.commitId }, read);
     return {
       status: outcome.status, reason: outcome.reason ?? outcome.definitions?.[0]?.outcome?.reason, trace, writes, state, progress,
-      callbacks: sameContent(observed, expected.before), history: summarizeHistory(adapter, receipt, scenario, expected)
+      callbacks: sameContent(observed, expected.before), history: summarizeHistory(adapter, receipt, scenario, input, expected)
     };
   } finally {
     client.off('commandStarted', monitor);
@@ -106,8 +107,10 @@ function divergences(a, b) {
   const old = a.writes.at(-1), next = b.writes.at(-1);
   if (old && old.kind !== 'full' && (!next || next.kind === 'full')) flags.push('bounded-path-lost');
   else if (old?.kind === 'metadata' && next?.kind !== 'metadata') flags.push('metadata-path-lost');
-  else if (old?.kind === 'modifier' && next?.kind === 'modifier'
-    && !sameContent(old.operands.map(({ op, path }) => [op, path]), next.operands.map(({ op, path }) => [op, path]))) flags.push('different-modifiers');
+  else if (old?.kind === 'modifier' && next?.kind === 'modifier') {
+    const shape = ({ operands }) => operands.map(({ op, path }) => `${op}:${path}`).sort();
+    if (!sameContent(shape(old), shape(next))) flags.push('different-modifiers');
+  }
   if (!a.state.exact || !a.callbacks) flags.push('legacy-ordered-state-or-visit-difference');
   if (a.history?.visits?.some(({ exact }) => !exact)) flags.push('legacy-history-order-difference');
   if (b.history?.visits?.some(({ exact }) => !exact)) flags.push('json-history-order-difference');
@@ -121,14 +124,22 @@ async function matrixRow(scenario, mode) {
   const b = await run(candidate, scenario, mode, input, expected);
   const full = await run(candidate, scenario, mode, input, expected, true);
   const flags = divergences(a, b);
+  if (scenario.historyOffOnly && (a.writes.at(-1)?.kind !== 'full' || b.writes.at(-1)?.kind !== 'full')) flags.push('modifier-budget-fallback');
   if (!b.state.exact || !b.callbacks || b.progress !== 11 || b.state.revision !== 2 || b.status !== 'completed') flags.push('candidate-state/progress');
   if (a.progress !== 11 || a.state.revision !== 2 || a.status !== 'committed') flags.push('legacy-control-status');
   if (b.state.hash !== full.state.hash || b.progress !== full.progress || b.status !== full.status) flags.push('candidate-full-difference');
   if (!sameContent(b.trace, full.trace)) flags.push('candidate-extra-commands');
-  if (mode.history ? b.history?.visits?.length !== scenario.visits.length || b.history.visits.some(({ content }) => !content) : b.history !== null) {
-    flags.push('candidate-history-difference');
-  }
+  const filter = b.writes.at(-1);
+  if (filter?.q.revision !== 1 || filter.q.incarnation !== 'initial' || filter.upsert !== false) flags.push('candidate-cas');
+  if (!historyMatches(b.history, scenario, mode.history)) flags.push('candidate-history-difference');
+  if (!historyMatches(a.history, scenario, mode.history)) flags.push('legacy-history-content-difference');
   return { scenario: scenario.name, ...mode, legacy: a, candidate: b, forcedFull: full, flags };
+}
+
+function historyMatches(history, scenario, enabled) {
+  if (!enabled) return history === null;
+  return history?.rows === 1 && history.visits?.length === scenario.visits.length
+    && history.visits.every(({ content, identity }) => content && identity);
 }
 
 try {

@@ -51,6 +51,11 @@ export const cases = [
   edit('subtree-replace', (d) => { d.nested = { first: 1, line: 'replacement', obsolete: 'gone' }; }),
   edit('subtree-then-child', (d) => { d.nested = { first: 8, line: 'old', obsolete: 'gone' }; }, (d) => { d.nested.line = 'new'; }),
   edit('child-then-subtree', (d) => { d.nested.line = 'first'; }, (d) => { d.nested = { first: 1, line: 'last', obsolete: 'gone' }; }),
+  {
+    name: 'large-subtree-copy-one-edit',
+    initial: () => ({ nested: { line: 1, blob: 'é'.repeat(512 * 1024) } }),
+    visits: [{ handler(d) { d.nested = { ...d.nested, line: 2 }; } }]
+  },
   edit('nested-order-only', (d) => { move(d.nested, 'first'); }, () => {}),
   edit('nested-order-undo', (d) => { move(d.nested, 'first'); }, (d) => { move(d.nested, 'line'); }, (d) => { move(d.nested, 'obsolete'); }),
   edit('root-order-only', (d) => { move(d, 'flag'); }, () => {}),

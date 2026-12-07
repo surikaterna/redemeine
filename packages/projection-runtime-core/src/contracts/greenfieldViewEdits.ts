@@ -30,9 +30,10 @@ export function requestsGreenfieldViewEdits(request: ProjectionGreenfieldSnapsho
 
 /** Only the capture implementation may attest its immutable, portable, order-exact transitions. */
 export function recordExactGreenfieldTransition(
-  transition: ProjectionChangeTransition, before: unknown, after: unknown, order: readonly GreenfieldBsonOrderEdit[] = []
+  transition: ProjectionChangeTransition, before: unknown, after: unknown, order: readonly GreenfieldBsonOrderEdit[] = [],
+  live: readonly ProjectionChangePatchOperation[] = transition.patch
 ): void {
-  const edits = order.length ? Object.freeze([...transition.patch, ...order.map((edit) => Object.freeze(edit))]) : transition.patch;
+  const edits = order.length ? Object.freeze([...live, ...order.map((edit) => Object.freeze(edit))]) : Object.freeze(live);
   captures.set(transition, { before, after, edits });
 }
 

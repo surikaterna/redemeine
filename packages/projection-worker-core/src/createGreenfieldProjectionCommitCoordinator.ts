@@ -4,6 +4,7 @@ import {
   type ProjectionGreenfieldWriteOutcome,
   type ProjectionSourceCommit,
   ProjectionGreenfieldSnapshotError,
+  requestGreenfieldViewEdits,
   validateProjectionGreenfieldSourceCommit
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
@@ -41,6 +42,7 @@ async function executeDefinition<T>(definition: GreenfieldDefinition<T>, store: 
   const { request, routes } = routing;
   if (!routes.length) return undefined;
   if (!request.targetDocumentIds.length && !request.routedMemberships.length) return { status: 'no_work' };
+  requestGreenfieldViewEdits(request);
   let plan: ProjectionGreenfieldCommitPlan | undefined;
   try {
     plan = await store.loadProjectionSourceCommitSnapshot(request,

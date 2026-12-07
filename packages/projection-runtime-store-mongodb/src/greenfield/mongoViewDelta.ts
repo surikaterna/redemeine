@@ -1,7 +1,7 @@
 import { type ProjectionGreenfieldViewWrite, readGreenfieldViewEdits } from '@redemeine/projection-runtime-core';
 import { BSON, type Document } from 'mongodb';
 import { compileMongoStateDelta, formatMongoStateUpdate } from '../store/mongoStateDelta';
-import { nestedValueBytes, valueBytes } from './bsonCapacity';
+import { maxDocumentBytes, nestedValueBytes, valueBytes } from './bsonCapacity';
 import { coalesceCapturedMongoEdits } from './capturedMongoEdits';
 import { ObservedElements } from './observedElements';
 import { type Element, fieldBytes, type ViewCapacity } from './viewCapacity';
@@ -75,6 +75,9 @@ export function prepareMongoViewDelta(view: ProjectionGreenfieldViewWrite, proof
     placeholders.set(path, { ...mutation, value: sized.placeholder });
   }
   const u = formatMongoStateUpdate(placeholders, metadata);
-  const statementBytes = BSON.calculateObjectSize({ q: filter, u, upsert: false, collation }) + operandBytes;
+  const updateBytes = BSON.calculateObjectSize(u) + operandBytes;
+  // Match the native modifier budget independently of the direct command envelope.
+  if (updateBytes > maxDocumentBytes) return undefined;
+  const statementBytes = BSON.calculateObjectSize({ q: filter, u: null, upsert: false, collation }) + updateBytes;
   return { update: formatMongoStateUpdate(delta.mutations, metadata), documentBytes, statementBytes };
 }

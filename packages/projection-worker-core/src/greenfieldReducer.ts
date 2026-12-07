@@ -9,8 +9,10 @@ import {
   type ProjectionGreenfieldViewWrite,
   type ProjectionJsonValue,
   type ProjectionSourceCommit,
+  beginGreenfieldViewEdits,
   captureProjectionSourceEvent,
   equalProjectionChangeJson,
+  isCertifiedGreenfieldViewState,
   isProjectionGreenfieldIdentifier,
   isProjectionGreenfieldSequence,
   isPortableProjectionChangeJson,
@@ -28,6 +30,7 @@ type ReducedView = {
   state: ProjectionJsonValue;
   materializedAt?: number;
   captures?: Capture[];
+  live?: ReturnType<typeof beginGreenfieldViewEdits>;
 };
 
 export class GreenfieldProcessingError extends Error {}
@@ -38,9 +41,11 @@ function portable(value: unknown): ProjectionJsonValue {
 }
 
 function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null): ReducedView {
+  const observed = original !== null && isCertifiedGreenfieldViewState(original.state);
   return {
     original,
-    state: structuredClone(portable(original ? original.state : definition.definition.initialState(id))),
+    state: observed ? original.state : structuredClone(portable(original ? original.state : definition.definition.initialState(id))),
+    ...(observed && { live: beginGreenfieldViewEdits(original.state) }),
     ...(definition.projectionChanges !== undefined ? { captures: [] } : {})
   };
 }
@@ -83,16 +88,17 @@ function applyVisit<T>(
     capture = captureProjectionSourceEvent(before as T, route.source, (draft) => {
       requireSynchronousResult(route.handler(draft, event, staged.context), 'handler');
       requireSynchronousResult(definition.definition.hooks?.afterEach?.(draft, event), 'afterEach');
-    }, false);
+    }, false, undefined, view.live && { greenfieldViewEdits: true });
   } finally {
     staged.close();
   }
-  const state = Object.is(before, capture.state) ? before : portable(capture.state);
+  if (!capture.transition) throw new Error('Projection state must be portable JSON.');
+  const state = view.live ? capture.state as ProjectionJsonValue : Object.is(before, capture.state) ? before : portable(capture.state);
   view.state = state;
   // Materialization is a content test for provisional join candidates, not a state rollback.
   if (!view.original && view.materializedAt === undefined
     && (route.memberKey === undefined || !equalProjectionChangeJson(before, state))) view.materializedAt = eventIndex;
-  if (!capture.transition) throw new Error('Could not capture projection state transition.');
+  view.live?.append(capture.transition);
   view.captures?.push({ state, transition: capture.transition });
   for (const edit of staged.getEdits()) members.stage(edit);
 }
@@ -160,8 +166,10 @@ function buildPlan(
     const expectedVersion = view.original?.version ?? null;
     const revision = (expectedVersion?.revision ?? 0) + 1;
     if (!Number.isSafeInteger(revision)) throw new Error('Projection view revision exhausted.');
-    viewWrites.push({ targetDocumentId: id, state: view.state, expectedVersion,
-      nextVersion: { revision, incarnation: expectedVersion?.incarnation ?? randomUUID() } });
+    const write = { targetDocumentId: id, state: view.state, expectedVersion,
+      nextVersion: { revision, incarnation: expectedVersion?.incarnation ?? randomUUID() } };
+    view.live?.attach(write);
+    viewWrites.push(write);
     if (definition.projectionChanges !== undefined) targets.push({
       targetDocumentId: id, previousRevision: expectedVersion?.revision ?? null, revision,
       transitions: finalTransitions(view, view.original ? 0 : createdAt)
