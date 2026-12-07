@@ -29,6 +29,8 @@ done
 
 Set `REDEMEINE_MATRIX_CASE` to a scenario-name regular expression to isolate failures. Set `REDEMEINE_MONGO_PORT` to an available starting port for concurrent runs. The JSON Lines record the actual driver trace (including legacy first-use commands), statement shape and BSON size, exact state BSON hash, revision and marker, handler-to-handler order, and per-event receipt replay. CAS metadata are compared to each adapter's own schema, not byte-compared across different protocols. Receipt object enumeration order is informational; JSON values, array order, callback order and durable BSON order are not. The oversized-modifier case uses history off to isolate the write statement limit from the independent receipt limit.
 
+The matrix replica set uses a 1 GiB WiredTiger cache per member. MongoDB 6 can reject the near-limit writes from all three adapters with `-31800` after this volume of writes using the standard suite's 256 MiB cache. The larger matrix-only cache does not change BSON size limits or production settings.
+
 For a compact view of the actual per-case command paths:
 
 ```bash

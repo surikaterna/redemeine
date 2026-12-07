@@ -5,6 +5,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source ../../scripts/projection-mongo-version.sh
 PORT="${REDEMEINE_MONGO_PORT:-27134}"
 CONTAINER="redemeine-greenfield-$RANDOM-$PORT"
+CACHE_GB=0.25
+# Hundreds of fresh adapter turns culminate in near-16-MiB updates. Check BSON
+# preflight, not WiredTiger transaction-cache exhaustion on MongoDB 6.
+if [[ "${1:-}" == "--modifier-matrix" ]]; then CACHE_GB=1; fi
 cleanup() {
   local result=$?
   if [[ "$result" != 0 ]]; then
@@ -20,11 +24,11 @@ docker run --detach --name "$CONTAINER" --network host "$MONGO_IMAGE" bash -ec '
   for port in "$1" "$(($1 + 1))" "$(($1 + 2))"; do
     mkdir -p "/tmp/db-$port"
     mongod --fork --logpath "/tmp/log-$port" --dbpath "/tmp/db-$port" \
-      --port "$port" --bind_ip 127.0.0.1 --replSet greenfield --wiredTigerCacheSizeGB 0.25 \
+      --port "$port" --bind_ip 127.0.0.1 --replSet greenfield --wiredTigerCacheSizeGB "$2" \
       --setParameter enableTestCommands=1 --setParameter diagnosticDataCollectionEnabled=false
   done
   tail -f /dev/null
-' -- "$PORT" >/dev/null
+' -- "$PORT" "$CACHE_GB" >/dev/null
 
 for i in $(seq 1 60); do
   if docker exec "$CONTAINER" test -d "/tmp/db-$((PORT + 2))"; then
