@@ -85,8 +85,8 @@ export function captureProjectionSourceEvent<T>(
   const stableBefore = origin || ownProjectionState(before);
   const [state, patches] = creating ? [engine.produce(before, recipe), []] : engine.produceWithPatches(before, recipe);
   if (!stableBefore || (!origin && !ownProjectionState(state))) return { state };
-  // Immer reports a root replacement even when a primitive null stays null.
-  const edits = before === null && state === null ? [] : patches;
+  // Immer may report a synthetic replacement even when a primitive stays the same.
+  const edits = Object.is(before, state) ? [] : patches;
   const patch: ProjectionChangePatchOperation[] = creating
     ? [{ op: 'add', path: '', value: state as ProjectionJsonValue }]
     : edits.map(({ op, path, value }) => op === 'remove' ? { op, path: formatProjectionChangePointer(path) }

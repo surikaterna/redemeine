@@ -87,13 +87,13 @@ function applyVisit<T>(
   } finally {
     staged.close();
   }
-  const state = portable(capture.state);
-  const changed = !equalProjectionChangeJson(before, state);
-  view.state = changed ? state : before;
-  if (!view.original && (changed || route.memberKey === undefined)) view.materializedAt ??= eventIndex;
+  const state = Object.is(before, capture.state) ? before : portable(capture.state);
+  view.state = state;
+  // Materialization is a content test for provisional join candidates, not a state rollback.
+  if (!view.original && view.materializedAt === undefined
+    && (route.memberKey === undefined || !equalProjectionChangeJson(before, state))) view.materializedAt = eventIndex;
   if (!capture.transition) throw new Error('Could not capture projection state transition.');
-  view.captures?.push({ state: view.state, transition: changed ? capture.transition
-    : { eventId: route.source.eventId, eventIndex, changeType: 'noop', patch: [] } });
+  view.captures?.push({ state, transition: capture.transition });
   for (const edit of staged.getEdits()) members.stage(edit);
 }
 
