@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { createOwnedGreenfieldCapture } from '../../projection-runtime-core/src/contracts/projectionChangeCapture';
 import {
   type ProjectionChangeTransition,
   type ProjectionContext,
@@ -24,6 +25,8 @@ import { GreenfieldMembership, type GreenfieldMembershipEdit } from './greenfiel
 import type { GreenfieldDefinition, GreenfieldRoute } from './greenfieldRouting';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 
+type OwnedCapture = ReturnType<typeof createOwnedGreenfieldCapture>;
+export type TakeOwnedGreenfieldCapture = (target: ProjectionGreenfieldTarget) => OwnedCapture | undefined;
 type Capture = { state: ProjectionJsonValue; transition: ProjectionChangeTransition };
 type ReducedView = {
   original: ProjectionGreenfieldTarget | null;
@@ -31,6 +34,7 @@ type ReducedView = {
   materializedAt?: number;
   captures?: Capture[];
   live?: ReturnType<typeof beginGreenfieldViewEdits>;
+  captureOwned?: OwnedCapture;
 };
 
 export class GreenfieldProcessingError extends Error {}
@@ -40,12 +44,16 @@ function portable(value: unknown): ProjectionJsonValue {
   return value;
 }
 
-function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null): ReducedView {
-  const observed = original !== null && isCertifiedGreenfieldViewState(original.state);
+function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null,
+  takeOwned?: TakeOwnedGreenfieldCapture
+): ReducedView {
+  const captureOwned = original ? takeOwned?.(original) : undefined;
+  const observed = original !== null && (captureOwned || isCertifiedGreenfieldViewState(original.state));
   return {
     original,
     state: observed ? original.state : structuredClone(portable(original ? original.state : definition.definition.initialState(id))),
     ...(observed && { live: beginGreenfieldViewEdits(original.state) }),
+    ...(captureOwned && { captureOwned }),
     ...(definition.projectionChanges !== undefined ? { captures: [] } : {})
   };
 }
@@ -85,10 +93,12 @@ function applyVisit<T>(
   const before = view.state;
   let capture: ReturnType<typeof captureProjectionSourceEvent<T>>;
   try {
-    capture = captureProjectionSourceEvent(before as T, route.source, (draft) => {
+    const recipe: Parameters<typeof captureProjectionSourceEvent<T>>[2] = (draft) => {
       requireSynchronousResult(route.handler(draft, event, staged.context), 'handler');
       requireSynchronousResult(definition.definition.hooks?.afterEach?.(draft, event), 'afterEach');
-    }, false, undefined, view.live && { greenfieldViewEdits: true });
+    };
+    capture = view.captureOwned ? view.captureOwned(before as T, route.source, recipe)
+      : captureProjectionSourceEvent(before as T, route.source, recipe, false, undefined, view.live && { greenfieldViewEdits: true });
   } finally {
     staged.close();
   }
@@ -115,27 +125,27 @@ function getTarget(snapshot: ProjectionGreenfieldSnapshot, id: string): Projecti
 
 function resolveView<T>(
   definition: GreenfieldDefinition<T>, id: string, commitSequence: number, snapshot: ProjectionGreenfieldSnapshot,
-  views: Map<string, ReducedView>
+  views: Map<string, ReducedView>, takeOwned?: TakeOwnedGreenfieldCapture
 ): ReducedView | undefined {
   const existing = views.get(id);
   if (existing) return existing;
   const original = getTarget(snapshot, id);
   if (original?.sequence !== undefined && original.sequence >= commitSequence) return undefined;
-  const view = startView(definition, id, original);
+  const view = startView(definition, id, original, takeOwned);
   views.set(id, view);
   return view;
 }
 
 function reduceViewVisits<T>(
   definition: GreenfieldDefinition<T>, routes: readonly GreenfieldRoute<T>[], snapshot: ProjectionGreenfieldSnapshot,
-  commitSequence: number, members: GreenfieldMembership
+  commitSequence: number, members: GreenfieldMembership, takeOwned?: TakeOwnedGreenfieldCapture
 ): Map<string, ReducedView> {
   const views = new Map<string, ReducedView>();
   for (const route of routes) {
     const targets = route.memberKey === undefined ? [...new Set(route.candidates)].sort()
       : mergeJoinTargets([...members.targets(route.memberKey)], route.candidates);
     for (const id of targets) {
-      const view = resolveView(definition, id, commitSequence, snapshot, views);
+      const view = resolveView(definition, id, commitSequence, snapshot, views, takeOwned);
       if (view) applyVisit(definition, route, id, view, members);
     }
   }
@@ -197,10 +207,10 @@ function planning<T>(callback: () => T): T {
 
 export async function reduceGreenfieldCommit<T>(
   definition: GreenfieldDefinition<T>, commit: ProjectionSourceCommit, request: ProjectionGreenfieldSnapshotRequest,
-  routes: readonly GreenfieldRoute<T>[], snapshot: ProjectionGreenfieldSnapshot
+  routes: readonly GreenfieldRoute<T>[], snapshot: ProjectionGreenfieldSnapshot, takeOwned?: TakeOwnedGreenfieldCapture
 ): Promise<ProjectionGreenfieldCommitPlan | undefined> {
   const members = planning(() => new GreenfieldMembership(request, snapshot, definition.bindings));
-  const views = planning(() => reduceViewVisits(definition, routes, snapshot, commit.commitSequence, members));
+  const views = planning(() => reduceViewVisits(definition, routes, snapshot, commit.commitSequence, members, takeOwned));
   await members.loadEditedRows();
   return planning(() => buildPlan(definition, commit, request, views, members));
 }

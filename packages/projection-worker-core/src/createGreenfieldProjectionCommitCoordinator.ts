@@ -9,7 +9,7 @@ import {
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
 import type { ProjectionCommitDispatch, ProjectionCommitDispatchOutcome, ProjectionDispatchDefinitionResult } from './commitDispatchContracts';
-import { GreenfieldProcessingError, reduceGreenfieldCommit } from './greenfieldReducer';
+import { GreenfieldProcessingError, reduceGreenfieldCommit, type TakeOwnedGreenfieldCapture } from './greenfieldReducer';
 import { type GreenfieldDefinition, normalizeGreenfieldRegistry, planGreenfieldRouting } from './greenfieldRouting';
 
 export interface GreenfieldProjectionCommitCoordinatorOptions<TStates extends readonly unknown[] = readonly unknown[]> {
@@ -32,7 +32,7 @@ async function applyPlan(store: ProjectionGreenfieldCommitStore, plan: Projectio
 }
 
 async function executeDefinition<T>(definition: GreenfieldDefinition<T>, store: ProjectionGreenfieldCommitStore,
-  commit: ProjectionSourceCommit): Promise<DefinitionOutcome | undefined> {
+  commit: ProjectionSourceCommit, takeOwned?: TakeOwnedGreenfieldCapture): Promise<DefinitionOutcome | undefined> {
   let routing: ReturnType<typeof planGreenfieldRouting<T>>;
   try {
     routing = planGreenfieldRouting(definition, commit);
@@ -46,7 +46,7 @@ async function executeDefinition<T>(definition: GreenfieldDefinition<T>, store: 
   let plan: ProjectionGreenfieldCommitPlan | undefined;
   try {
     plan = await store.loadProjectionSourceCommitSnapshot(request,
-      (snapshot) => reduceGreenfieldCommit(definition, commit, request, routes, snapshot));
+      (snapshot) => reduceGreenfieldCommit(definition, commit, request, routes, snapshot, takeOwned));
   } catch (error) {
     const status = error instanceof GreenfieldProcessingError || error instanceof ProjectionGreenfieldSnapshotError ? 'terminal' : 'retryable';
     return { status, reason: reason(error, 'Projection snapshot unavailable.') };
@@ -73,6 +73,13 @@ function definitionResult<T>(entry: GreenfieldDefinition<T>, outcome: Definition
 export function createGreenfieldProjectionCommitCoordinator<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionCommitCoordinatorOptions<TStates>
 ): ProjectionCommitDispatch {
+  return composeGreenfieldDispatch(options);
+}
+
+/** Source-linked by the private hosted composition, not a package export. */
+export function composeGreenfieldDispatch<const TStates extends readonly unknown[]>(
+  options: GreenfieldProjectionCommitCoordinatorOptions<TStates>, takeOwned?: TakeOwnedGreenfieldCapture
+): ProjectionCommitDispatch {
   // Erase state types only after checking each input; one definition never consumes another's state.
   const registry = normalizeGreenfieldRegistry(options.definitions as unknown as readonly ProjectionCommitRegistryInput[]);
   const { store } = options;
@@ -84,7 +91,7 @@ export function createGreenfieldProjectionCommitCoordinator<const TStates extend
       const commit = validated.value;
       const definitions: ProjectionDispatchDefinitionResult[] = [];
       for (const entry of registry) {
-        const outcome = await executeDefinition(entry, store, commit);
+        const outcome = await executeDefinition(entry, store, commit, takeOwned);
         if (!outcome) continue;
         definitions.push(definitionResult(entry, outcome));
         if ('reason' in outcome) return { ...outcome, processedSequences: [], definitions };

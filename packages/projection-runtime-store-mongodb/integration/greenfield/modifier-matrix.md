@@ -1,6 +1,6 @@
 # Greenfield Mongo modifier differential
 
-The control is merge `bf7b198` (#175), not the extracted compiler. The runner executes that revision's real native coordinator and Mongo adapter, the current greenfield coordinator and Mongo adapter, and the same greenfield turn with its private hint removed by cloning only the view write descriptor. The three runs have isolated databases and matched callback recipes, input events, preexisting state, route, history toggle, and progress placement. A joined run follows a real stored membership.
+The control is merge `bf7b198` (#175), not the extracted compiler. The runner executes that revision's real native coordinator and Mongo adapter, the current hosted composition, and the same hosted turn with its private hint removed by cloning only the view write descriptor. The candidate loader isolates the hosted source graph from the legacy adapter. The three runs have isolated databases and matched callback recipes, input events, canonical preexisting state, route, history toggle, and progress placement. A joined run follows a real stored membership.
 
 From the candidate checkout root, with Node 24, pnpm 11 and Docker (the script starts an isolated three-member replica set):
 

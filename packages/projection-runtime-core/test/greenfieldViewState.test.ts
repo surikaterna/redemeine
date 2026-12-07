@@ -1,4 +1,23 @@
 import { certifyGreenfieldViewState, isCertifiedGreenfieldViewState, isPortableProjectionChangeJson } from '../src';
+import { createOwnedGreenfieldState } from '../src/contracts/greenfieldViewState';
+
+test('owned state only visits changed paths and still checks and seals newly supplied data', () => {
+  const retained = { lines: [{ count: 1 }] };
+  const root = { retained, count: 1 };
+  const validate = createOwnedGreenfieldState(root);
+  const added = { count: 2 };
+  const after = { ...root, added };
+  const visited: object[] = [];
+  expect(validate(after, {
+    container: (container) => visited.push(container),
+    child: () => undefined
+  }, undefined, root)).toBe(true);
+  expect(visited).toEqual([after, added]);
+  expect(Object.isFrozen(added)).toBe(true);
+  expect(isCertifiedGreenfieldViewState(root)).toBe(false);
+  expect(isCertifiedGreenfieldViewState(after)).toBe(false);
+  expect(validate({ ...after, added: { count: NaN } }, undefined, undefined, after)).toBe(false);
+});
 
 test('certification owns new plain data and reuses authenticated immutable branches', () => {
   const member = { count: 1, data: 'a\0b' };

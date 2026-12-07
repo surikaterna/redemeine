@@ -67,6 +67,14 @@ Attach joined bindings to the definition itself and choose `own_record` if separ
 
 ## External I/O
 
+The hosted runner owns fresh view and engine collections, including across clean
+restarts. It admits decoded state written by that runtime without recursively
+sealing it again. Callbacks must only edit their synchronous draft or staged
+context; the draft's backing state and freezing are not part of the application
+contract. Initial state and newly supplied operands still undergo portable state
+checks. Do not populate hosted collections by raw writes, import, or legacy
+cutover. The standalone adapters remain checked.
+
 Startup performs local epoch open/exclusive create, marker/directory sync, and one lookup for an inherited pause. Rabbit handshake, DLX/queue declarations, prefetch and consume run only on `start()`; **no Mongo network activity** until a delivery or explicit recovery reaches the store. A warm successful delivery performs the Mongo commands required by its plan and one Rabbit `basic.ack`; no owner-file I/O and no source, transport metadata, approvals, coverage, or standalone progress writes. Driver hello/authentication/heartbeats and broker heartbeats are connection-level I/O; TLS and hostname/SRV may add trust-file or DNS I/O. Only explicit recovery calls the optional reader. An unpaused owner without an inherited pause performs the same clean shutdown I/O as before. Handoffs that write, change or remove a pause do local I/O only during shutdown.
 
 Joined turns and direct turns with separate progress markers use sequential primary majority reads on the owner session, including membership/presence reads discovered by reducers. This assumes the owner exclusion in the provisioning steps: another writer could invalidate the cross-read decision even if each read were individually majority-committed. On the first such turn in each new epoch (including offline recovery as the first turn), a bounded primary linearizable point read on a reserved engine key supplies the causal floor for the new session. It adds one cold command, no engine row, and no new permission or startup probe. The barrier can require internal Mongo replication work. If the floor or any decision read fails, the definition does not write or ACK. On Rabbit reconnect, Mongo election, and recovery within one epoch, the same session carries its causal time. A clean successor re-establishes the floor; an unclean epoch remains fail-stopped and cannot use the barrier as write proof.

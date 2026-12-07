@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { register } from 'tsx/esm/api';
 
 export const scope = { projectionName: 'modifier_matrix', projectionGeneration: 'g1' };
 export const sourceId = '00000000-0000-4000-8000-000000000001';
@@ -12,11 +13,17 @@ const joined = aggregate('Shipment');
 
 export async function loadAdapter(root, legacy) {
   const load = (name, file = 'index.ts') => import(pathToFileURL(join(root, 'packages', name, 'src', file)).href);
-  const [core, store, worker] = await Promise.all([
-    load('projection-runtime-core'), load('projection-runtime-store-mongodb'), load('projection-worker-core')
-  ]);
-  if (!legacy) return { legacy, core, store, worker };
-  const [{ executeProjectionDefinition }, { createProjectionLaneScheduler }] = await Promise.all([
+  if (!legacy) {
+    const tsconfig = join(root, 'packages/projection-transport/tsconfig.json');
+    const source = register({ namespace: 'greenfield-matrix-candidate', tsconfig });
+    const candidate = (path) => source.import(pathToFileURL(join(root, 'packages', path)).href, import.meta.url);
+    const [core, { composeOwnedGreenfieldMongo }] = await Promise.all([
+      candidate('projection-runtime-core/src/index.ts'), candidate('projection-transport/src/ownedGreenfieldMongo.ts')
+    ]);
+    return { legacy, core, composeOwnedGreenfieldMongo };
+  }
+  const [core, store, { executeProjectionDefinition }, { createProjectionLaneScheduler }] = await Promise.all([
+    load('projection-runtime-core'), load('projection-runtime-store-mongodb'),
     load('projection-worker-core', 'projectionDefinitionExecutor.ts'), load('projection-worker-core', 'targetLaneScheduler.ts')
   ]);
   return { legacy, core, store, executeProjectionDefinition, createProjectionLaneScheduler };
@@ -92,23 +99,20 @@ function legacyTurn(adapter, mongo, db, scenario, mode, observed) {
 }
 
 function greenfieldTurn(adapter, mongo, db, scenario, mode, observed, full) {
-  const { store: { MongoGreenfieldProjectionStore }, worker } = adapter;
   const { route, placement, history } = mode;
   const { handlers, hooks } = callbacks(scenario, observed);
-  const store = new MongoGreenfieldProjectionStore({ client: mongo, database: db.databaseName, timeoutMS: 30_000,
-    projections: [{ ...scope, viewCollection: 'views', directOnly: route === 'direct', ...(history && { changesCollection: 'changes' }) }] });
-  const dispatch = worker.createGreenfieldProjectionCommitCoordinator({
-    store: full ? {
-      loadProjectionSourceCommitSnapshot: store.loadProjectionSourceCommitSnapshot.bind(store),
-      commitProjectionSourceCommit: (plan) => store.commitProjectionSourceCommit({ ...plan, views: plan.views.map((view) => ({ ...view })) })
-    } : store,
-    definitions: [{ generation: scope.projectionGeneration, ...(history && { projectionChanges: 'changes' }), definition: {
+  const { store, coordinator } = adapter.composeOwnedGreenfieldMongo({ client: mongo, database: db.databaseName, timeoutMS: 30_000,
+    projections: [{ ...scope, viewCollection: 'views', directOnly: route === 'direct', ...(history && { changesCollection: 'changes' }) }] },
+    [{ generation: scope.projectionGeneration, ...(history && { projectionChanges: 'changes' }), definition: {
       name: scope.projectionName, initialState: scenario.initial, identity: () => targetId, deduplication: { strategy: placement },
       hooks, subscriptions: [], fromStream: { aggregate: direct, handlers: route === 'direct' ? handlers : {} },
       ...(route === 'join' && { joinStreams: [{ aggregate: joined, handlers }] })
-    } }]
-  });
-  return { ...dispatch, close: () => store.close() };
+    } }]);
+  if (full) {
+    const commit = store.commitProjectionSourceCommit.bind(store);
+    store.commitProjectionSourceCommit = (plan) => commit({ ...plan, views: plan.views.map((view) => ({ ...view })) });
+  }
+  return { ...coordinator, close: () => store.close() };
 }
 
 export async function fixture(adapter, mongo, db, scenario, mode, observed, full) {

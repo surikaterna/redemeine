@@ -19,8 +19,8 @@ function canCompare(before: unknown, after: unknown): before is object {
     && Array.isArray(before) === Array.isArray(after) && !isCertifiedGreenfieldViewState(after);
 }
 
-function retainedOrder(previous: object, keys: readonly PropertyKey[]): readonly string[] | undefined {
-  const prior = greenfieldViewObjectKeys(previous);
+function retainedOrder(previous: object, keys: readonly PropertyKey[], ownedPrevious: boolean): readonly string[] | undefined {
+  const prior = greenfieldViewObjectKeys(previous) ?? (ownedPrevious ? Object.keys(previous) : undefined);
   if (!prior) return undefined;
   if (prior.length === keys.length && prior.every((key, index) => key === keys[index])) return [];
   // An unset leaves surviving fields in place; a set of a missing field appends.
@@ -73,7 +73,7 @@ export class GreenfieldBsonReplacements {
   private readonly comparisons = new WeakMap<object, Comparison[]>();
   private readonly replacements = new WeakMap<ProjectionChangePatchOperation, Capture>();
 
-  constructor(before: unknown, after: unknown, patch: readonly ProjectionChangePatchOperation[]) {
+  constructor(before: unknown, after: unknown, patch: readonly ProjectionChangePatchOperation[], private readonly ownedPrevious = false) {
     for (const edit of patch) {
       if (edit.op !== 'replace' || !edit.value || typeof edit.value !== 'object') continue;
       const path = parseProjectionChangePointer(edit.path)!;
@@ -100,7 +100,7 @@ export class GreenfieldBsonReplacements {
       const boundary = arrayBoundary(comparison, previous, container);
       if (boundary) return boundary;
     } else {
-      const removed = retainedOrder(previous, keys);
+      const removed = retainedOrder(previous, keys, this.ownedPrevious);
       if (removed) {
         for (const key of removed) remove(capture, [...path, key]);
         return this.children(comparison);

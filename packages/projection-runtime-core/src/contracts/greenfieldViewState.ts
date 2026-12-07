@@ -9,6 +9,7 @@ type Observer = {
 type FieldComparison = { field(key: string, value: unknown): void; finish(): void };
 type CompareFields = (container: object, keys: readonly PropertyKey[]) => FieldComparison | undefined;
 type Frame = { readonly container: object; readonly exiting: boolean; readonly previous?: object };
+type Turn = WeakSet<object>;
 const certified = new WeakSet<object>();
 const namedKeys = new WeakMap<object, readonly string[]>();
 const arrayPrototypes = new Set([Array.prototype, Object.getPrototypeOf(structuredClone([]))]);
@@ -30,8 +31,9 @@ function portableShape(value: object, array: boolean, keys: readonly PropertyKey
   return member('_bsontype') == null && (typeof member('$ref') !== 'string' || member('$id') == null);
 }
 
-function certifiedPeer(value: unknown, current: unknown): object | undefined {
-  return value && typeof value === 'object' && certified.has(value) && Array.isArray(value) === Array.isArray(current) ? value : undefined;
+function certifiedPeer(value: unknown, current: unknown, turn?: Turn): object | undefined {
+  return value && typeof value === 'object' && (certified.has(value) || turn?.has(value))
+    && Array.isArray(value) === Array.isArray(current) ? value : undefined;
 }
 
 function previousMember(previous: object | undefined, key: string): unknown {
@@ -44,7 +46,7 @@ function portableMember(value: unknown, previous: object | undefined, key: strin
   return (old !== undefined && Object.is(value, old)) || isPortablePrimitive(value);
 }
 
-function enqueue(frame: Frame, pending: Frame[], observer?: Observer, compareFields?: CompareFields): boolean {
+function enqueue(frame: Frame, pending: Frame[], observer?: Observer, compareFields?: CompareFields, turn?: Turn): boolean {
   const { container, previous } = frame;
   if (types.isProxy(container)) return false;
   const array = Array.isArray(container);
@@ -61,14 +63,17 @@ function enqueue(frame: Frame, pending: Frame[], observer?: Observer, compareFie
     const child: unknown = field.value;
     compare?.field(key, child);
     if (child && typeof child === 'object') {
-      if (certified.has(child)) continue;
+      if (certified.has(child) || turn?.has(child)) continue;
+      const old = previousMember(previous, key);
+      if (turn && old && typeof old === 'object') turn.add(old);
+      if (turn && child === old) continue;
       observer?.child(container, key, child);
-      const peer = certifiedPeer(previousMember(previous, key), child);
+      const peer = certifiedPeer(old, child, turn);
       pending.push({ container: child, exiting: false, ...(peer && { previous: peer }) });
     } else if (!portableMember(child, previous, key)) return false;
   }
   compare?.finish();
-  if (!array) namedKeys.set(container, Object.freeze(keys as string[]));
+  if (!array && !turn) namedKeys.set(container, Object.freeze(keys as string[]));
   return true;
 }
 
@@ -76,11 +81,24 @@ function enqueue(frame: Frame, pending: Frame[], observer?: Observer, compareFie
 export function certifyGreenfieldViewState(root: unknown, observer?: Observer, compareFields?: CompareFields,
   observed?: unknown
 ): root is ProjectionJsonValue {
+  return validateState(root, observer, compareFields, observed);
+}
+
+/** Source-linked by the hosted owner; the mutable baseline is never globally certified. */
+export function createOwnedGreenfieldState(root: object) {
+  const turn: Turn = new WeakSet([root]);
+  return (value: unknown, observer?: Observer, compareFields?: CompareFields, observed?: unknown) =>
+    validateState(value, observer, compareFields, observed, turn);
+}
+
+function validateState(root: unknown, observer?: Observer, compareFields?: CompareFields, observed?: unknown,
+  turn?: Turn
+): root is ProjectionJsonValue {
   if (!root || typeof root !== 'object') return isPortablePrimitive(root);
-  if (certified.has(root)) return true;
+  if (certified.has(root) || turn?.has(root)) return true;
   const active = new Set<object>();
   const complete = new Set<object>();
-  const previous = certifiedPeer(observed, root);
+  const previous = certifiedPeer(observed, root, turn);
   const pending: Frame[] = [{ container: root, exiting: false, ...(previous && { previous }) }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { container, exiting } = frame;
@@ -89,14 +107,14 @@ export function certifyGreenfieldViewState(root: unknown, observer?: Observer, c
       complete.add(container);
       continue;
     }
-    if (certified.has(container) || complete.has(container)) continue;
+    if (certified.has(container) || turn?.has(container) || complete.has(container)) continue;
     if (active.has(container)) return false;
     active.add(container);
     pending.push({ container, exiting: true });
-    if (!enqueue(frame, pending, observer, compareFields)) return false;
+    if (!enqueue(frame, pending, observer, compareFields, turn)) return false;
   }
   for (const container of complete) Object.freeze(container);
-  for (const container of complete) certified.add(container);
+  for (const container of complete) (turn ?? certified).add(container);
   return true;
 }
 

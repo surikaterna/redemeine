@@ -5,12 +5,20 @@ import {
 import type { ClientSession, FindOptions } from 'mongodb';
 import { GreenfieldCausalEpoch } from './greenfield/causalEpoch';
 import { type MongoGreenfieldProjectionStoreOptions, type Namespaces, registerNamespaces } from './greenfield/namespaces';
-import { SnapshotRead } from './greenfield/snapshot';
+import { type OwnDecodedTarget, SnapshotRead } from './greenfield/snapshot';
 import { type Acknowledgement, acknowledgeTransaction, majority, message, rejectedBody, stageTransaction, type Unresolved, VersionConflict } from './greenfield/transactions';
 import { ViewCapacityProofs } from './greenfield/viewCapacity';
 import { prepareWrites, writeTransaction } from './greenfield/writes';
 
 export type MongoGreenfieldCommitResolution = Acknowledgement | { readonly status: 'idle' };
+const hostedOwners = new WeakMap<MongoGreenfieldProjectionStore, OwnDecodedTarget>();
+
+/** Source-linked by the hosted owner only; never exported from the store package. */
+export function createHostedMongoGreenfieldStore(options: MongoGreenfieldProjectionStoreOptions, ownDecodedTarget: OwnDecodedTarget) {
+  const store = MongoGreenfieldProjectionStore.forExclusiveSerializedOwner(options);
+  hostedOwners.set(store, ownDecodedTarget);
+  return store;
+}
 
 /**
  * One instance under the exclusive engine owner, with no side writers. The host must preserve
@@ -121,7 +129,7 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
       session: this.session, timeoutMS: this.timeoutMS, readPreference: 'primary',
       ...(majorityRead && { readConcern: { level: 'majority' } })
     };
-    const read = new SnapshotRead(ns, request, options);
+    const read = new SnapshotRead(ns, request, options, hostedOwners.get(this));
     const result = majorityRead ? await read.run(callback) : await this.readAtSnapshot(() => read.run(callback));
     this.capacity.confirm(read.observed);
     return result;

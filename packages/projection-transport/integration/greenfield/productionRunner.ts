@@ -10,13 +10,15 @@ import { awaitEvidence, type Fixture, majority, ORDER, PARTITION, type Row, SAIL
 import { type MongoWire, mongoWire } from './mongoWire';
 import { type RabbitWire, rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
 
-async function runner(f: Fixture, mongoUri: string, rabbitUrl = f.options.rabbitUrl, database = f.db.databaseName) {
+async function runner(f: Fixture, mongoUri: string, rabbitUrl = f.options.rabbitUrl, database = f.db.databaseName,
+  entry = '../../examples/greenfield/main.ts'
+) {
   const portReservation = createServer().listen(0, '127.0.0.1');
   await once(portReservation, 'listening');
   const address = portReservation.address();
   assert(address && typeof address !== 'string');
   await new Promise<void>((resolve) => portReservation.close(() => resolve()));
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../../examples/greenfield/main.ts', import.meta.url))], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL(entry, import.meta.url))], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       REDEMEINE_OWNER_DIRECTORY: f.options.ownerDirectory,
@@ -52,6 +54,27 @@ async function runner(f: Fixture, mongoUri: string, rabbitUrl = f.options.rabbit
       await exit;
     }
   };
+}
+
+export async function runnerOwnedAdmission(f: Fixture) {
+  const { mongo, rabbit } = f.measured!;
+  const open = () => runner(f, mongo.uri, rabbit.url, f.db.databaseName, './ownedRunnerChild.ts');
+  for (const sequence of [0, 1]) {
+    const owner = await open();
+    try {
+      await ready(owner);
+      await publishAndAck(f, rabbit, wire(sequence, 'bump'), sequence + 1);
+      owner.child.kill('SIGTERM');
+      assert.deepEqual(await owner.exit, [0, null], owner.logs);
+      if (sequence === 1) assert.match(owner.logs, /owned-admission enumerations: 0\b/);
+      await f.mark(false);
+    } finally { await owner.close(); }
+  }
+  const view = await f.db.collection<Row>('views').findOne({ _id: ORDER.aggregateId }, majority);
+  assert.deepEqual(view?.state, { count: 2, retained: { ownedAdmissionSentinel: true } });
+  assert.equal(view?.revision, 2);
+  const receipt = await f.db.collection<Row>('changes').findOne({ commitSequence: 1 }, majority);
+  assert.deepEqual(receipt?.targets[0].transitions[0].patch, [{ op: 'replace', path: '/count', value: 2 }]);
 }
 
 async function ready(owner: Awaited<ReturnType<typeof runner>>) {

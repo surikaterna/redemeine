@@ -40,17 +40,24 @@ function readCursors(loaded: readonly Document[]): Map<string, number> {
   return result;
 }
 
-function target(id: string, view: Document | undefined, sequence: unknown, capture: boolean): ProjectionGreenfieldTarget | null {
+export type OwnDecodedTarget = (target: ProjectionGreenfieldTarget) => void;
+
+function target(id: string, view: Document | undefined, sequence: unknown, capture: boolean,
+  ownDecodedTarget?: OwnDecodedTarget
+): ProjectionGreenfieldTarget | null {
   if (sequence !== undefined && (!view || !isProjectionGreenfieldSequence(sequence))) {
     throw new ProjectionGreenfieldSnapshotError(`Invalid Mongo marker for view ${id}.`);
   }
   if (!view) return null;
   const { state, revision, incarnation } = view;
+  const owned = capture && ownDecodedTarget && state && typeof state === 'object';
   if (!isProjectionGreenfieldSequence(revision) || !isProjectionGreenfieldIdentifier(incarnation)
-    || !(capture ? certifyGreenfieldViewState(state) : isPortableProjectionChangeJson(state))) {
+    || !(owned || (capture ? certifyGreenfieldViewState(state) : isPortableProjectionChangeJson(state)))) {
     throw new ProjectionGreenfieldSnapshotError(`Invalid Mongo view ${id}.`);
   }
-  return { state, version: Object.freeze({ revision, incarnation }), ...(sequence === undefined ? {} : { sequence }) };
+  const result = { state, version: Object.freeze({ revision, incarnation }), ...(sequence === undefined ? {} : { sequence }) };
+  if (owned) ownDecodedTarget(result);
+  return result;
 }
 
 export class SnapshotRead {
@@ -61,7 +68,8 @@ export class SnapshotRead {
   constructor(
     private readonly ns: Namespaces,
     private readonly request: ProjectionGreenfieldSnapshotRequest,
-    private readonly options: FindOptions
+    private readonly options: FindOptions,
+    private readonly ownDecodedTarget?: OwnDecodedTarget
   ) {}
 
   async run<T>(callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>): Promise<T> {
@@ -97,7 +105,7 @@ export class SnapshotRead {
     return new Map(ids.map((id) => {
       const view = views.get(id);
       const sequence = cursors ? cursors.get(projectionGreenfieldCursorKey(this.request, id, sourceId)) : view?.row.sourceProgress?.[key];
-      const observed = target(id, view?.row, sequence, capture);
+      const observed = target(id, view?.row, sequence, capture, this.ownDecodedTarget);
       if (view && observed) this.observed.push(observeCapacity(this.ns, observed.version, inline ? key : undefined, view.row, view.raw, capture));
       return [id, observed];
     }));
