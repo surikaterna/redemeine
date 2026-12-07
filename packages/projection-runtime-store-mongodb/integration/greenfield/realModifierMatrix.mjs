@@ -42,7 +42,7 @@ function summarizeState(raw, expected) {
   const reference = BSON.serialize(expected.state);
   const row = BSON.deserialize(raw);
   return {
-    hash: hash(state), bytes: state.length, exact: Buffer.from(reference).equals(state),
+    hash: hash(state), bytes: state.length, rowBytes: raw.length, exact: Buffer.from(reference).equals(state),
     content: sameContent(row.state, expected.state),
     revision: row.revision ?? row.v2Revision, progress: row.sourceProgress, keys: Object.keys(row.state)
   };
@@ -107,18 +107,56 @@ async function run(adapter, scenario, mode, input, expected, full = false) {
   }
 }
 
-function divergences(a, b) {
+function significantGrowth(before, after) {
+  return after > before + Math.max(64, Math.ceil(before * 0.05));
+}
+
+function operandBytes({ operands }) {
+  return operands.reduce((bytes, { path, valueBytes }) => bytes + Buffer.byteLength(path) + 2 + valueBytes, 0);
+}
+
+function writeDivergences(old, next) {
+  if (!old || !next) return old && old.kind !== 'full' ? ['bounded-path-lost'] : [];
   const flags = [];
-  const old = a.writes.at(-1), next = b.writes.at(-1);
-  if (old && old.kind !== 'full' && (!next || next.kind === 'full')) flags.push('bounded-path-lost');
-  else if (old?.kind === 'metadata' && next?.kind !== 'metadata') flags.push('metadata-path-lost');
-  else if (old?.kind === 'modifier' && next?.kind === 'modifier') {
+  if (old.kind !== 'full' && next.kind === 'full') flags.push('bounded-path-lost');
+  else if (old.kind === 'metadata' && next.kind !== 'metadata') flags.push('metadata-path-lost');
+  else if (old.kind === 'modifier' && next.kind === 'modifier') {
     const shape = ({ operands }) => operands.map(({ op, path }) => `${op}:${path}`).sort();
     if (!sameContent(shape(old), shape(next))) flags.push('different-modifiers');
+    if (next.operands.some(({ op, path }) => op === '$set' && old.operands.some((operand) =>
+      operand.path.startsWith(`${path}.`) || (operand.path === path && (operand.op === '$push' || operand.op === '$pop'))
+    ))) flags.push('broader-subtree-write');
   }
+  if (significantGrowth(old.statementBytes, next.statementBytes)
+    || significantGrowth(operandBytes(old), operandBytes(next))) flags.push('wire-size-regression');
+  return flags;
+}
+
+function divergences(a, b) {
+  const flags = writeDivergences(a.writes.at(-1), b.writes.at(-1));
   if (!a.state.exact || !a.callbacks) flags.push('legacy-ordered-state-or-visit-difference');
   if (a.history?.visits?.some(({ exact }) => !exact)) flags.push('legacy-history-order-difference');
   if (b.history?.visits?.some(({ exact }) => !exact)) flags.push('json-history-order-difference');
+  return flags;
+}
+
+function compareFullControl(candidate, full, scenario) {
+  if (scenario.nearLimit) {
+    const index = candidate.trace.indexOf('update:views');
+    const rejectedFull = full.status === 'terminal' && /bulk item must be smaller than 16 MiB/.test(full.reason)
+      && full.progress === null && full.state.revision === 1 && !full.writes.length;
+    const safelyBounded = candidate.state.rowBytes > 2 ** 24 - 256 && candidate.state.rowBytes <= 2 ** 24
+      && candidate.writes.at(-1)?.kind === 'modifier';
+    return [
+      ...(!rejectedFull || !safelyBounded ? ['near-limit-bounded-write'] : []),
+      ...(index < 0 || !sameContent(candidate.trace.slice(0, index), full.trace) ? ['candidate-extra-commands'] : [])
+    ];
+  }
+  const flags = [];
+  if (candidate.state.hash !== full.state.hash || candidate.progress !== full.progress || candidate.status !== full.status) {
+    flags.push('candidate-full-difference');
+  }
+  if (!sameContent(candidate.trace, full.trace)) flags.push('candidate-extra-commands');
   return flags;
 }
 
@@ -128,17 +166,25 @@ async function matrixRow(scenario, mode) {
   const a = await run(legacy, scenario, mode, input, expected);
   const b = await run(candidate, scenario, mode, input, expected);
   const full = await run(candidate, scenario, mode, input, expected, true);
-  const flags = divergences(a, b);
+  const flags = [...divergences(a, b), ...compareFullControl(b, full, scenario)];
   if (scenario.historyOffOnly && (a.writes.at(-1)?.kind !== 'full' || b.writes.at(-1)?.kind !== 'full')) flags.push('modifier-budget-fallback');
   if (!b.state.exact || !b.callbacks || b.progress !== 11 || b.state.revision !== 2 || b.status !== 'completed') flags.push('candidate-state/progress');
   if (a.progress !== 11 || a.state.revision !== 2 || a.status !== 'committed') flags.push('legacy-control-status');
-  if (b.state.hash !== full.state.hash || b.progress !== full.progress || b.status !== full.status) flags.push('candidate-full-difference');
-  if (!sameContent(b.trace, full.trace)) flags.push('candidate-extra-commands');
   const filter = b.writes.at(-1);
   if (filter?.q.revision !== 1 || filter.q.incarnation !== 'initial' || filter.upsert !== false) flags.push('candidate-cas');
   if (!historyMatches(b.history, scenario, mode.history)) flags.push('candidate-history-difference');
   if (!historyMatches(a.history, scenario, mode.history)) flags.push('legacy-history-content-difference');
   return { scenario: scenario.name, ...mode, legacy: a, candidate: b, forcedFull: full, flags };
+}
+
+function* caseModes(scenario) {
+  if (scenario.nearLimit) {
+    yield { route: 'direct', placement: 'own_record', history: false };
+    return;
+  }
+  for (const route of ['direct', 'join']) for (const placement of ['in_document', 'own_record']) for (const history of [false, true]) {
+    if (!scenario.historyOffOnly || !history) yield { route, placement, history };
+  }
 }
 
 function historyMatches(history, scenario, enabled) {
@@ -154,15 +200,14 @@ try {
   const filter = process.env.REDEMEINE_MATRIX_CASE && new RegExp(process.env.REDEMEINE_MATRIX_CASE);
   for (const scenario of cases) {
     if (filter && !filter.test(scenario.name)) continue;
-    for (const route of ['direct', 'join']) for (const placement of ['in_document', 'own_record']) for (const history of [false, true]) {
-      if (scenario.historyOffOnly && history) continue;
-      const row = await matrixRow(scenario, { route, placement, history });
+    for (const mode of caseModes(scenario)) {
+      const row = await matrixRow(scenario, mode);
       for (const flag of row.flags) counts[flag] = (counts[flag] ?? 0) + 1;
       console.log(JSON.stringify(row));
     }
   }
   console.log(JSON.stringify({ kind: 'matrix-summary', counts }));
-  const informational = new Set(['legacy-history-order-difference', 'json-history-order-difference', 'different-modifiers']);
+  const informational = new Set(['legacy-history-order-difference', 'json-history-order-difference']);
   if (process.env.REDEMEINE_MATRIX_STRICT && Object.keys(counts).some((flag) => !informational.has(flag))) {
     process.exitCode = 1;
   }

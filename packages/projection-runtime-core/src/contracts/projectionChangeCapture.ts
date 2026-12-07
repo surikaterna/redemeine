@@ -4,7 +4,7 @@ import { GreenfieldBsonOrder } from './greenfieldBsonOrder';
 import { GreenfieldBsonReplacements } from './greenfieldBsonReplacements';
 import { recordExactGreenfieldTransition } from './greenfieldViewEdits';
 import { certifyGreenfieldViewState } from './greenfieldViewState';
-import { formatProjectionChangePointer } from './projectionChangePatch';
+import { formatProjectionChangePointer, parseProjectionChangePointer } from './projectionChangePatch';
 import type { ProjectionChangePatchOperation, ProjectionChangeTransition } from './projectionChanges';
 import type { ProjectionJsonValue, ProjectionSourceEvent } from './sourceCommit';
 import type { CommitProjectionSourceCommitRequest, ProjectionSourceCommitProgress, ProjectionSourceCommitSnapshot } from './sourceCommitStore';
@@ -75,6 +75,19 @@ export function ownProjectionState(root: unknown): boolean {
   return true;
 }
 
+function portableGreenfieldOperand(state: unknown, edit: Exclude<ProjectionChangePatchOperation, { op: 'remove' }>): boolean {
+  const { value } = edit;
+  if (typeof value === 'string') {
+    let actual = state;
+    for (const key of parseProjectionChangePointer(edit.path)!) {
+      if (!actual || typeof actual !== 'object' || !Object.hasOwn(actual, key)) return certifyGreenfieldViewState(value);
+      actual = (actual as Record<string, unknown>)[key];
+    }
+    if (Object.is(actual, value)) return true;
+  }
+  return certifyGreenfieldViewState(value);
+}
+
 /** Only an actual Immer execution mints a capture. Native payloads follow the synchronous draft-only contract. */
 export function captureProjectionSourceEvent<T>(
   before: T, event: ProjectionSourceEvent, recipe: (draft: Draft<T>) => void, creating: boolean,
@@ -99,9 +112,9 @@ export function captureProjectionSourceEvent<T>(
   const order = greenfield && !creating && !Object.is(before, state) ? new GreenfieldBsonOrder() : undefined;
   const replacements = order && patch.some((edit) => edit.op === 'replace' && !!edit.value && typeof edit.value === 'object')
     ? new GreenfieldBsonReplacements(before, state, patch) : undefined;
-  if (!origin && !(greenfield ? certifyGreenfieldViewState(state, order, replacements?.fields) : ownProjectionState(state))) return { state };
+  if (!origin && !(greenfield ? certifyGreenfieldViewState(state, order, replacements?.fields, before) : ownProjectionState(state))) return { state };
   for (const op of patch) {
-    if (!origin && op.op !== 'remove' && !(greenfield ? certifyGreenfieldViewState(op.value) : ownProjectionState(op.value))) return { state };
+    if (!origin && op.op !== 'remove' && !(greenfield ? portableGreenfieldOperand(state, op) : ownProjectionState(op.value))) return { state };
     Object.freeze(op);
   }
   const transition = Object.freeze({ eventId: event.eventId, eventIndex: event.eventIndex,

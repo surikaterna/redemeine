@@ -1,3 +1,5 @@
+import { copiedModifierCases } from './copiedModifierCases.mjs';
+
 function initial() {
   return {
     count: 0, flag: false,
@@ -74,5 +76,6 @@ export const cases = [
     // Both adapters count a literal history edit separately; the boundary here is
     // the modifier vs. full statement, not the receipt limit.
     historyOffOnly: true
-  }
+  },
+  ...copiedModifierCases
 ];
