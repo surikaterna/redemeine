@@ -5,8 +5,10 @@ import { capacityCases } from './capacity';
 import { bulkStatementBoundary, retainedFieldsBoundary } from './capacityBoundaries';
 import { directCases } from './direct';
 import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
+import { finalizedStateCases } from './finalizedState';
 import { placements } from './fixture';
 import { atomicFailure, bindingCases, sailingCases } from './joined';
+import { largeFieldOrderReceipts, primitiveNoopReceipts } from './orderReceipts';
 import { initialRollbackIdCleanup, partialPauseCleanup } from './topologyCleanup';
 
 const uri = process.env.REDEMEINE_MONGO_URI;
@@ -27,8 +29,12 @@ try {
   for (const delta of [-1, 1]) await retainedFieldsBoundary(monitored, database('retained_bytes'), delta);
   for (const delta of [-1, 0, 1]) await bulkStatementBoundary(monitored, database('bulk_bytes'), delta);
   console.log(`Mongo ${version}: exact retained-document and per-statement BSON size boundaries`);
+  await primitiveNoopReceipts(monitored, database('primitive_noop'));
+  for (const history of [false, true]) await largeFieldOrderReceipts(monitored, database('large_field_order'), history);
+  console.log(`Mongo ${version}: primitive noops and two 9 MiB field reorders with history off and on`);
   for (const [placement, history] of placements) {
     await directCases(monitored, database('direct'), placement, history);
+    await finalizedStateCases(monitored, database('finalized_state'), placement, history);
     await capacityCases(monitored, database('capacity'), placement, history);
     await sailingCases(monitored, database('sailing'), placement, history, false);
     await sailingCases(monitored, database('changed'), placement, history, true);
