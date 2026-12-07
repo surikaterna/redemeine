@@ -74,6 +74,14 @@ async function marker(db, adapter, mode, state) {
   return (await db.collection('engine').findOne({ _id: id }, read))?.sequence ?? null;
 }
 
+async function dispose(db, close, outcome) {
+  const [closed] = await Promise.allSettled([close()]);
+  await db.dropDatabase();
+  // The test owns this whole replica set and never publishes another turn to a
+  // failed-away owner. Preserve the observed unresolved reason in the matrix.
+  if (closed.status === 'rejected' && outcome?.status !== 'unresolved') throw closed.reason;
+}
+
 async function run(adapter, scenario, mode, input, expected, full = false) {
   const db = client.db(`delta_matrix_${randomUUID().replaceAll('-', '')}`);
   const trace = [], writes = [], observed = [];
@@ -95,10 +103,7 @@ async function run(adapter, scenario, mode, input, expected, full = false) {
     };
   } finally {
     client.off('commandStarted', monitor);
-    // The test owns this whole replica set and never publishes another turn to a
-    // failed-away owner. Preserve the observed unresolved reason in the matrix.
-    try { await close(); } catch (error) { if (outcome?.status !== 'unresolved') throw error; }
-    await db.dropDatabase();
+    await dispose(db, close, outcome);
   }
 }
 
