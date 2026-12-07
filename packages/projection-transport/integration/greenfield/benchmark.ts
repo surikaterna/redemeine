@@ -43,7 +43,7 @@ export async function benchmarkDirect(f: Fixture, mode: Mode, { warmup, measured
   const samples: Sample[] = [];
   for (let n = 0; n < warmup + measured; n += 1) {
     const message = wire(n, 'bump');
-    samples.push(await receive(f, message, expected.direct));
+    samples.push(await receive(f, message, n === 0 ? expected.firstDirect : expected.direct));
     if (n === 0) await receive(f, message, expected.duplicate);
   }
   assert.equal(await count(f.db, registration), warmup + measured);

@@ -4,6 +4,7 @@ import { MongoClient } from 'mongodb';
 import { capacityCases } from './capacity';
 import { bulkStatementBoundary, retainedFieldsBoundary } from './capacityBoundaries';
 import { directCases } from './direct';
+import { directCausalCases } from './directCausal';
 import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
 import { finalizedStateCases } from './finalizedState';
 import { placements } from './fixture';
@@ -30,6 +31,8 @@ try {
   for (const delta of [-1, 0, 1]) await bulkStatementBoundary(monitored, database('bulk_bytes'), delta);
   console.log(`Mongo ${version}: exact retained-document and per-statement BSON size boundaries`);
   await primitiveNoopReceipts(monitored, database('primitive_noop'));
+  for (const history of [false, true]) await directCausalCases(monitored, database('direct_causal'), history);
+  console.log(`Mongo ${version}: causal direct separate-cursor reads, atomic writes and clean owner handoff`);
   for (const history of [false, true]) await largeFieldOrderReceipts(monitored, database('large_field_order'), history);
   console.log(`Mongo ${version}: primitive noops and two 9 MiB field reorders with history off and on`);
   for (const [placement, history] of placements) {

@@ -3,7 +3,7 @@ import {
   ProjectionGreenfieldSnapshotError, type ProjectionGreenfieldSnapshotRequest, type ProjectionGreenfieldWriteOutcome
 } from '@redemeine/projection-runtime-core';
 import type { ClientSession, FindOptions } from 'mongodb';
-import { JoinedCausalEpoch } from './greenfield/causalEpoch';
+import { GreenfieldCausalEpoch } from './greenfield/causalEpoch';
 import { type MongoGreenfieldProjectionStoreOptions, type Namespaces, registerNamespaces } from './greenfield/namespaces';
 import { SnapshotRead } from './greenfield/snapshot';
 import { type Acknowledgement, acknowledgeTransaction, majority, message, rejectedBody, stageTransaction, type Unresolved, VersionConflict } from './greenfield/transactions';
@@ -21,7 +21,7 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
   private readonly session: ClientSession;
   private readonly timeoutMS: number;
   private readonly capacity = new ViewCapacityProofs();
-  private joinedEpoch?: JoinedCausalEpoch;
+  private causalEpoch?: GreenfieldCausalEpoch;
   private active = false;
   private closed = false;
   private pending?: { kind: 'update' | 'commit'; failure: Unresolved };
@@ -39,7 +39,7 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
       throw new Error('Greenfield Mongo requires replica-set discovery: specify replicaSet without directConnection=true or loadBalanced=true.');
     }
     const store = new MongoGreenfieldProjectionStore(options);
-    store.joinedEpoch = new JoinedCausalEpoch(options.client.db(options.database));
+    store.causalEpoch = new GreenfieldCausalEpoch(options.client.db(options.database));
     return store;
   }
 
@@ -113,7 +113,8 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
   private async read<T>(ns: Namespaces, request: ProjectionGreenfieldSnapshotRequest,
     callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>): Promise<T> {
     const directPoint = ns.directOnly && request.progressPlacement === 'in_document' && request.targetDocumentIds.length <= 1;
-    const epoch = ns.directOnly ? undefined : this.joinedEpoch;
+    const spansEngineRows = !ns.directOnly || request.progressPlacement === 'own_record';
+    const epoch = spansEngineRows ? this.causalEpoch : undefined;
     if (epoch) await epoch.establish(this.session, ns.engine.collectionName, this.timeoutMS);
     const majorityRead = directPoint || epoch !== undefined;
     const options: FindOptions = {
