@@ -16,7 +16,8 @@ import {
   isPortableProjectionChangeJson,
   mergeJoinTargets,
   projectionGreenfieldHistoryKey,
-  projectionUuidToBase64Url22
+  projectionUuidToBase64Url22,
+  replayProjectionChangeTransition
 } from '@redemeine/projection-runtime-core';
 import { GreenfieldMembership, type GreenfieldMembershipEdit } from './greenfieldMembership';
 import type { GreenfieldDefinition, GreenfieldRoute } from './greenfieldRouting';
@@ -71,6 +72,16 @@ function stageContext<T>(definition: GreenfieldDefinition<T>, id: string, eventI
   };
 }
 
+function replayableTransition(
+  before: ProjectionJsonValue, state: ProjectionJsonValue, transition: ProjectionChangeTransition
+): ProjectionChangeTransition {
+  if (Object.is(before, state)) return transition;
+  const replayed = replayProjectionChangeTransition(before, transition);
+  if (replayed !== undefined && equalProjectionChangeJson(replayed, state, true)) return transition;
+  // Immer can omit key-order edits such as deleting and re-inserting an unchanged property.
+  return { ...transition, changeType: 'update', patch: [{ op: 'replace', path: '', value: state }] };
+}
+
 function applyVisit<T>(
   definition: GreenfieldDefinition<T>, route: GreenfieldRoute<T>, id: string, view: ReducedView, members: GreenfieldMembership
 ): void {
@@ -87,13 +98,13 @@ function applyVisit<T>(
   } finally {
     staged.close();
   }
-  const state = portable(capture.state);
-  const changed = !equalProjectionChangeJson(before, state);
-  view.state = changed ? state : before;
-  if (!view.original && (changed || route.memberKey === undefined)) view.materializedAt ??= eventIndex;
+  const state = Object.is(before, capture.state) ? before : portable(capture.state);
+  view.state = state;
+  // Materialization is a content test for provisional join candidates, not a state rollback.
+  if (!view.original && view.materializedAt === undefined
+    && (route.memberKey === undefined || !equalProjectionChangeJson(before, state))) view.materializedAt = eventIndex;
   if (!capture.transition) throw new Error('Could not capture projection state transition.');
-  view.captures?.push({ state: view.state, transition: changed ? capture.transition
-    : { eventId: route.source.eventId, eventIndex, changeType: 'noop', patch: [] } });
+  view.captures?.push({ state, transition: replayableTransition(before, state, capture.transition) });
   for (const edit of staged.getEdits()) members.stage(edit);
 }
 

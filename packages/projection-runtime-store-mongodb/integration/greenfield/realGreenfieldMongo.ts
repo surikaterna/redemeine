@@ -5,6 +5,7 @@ import { capacityCases } from './capacity';
 import { bulkStatementBoundary, retainedFieldsBoundary } from './capacityBoundaries';
 import { directCases } from './direct';
 import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
+import { finalizedStateCases } from './finalizedState';
 import { placements } from './fixture';
 import { atomicFailure, bindingCases, sailingCases } from './joined';
 import { initialRollbackIdCleanup, partialPauseCleanup } from './topologyCleanup';
@@ -29,6 +30,7 @@ try {
   console.log(`Mongo ${version}: exact retained-document and per-statement BSON size boundaries`);
   for (const [placement, history] of placements) {
     await directCases(monitored, database('direct'), placement, history);
+    await finalizedStateCases(monitored, database('finalized_state'), placement, history);
     await capacityCases(monitored, database('capacity'), placement, history);
     await sailingCases(monitored, database('sailing'), placement, history, false);
     await sailingCases(monitored, database('changed'), placement, history, true);
