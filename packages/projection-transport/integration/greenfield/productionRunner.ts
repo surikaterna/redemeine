@@ -68,6 +68,11 @@ export async function runnerOwnedAdmission(f: Fixture) {
       assert.deepEqual(await owner.exit, [0, null], owner.logs);
       if (sequence === 1) assert.match(owner.logs, /owned-admission enumerations: 0\b/);
       await f.mark(false);
+      const commands = [...mongo.exchanges.values()].map(({ request }) => request.kind);
+      assert.deepEqual(commands.filter((command) => command !== 'endSessions'),
+        ['find', sequence === 0 ? 'insert' : 'update', 'insert', 'commitTransaction']);
+      // The restarted process has its own driver request-ID counter.
+      mongo.exchanges.clear();
     } finally { await owner.close(); }
   }
   const view = await f.db.collection<Row>('views').findOne({ _id: ORDER.aggregateId }, majority);
