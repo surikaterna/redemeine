@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { isNativeProjectionCaptureSnapshot, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import {
+  isNativeProjectionCaptureSnapshot, prepareProjectionSeedWrite, type ProjectionSourceCommitStorePort
+} from '@redemeine/projection-runtime-core';
 import { bindJoinSeedReader, createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import { createProjection, joinInitializer } from '../../projection/src';
 import { turn } from './joinMembershipFixture';
@@ -16,7 +18,7 @@ const fences = links.map((source, i) => ({
   ...source, targetDocumentIds: [ids[i]!], seeds: [{ targetDocumentId: ids[i]!, provenance: evidence(source.aggregateId, 'snapshot', { kind: 'unknown' }) }]
 }));
 const iso = '2026-03-01T04:05:06.789Z';
-export type RetainedFanoutState = { stamp: Date | string; order: string; visits: number };
+export type RetainedFanoutState = { stamp: Date | string; order: string; visits: number; untouched: { line: number }[] };
 type Store = ProjectionSourceCommitStorePort<RetainedFanoutState>;
 const shape = { projectionName: 'boards', projectionGeneration: generation, joinSeedVersion: 1 } as const;
 const trigger = () => turn(randomUUID(), 0, 'fanout', [['attach']], 'Board');
@@ -42,7 +44,8 @@ function writeFixture(store: Store, stamp: Date | string, conflict = false) {
   return store.commitProjectionSourceCommit({
     projectionName: shape.projectionName, projectionGeneration: generation, version: 1, mode: 'atomic-all', commit, stagedLinks: [],
     finalDocuments: (conflict ? ids.slice(0, 1) : ids).map((targetDocumentId, i) => ({
-      targetDocumentId, expectedRevision: conflict ? 1 : null, finalDocument: { stamp, order: links[i]!.aggregateId, visits: 0 },
+      targetDocumentId, expectedRevision: conflict ? 1 : null,
+      finalDocument: { stamp, order: links[i]!.aggregateId, visits: 0, untouched: Array.from({ length: 16 }, (_, line) => ({ line })) },
       statePatch: { kind: 'full', reason: 'unrepresentable-patch' }
     })),
     ...(!conflict ? { joinSeedVersion: 1, joinMembershipFences: fences.map((row) => ({ ...row, expectedRevision: null })) } : {}),
@@ -53,6 +56,7 @@ function writeFixture(store: Store, stamp: Date | string, conflict = false) {
 function observeStore(store: Store, stamp: Date | string, compatibility: boolean, injectConflict: boolean, mongo: boolean) {
   const loads: [number, number][] = [];
   const writes: string[] = [];
+  let writing = false;
   const port: Store = {
     joinMembershipCapability: store.joinMembershipCapability, joinSeedCapability: store.joinSeedCapability,
     sourceCommitSnapshotCapability: compatibility ? undefined : store.sourceCommitSnapshotCapability,
@@ -69,16 +73,46 @@ function observeStore(store: Store, stamp: Date | string, compatibility: boolean
       assert.equal(observed !== undefined, !compatibility);
       assert.equal(request.finalDocuments.length, count);
       assert.deepEqual(request.joinMembershipFences, fences.map((row) => ({ ...row, expectedRevision: 1 })));
+      assert.equal(prepareProjectionSeedWrite(request), request, 'Retained edges must bypass raw metadata copying.');
+      if (mongo && !compatibility) {
+        const states = new Map(observed?.targets.map(({ targetDocumentId, state }) => [targetDocumentId, state]));
+        for (const { targetDocumentId, finalDocument } of request.finalDocuments) {
+          assert.equal(finalDocument.untouched, states.get(targetDocumentId)?.untouched);
+        }
+      }
       if (injectConflict && !writes.length) {
         const winner = await writeFixture(store, stamp, true);
         assert.equal(winner.status, 'committed', JSON.stringify(winner));
       }
-      const result = await store.commitProjectionSourceCommit(request, observed);
-      writes.push(result.status === 'rejected' ? result.category : result.status);
-      return result;
+      writing = true;
+      try {
+        const result = await store.commitProjectionSourceCommit(request, observed);
+        writes.push(result.status === 'rejected' ? result.category : result.status);
+        return result;
+      } finally { writing = false; }
     }
   };
-  return { port, loads, writes };
+  return { port, loads, writes, writing: () => writing };
+}
+
+async function observeUntouchedLines<T>(execute: () => Promise<T>, writing: () => boolean) {
+  const { getOwnPropertyDescriptor: descriptor, keys, entries, freeze } = Object;
+  const { ownKeys } = Reflect;
+  const visits = { beforeWrite: 0, storeWrite: 0 };
+  function visit(value: unknown) {
+    if (value && typeof value === 'object' && typeof descriptor(value, 'line')?.value === 'number') {
+      visits[writing() ? 'storeWrite' : 'beforeWrite']++;
+    }
+  }
+  Object.keys = (value) => { visit(value); return keys(value); };
+  Object.entries = (value: object) => { visit(value); return entries(value); };
+  Object.freeze = ((value: object) => { visit(value); return freeze(value); }) as typeof freeze;
+  Reflect.ownKeys = (value) => { visit(value); return ownKeys(value); };
+  Object.getOwnPropertyDescriptor = (value, key) => { if (key === 'line') visit(value); return descriptor(value, key); };
+  try { return { result: await execute(), visits }; } finally {
+    Object.assign(Object, { keys, entries, freeze, getOwnPropertyDescriptor: descriptor });
+    Reflect.ownKeys = ownKeys;
+  }
 }
 
 async function assertStored(backend: Backend<RetainedFanoutState>, sourceId: string, stamp: Date | string,
@@ -108,11 +142,14 @@ export async function retainedFanout(backend: Backend<RetainedFanoutState>, comp
   const runtime = fixtureRuntime(backend, fixture, false);
   const store = backend.store();
   assert.equal((await writeFixture(store, stamp)).status, 'committed');
-  const { port, loads, writes } = observeStore(store, stamp, compatibility, conflict, mongo);
+  const { port, loads, writes, writing } = observeStore(store, stamp, compatibility, conflict, mongo);
   const commit = trigger();
   const start = () => createProjectionCommitCoordinator({ ...runtime.options, store: port, maxConflictRetries: 0,
     stateValidation: { load: false, changes: false } });
-  const first = await start().process(commit);
+  const probe = mongo && !compatibility && kind === 'iso'
+    ? await observeUntouchedLines(() => start().process(commit), writing) : undefined;
+  if (probe) assert.equal(probe.visits.storeWrite, 0, 'Prepared store writes must not enumerate or freeze untouched lines.');
+  const first = probe?.result ?? await start().process(commit);
   const attempts = kind === 'iso' ? 2 : count + 1;
   assert.equal(first.status, conflict ? 'retryable' : 'completed', JSON.stringify(first));
   assert.deepEqual(first.processedSequences, conflict ? [] : [0]);
@@ -135,5 +172,5 @@ export async function retainedFanout(backend: Backend<RetainedFanoutState>, comp
   fixture.assertNoSeeds();
   await assertStored(backend, commit.streamId, stamp, true, conflict);
   console.log(JSON.stringify({ scenario: 'retained-fanout', kind, mongo, compatibility, firstSnapshots: expectedLoads.length,
-    redeliverySnapshots: loads.length, writes }));
+    redeliverySnapshots: loads.length, writes, untouchedLines: count * 16, observedLineVisits: probe?.visits }));
 }

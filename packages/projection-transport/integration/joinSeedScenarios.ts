@@ -68,6 +68,29 @@ export async function unknown(backend: Backend, persisted?: Parameters<typeof sn
   assert.deepEqual(states[0], { total: 77, effects: ['assign:unseeded', 'snapshot:unknown', 'after:75', 'delta:unknown'] });
 }
 
+async function assertReaderFailure(backend: Backend, commit: Parameters<typeof complete>[1],
+  provider: Parameters<typeof viewFixture>[0], expectedStatus: string) {
+  let reads = 0;
+  let submissions = 0;
+  const rt = fixtureRuntime(backend, viewFixture((...args) => { reads++; return provider(...args); }));
+  const store = backend.store();
+  const result = await rt.start({
+    joinMembershipCapability: store.joinMembershipCapability, joinSeedCapability: store.joinSeedCapability,
+    sourceCommitSnapshotCapability: store.sourceCommitSnapshotCapability, projectionChangesCapability: store.projectionChangesCapability,
+    loadProjectionSourceCommitSnapshot: (request) => store.loadProjectionSourceCommitSnapshot(request),
+    async commitProjectionSourceCommit() { submissions++; assert.fail('Reader failure must not submit a write.'); }
+  }).process(commit);
+  assert.equal(result.status, expectedStatus, JSON.stringify(result));
+  assert.deepEqual(result.processedSequences, []);
+  assert.deepEqual([reads, submissions], [1, 0]);
+  assert.equal(rt.coverage.has(commit.streamId), false);
+  const { row, progress, states } = await read(backend, commit.streamId, 'a');
+  assert.equal(row.revision, null);
+  assert.equal(progress, null);
+  assert.deepEqual(states, [null]);
+  assert.equal((await backend.history()).length, 0);
+}
+
 export async function failures(backend: Backend) {
   const streamId = randomUUID();
   const c = order(streamId, 0, [['assign', { to: 'a', amount: 10 }]]);
@@ -75,6 +98,7 @@ export async function failures(backend: Backend) {
   const known = { state: { booking: { total: 50 } }, provenance: expected };
   const cases: readonly [Parameters<typeof viewFixture>[0], string][] = [
     [async () => null, 'retryable'],
+    [async () => undefined as unknown as null, 'terminal'],
     [async () => { throw new Error('network unavailable'); }, 'retryable'],
     [async () => ({ ...known, provenance: evidence(orderId, 'projection', { kind: 'unknown' }) }), 'retryable'],
     [async () => ({ ...known, provenance: { ...expected, seedGeneration: 'wrong' } }), 'terminal'],
@@ -82,17 +106,8 @@ export async function failures(backend: Backend) {
     [async () => ({ ...known, provenance: evidence(orderId, 'projection', { kind: 'throughCommit', streamId: randomUUID(), commitSequence: 0 }) }), 'terminal'],
     [async () => ({ ...known, state: { ...known.state, foreignReference: { $ref: 'customers', $id: 'c-1' } } }), 'terminal']
   ];
-  for (const [provider, expectedStatus] of cases) {
-    const rt = fixtureRuntime(backend, viewFixture(provider));
-    const result = await rt.start().process(c);
-    assert.equal(result.status, expectedStatus, JSON.stringify(result));
-    assert.equal(rt.coverage.has(streamId), false);
-    const { row, progress, states } = await read(backend, streamId, 'a');
-    assert.equal(row.revision, null);
-    assert.equal(progress, null);
-    assert.deepEqual(states, [null]);
-    assert.equal((await backend.history()).length, 0);
-  }
+  for (const [provider, status] of cases) await assertReaderFailure(backend, c, provider, status);
+  console.log(JSON.stringify({ scenario: 'reader-failure-before-write', outcomes: cases.map(([, status]) => status), writes: 0 }));
   const fixture = viewFixture(async () => known);
   const rt = fixtureRuntime(backend, fixture);
   assert.throws(() => createProjectionCommitCoordinator({ ...rt.options, store: backend.store(),

@@ -36,14 +36,18 @@ function ownJoinSeedDataField(record: object, key: PropertyKey): PropertyDescrip
   return field;
 }
 
-/** Inherited metadata is ambiguous, not an omitted field. Do not execute prototype getters or traps. */
-export function readTransitionJoinSeeds(transition: object): unknown {
-  const field = ownJoinSeedDataField(transition, 'joinSeeds');
+/** @internal Inherited metadata is ambiguous, not an omitted field. Do not execute prototype getters or traps. */
+export function readOptionalJoinSeedField(record: object, key: PropertyKey): unknown {
+  const field = ownJoinSeedDataField(record, key);
   if (field) return field.value;
-  for (let prototype = Object.getPrototypeOf(transition); prototype !== null; prototype = Object.getPrototypeOf(prototype)) {
-    if (types.isProxy(prototype) || Object.hasOwn(prototype, 'joinSeeds')) throw new InvalidJoinSeedHistory();
+  for (let prototype = Object.getPrototypeOf(record); prototype !== null; prototype = Object.getPrototypeOf(prototype)) {
+    if (types.isProxy(prototype) || Object.hasOwn(prototype, key)) throw new InvalidJoinSeedHistory();
   }
   return undefined;
+}
+
+export function readTransitionJoinSeeds(transition: object): unknown {
+  return readOptionalJoinSeedField(transition, 'joinSeeds');
 }
 
 export function isOwnedJoinSeedHistory(value: unknown): value is readonly JoinSeedProvenance[] {

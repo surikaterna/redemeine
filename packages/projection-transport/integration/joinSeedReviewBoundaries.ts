@@ -221,6 +221,47 @@ export async function inheritedSeedHistoryField(backend: Backend, versioned: boo
     getterReads, control: result.status, replayed: replay.replayed }));
 }
 
+export async function seedWriteMetadataBoundary(backend: Backend) {
+  const source = randomUUID();
+  const proof = evidence(orderId, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 });
+  const request = historyRequest(source, proof);
+  const [fence] = request.joinMembershipFences!;
+  const { seeds, ...bareFence } = fence!;
+  const { additionalWrites, joinMembershipFences, joinSeedVersion, ...bareRequest } = request;
+  const noHistory = { ...bareRequest, joinSeedVersion, joinMembershipFences };
+  let getterReads = 0;
+  let proxyTraps = 0;
+  const getter = () => { getterReads++; return undefined; };
+  const prototypeProxy = new Proxy({}, { getOwnPropertyDescriptor() { proxyTraps++; return undefined; } });
+  const cases = {
+    inheritedHistory: Object.setPrototypeOf({ ...noHistory }, { additionalWrites }),
+    inheritedHistoryGetter: Object.setPrototypeOf({ ...noHistory }, Object.create({ get additionalWrites() { return getter(); } })),
+    inheritedFences: Object.setPrototypeOf({ ...bareRequest, joinSeedVersion }, { joinMembershipFences }),
+    inheritedVersion: Object.setPrototypeOf({ ...bareRequest, joinMembershipFences }, { joinSeedVersion }),
+    accessorVersion: Object.defineProperty({ ...noHistory }, 'joinSeedVersion', { enumerable: true, get: getter }),
+    hiddenHistory: Object.defineProperty({ ...noHistory }, 'additionalWrites', { value: additionalWrites }),
+    inheritedSeeds: { ...noHistory, joinMembershipFences: [Object.setPrototypeOf({ ...bareFence }, { seeds })] },
+    inheritedSeedsUnversioned: { ...noHistory, joinSeedVersion: undefined,
+      joinMembershipFences: [Object.setPrototypeOf({ ...bareFence }, { get seeds() { return getter(); } })] },
+    accessorSeeds: { ...noHistory, joinMembershipFences: [Object.defineProperty({ ...bareFence }, 'seeds', { enumerable: true, get: getter })] },
+    proxyPrototype: { ...noHistory, joinMembershipFences: [Object.setPrototypeOf({ ...bareFence }, prototypeProxy)] }
+  };
+  const baseline = await read(backend, source, 'a');
+  for (const [label, invalid] of Object.entries(cases)) {
+    const result = await backend.store().commitProjectionSourceCommit(invalid);
+    assert.equal(result.status, 'rejected', `${label}: ${JSON.stringify(result)}`);
+    assert.equal(result.category, 'terminal', label);
+    assert.deepEqual(await read(backend, source, 'a'), baseline, label);
+    await assertNoReceipt(backend, request.commit);
+  }
+  assert.deepEqual([getterReads, proxyTraps], [0, 0]);
+  const control = await backend.store().commitProjectionSourceCommit(request);
+  assert.equal(control.status, 'committed', JSON.stringify(control));
+  assert.deepEqual((await read(backend, source, 'a')).row.seeds, seeds);
+  assert.deepEqual((await backend.history())[0]?.targets[0]?.transitions[0]?.joinSeeds, [proof]);
+  console.log(JSON.stringify({ scenario: 'seed-write-metadata-boundary', rejected: Object.keys(cases), getterReads, proxyTraps }));
+}
+
 function checkDecoderLimits(receipt: NonNullable<Awaited<ReturnType<Backend['history']>>[number]>, proof: JoinSeedProvenance) {
   const [target] = receipt.targets;
   const { joinSeeds: _, ...transition } = target!.transitions[0]!;

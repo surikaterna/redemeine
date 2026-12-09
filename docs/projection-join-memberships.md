@@ -130,8 +130,9 @@ reseed the edge or suppress that delta. Do not mix old and initialized writers f
 This is a native coordinator feature, not supported by legacy daemons or
 `testProjection`.
 
-`readOne(aggregateId, signal)` returns either `null` (not available yet) or
-`{ state, provenance }`. Use plain data fields, not accessors, for the result,
+`readOne(aggregateId, signal)` returns either `null` (not available yet,
+retryable) or `{ state, provenance }`. `undefined` is a malformed result, not
+an unavailable seed. Use plain data fields, not accessors, for the result,
 state, provenance and position. The initializer receives the same detached,
 immutable state the worker validates and measures. Provenance names the
 `aggregateType`, `aggregateId`,
@@ -213,6 +214,32 @@ atomically persists the winning target changes,
 membership and provenance, source progress, and configured change history.
 Recorded history identifies the actual trigger and applied provenance without
 re-reading today's seed.
+
+### Store write ownership
+
+The coordinator finalizes the plan and hands it to the store. Handlers and
+hooks write only through the draft; they must not retain and mutate values
+installed in it. Transparent wrappers should forward the original request
+and snapshot to preserve native prepared execution. The coordinator and raw
+callers alike must not mutate the submitted request, snapshot, or reachable
+values (including final documents, patch values and membership IDs) while
+the store's promise is pending. Stores may retain finalized values they take
+ownership of.
+
+The public source-commit port does not promise a full call-time copy. Native
+adapters capture bounded raw seed metadata; omission is allowed where the
+field is optional, but inherited values or accessors are not an omission.
+Use ordinary data records, not proxies, for that metadata.
+Mongo's unproven/raw write path still uses transactional reads and existing
+history checks; those checks are not a defense against concurrent mutation
+of caller-owned values. The prepared coordinator path does not deep-copy or
+certify the entire target to enforce this ownership rule. The seed reader
+state and recorded patches remain subject to their existing portable JSON
+requirements. Other target values still follow each store's existing
+capabilities (for example `Date` on MongoDB with recording and diagnostics
+off), not a new cross-store BSON type policy.
+
+### Mongo receipt encoding
 
 MongoDB stores new receipts with seed provenance as `seedEncoding.kind:
 'interned-v1'`: one descriptor per distinct provenance and ordered indexes

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import type { ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import { prepareProjectionSeedWrite, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type { CommandStartedEvent, MongoClient } from 'mongodb';
 import { evidence, fixtureRuntime, read, type Backend, type State, viewFixture } from './joinSeedFixture';
 import { orderId, turn } from './joinMembershipFixture';
@@ -20,6 +20,7 @@ function observedPort(backend: Backend, compat = false) {
     },
     async commitProjectionSourceCommit(request, snapshot) {
       counts.writeAttempts += 1;
+      assert.equal(prepareProjectionSeedWrite(request), request, 'Coordinator writes must bypass raw metadata copying.');
       return store.commitProjectionSourceCommit(request, snapshot);
     }
   };

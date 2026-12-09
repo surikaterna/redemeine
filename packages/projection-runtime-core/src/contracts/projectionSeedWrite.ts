@@ -1,10 +1,11 @@
 import { types } from 'node:util';
 import { MAX_JOIN_TARGETS, MAX_JOIN_TURN_KEYS, type ProjectionJoinMembershipFence } from './joinMembership';
 import {
-  InvalidJoinSeedHistory, freezeJoinSeedProvenance, isJoinSeedProvenance, joinSeedDataField, readTransitionJoinSeeds, snapshotJoinSeedHistory,
+  InvalidJoinSeedHistory, freezeJoinSeedProvenance, isJoinSeedProvenance, joinSeedDataField, readOptionalJoinSeedField,
+  readTransitionJoinSeeds, snapshotJoinSeedHistory,
   type JoinSeedEdge
 } from './joinSeedProvenance';
-import { hasSealedProjectionSeedWrites } from './projectionChangeCapture';
+import { hasSealedProjectionSeedWrites, isSealedProjectionCaptureRequest } from './projectionChangeCapture';
 import type { ProjectionChangesAppend, ProjectionChangeTarget, ProjectionChangeTransition } from './projectionChanges';
 import type { CommitProjectionSourceCommitRequest } from './sourceCommitStore';
 
@@ -13,7 +14,7 @@ function data<T extends object, K extends keyof T>(record: T, key: K): T[K] {
   return joinSeedDataField<T[K]>(record, key) as T[K];
 }
 
-function array<T>(value: readonly T[], max: number): readonly T[] {
+function array<T>(value: readonly T[], max = Infinity): readonly T[] {
   if (types.isProxy(value) || !Array.isArray(value) || value.length > max) throw new InvalidJoinSeedHistory();
   return value;
 }
@@ -54,7 +55,7 @@ function snapshotFences(input: readonly ProjectionJoinMembershipFence[]) {
   let remaining = MAX_JOIN_TURN_KEYS;
   return Object.freeze(Array.from({ length: fences.length }, (_, index): ProjectionJoinMembershipFence => {
     const fence = entry(fences, index);
-    const seeds = data(fence, 'seeds');
+    const seeds = readOptionalJoinSeedField(fence, 'seeds') as ProjectionJoinMembershipFence['seeds'];
     const captured = {
       aggregateType: data(fence, 'aggregateType'), aggregateId: data(fence, 'aggregateId'),
       expectedRevision: data(fence, 'expectedRevision'), targetDocumentIds: data(fence, 'targetDocumentIds')
@@ -73,16 +74,32 @@ function snapshotFences(input: readonly ProjectionJoinMembershipFence[]) {
   }));
 }
 
-/** Own only versioned seed write inputs before validation and any asynchronous store work. */
+function copyRequestFields<T>(request: CommitProjectionSourceCommitRequest<T>): CommitProjectionSourceCommitRequest<T> {
+  for (const field of Object.values(Object.getOwnPropertyDescriptors(request))) {
+    if (field.enumerable && !('value' in field)) throw new InvalidJoinSeedHistory();
+  }
+  for (const key of Object.getOwnPropertySymbols(request)) {
+    const field = Object.getOwnPropertyDescriptor(request, key);
+    if (field?.enumerable && !('value' in field)) throw new InvalidJoinSeedHistory();
+  }
+  return { ...request };
+}
+
+/** Capture seed metadata containers, not the caller-owned document or patch values. */
 function snapshotProjectionSeedWrite<T>(request: CommitProjectionSourceCommitRequest<T>): CommitProjectionSourceCommitRequest<T> {
-  if (request.joinSeedVersion !== 1 || hasSealedProjectionSeedWrites(request)) return request;
-  const writes = data(request, 'additionalWrites');
-  const fences = data(request, 'joinMembershipFences');
-  const append = writes === undefined ? undefined : snapshotAppend(writes, request.finalDocuments.length, request.commit.events.length);
+  if (hasSealedProjectionSeedWrites(request) || (isSealedProjectionCaptureRequest(request) && request.joinSeedVersion === undefined)) {
+    return request;
+  }
+  if (readOptionalJoinSeedField(request, 'joinSeedVersion') !== 1) return request;
+  const writes = readOptionalJoinSeedField(request, 'additionalWrites') as typeof request.additionalWrites;
+  const fences = readOptionalJoinSeedField(request, 'joinMembershipFences') as typeof request.joinMembershipFences;
+  const append = writes === undefined ? undefined : snapshotAppend(writes,
+    array(data(request, 'finalDocuments')).length, array(data(data(request, 'commit'), 'events')).length);
   const ownedFences = fences === undefined ? undefined : snapshotFences(fences);
-  const { additionalWrites: _writes, joinMembershipFences: _fences, ...rest } = request;
-  return { ...rest, ...(append === undefined ? {} : { additionalWrites: append }),
-    ...(ownedFences === undefined ? {} : { joinMembershipFences: ownedFences }) };
+  const captured = copyRequestFields(request);
+  if (append !== undefined) captured.additionalWrites = append;
+  if (ownedFences !== undefined) captured.joinMembershipFences = ownedFences;
+  return captured;
 }
 
 export function prepareProjectionSeedWrite<T>(request: CommitProjectionSourceCommitRequest<T>):

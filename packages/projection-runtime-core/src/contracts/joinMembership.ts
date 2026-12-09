@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { isJoinSeedProvenance, type JoinSeedEdge } from './joinSeedProvenance';
+import { isJoinSeedProvenance, readOptionalJoinSeedField, type JoinSeedEdge } from './joinSeedProvenance';
 
 export const JOIN_MEMBERSHIP_FORMAT = 'set-v1' as const;
 export const MAX_JOIN_TARGETS = 1024;
@@ -159,7 +159,7 @@ export function validateJoinMembershipSeeds(row: ProjectionJoinSource & {
 }
 
 export function validateJoinMembershipFences(fences: readonly ProjectionJoinMembershipFence[],
-  scope?: { projectionName: string; projectionGeneration: string }): string | null {
+  scope?: { projectionName: string; projectionGeneration: string }, allowSeeds = true): string | null {
   const keys = new Map<string, Set<string>>();
   const keyBudget = new JoinTurnBudget();
   const targetBudget = new JoinTurnBudget();
@@ -168,6 +168,9 @@ export function validateJoinMembershipFences(fences: readonly ProjectionJoinMemb
     keyBudget.assertEntriesAvailable(fences.length);
     const scopeBytes = scope ? tuplePartBytes(scope.projectionName) + tuplePartBytes(scope.projectionGeneration) + 2 : 0;
     for (const fence of fences) {
+      if (!allowSeeds && readOptionalJoinSeedField(fence, 'seeds') !== undefined) {
+        return 'Join seed provenance requires the initialized membership capability.';
+      }
       const { aggregateType, aggregateId, expectedRevision, targetDocumentIds } = fence;
       keyBudget.addMeasured(1, scopeBytes + tuplePartBytes(aggregateType) + tuplePartBytes(aggregateId) + 3);
       const ids = keys.get(aggregateType) ?? new Set<string>();
@@ -177,7 +180,7 @@ export function validateJoinMembershipFences(fences: readonly ProjectionJoinMemb
       assertJoinRevision(expectedRevision);
       const bytes = measureJoinTargetSet(targetDocumentIds);
       targetBudget.addMeasured(targetDocumentIds.length, bytes);
-      validateJoinMembershipSeeds(fence);
+      if (allowSeeds) validateJoinMembershipSeeds(fence);
     }
   } catch (error) {
     if (error instanceof ProjectionJoinTurnCapacityError) return JOIN_MEMBERSHIP_FENCE_CAPACITY;

@@ -127,6 +127,12 @@ export interface ProjectionSourceCommitStorePort<TState = unknown> {
   loadProjectionSourceCommitSnapshot(
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>>;
+  /**
+   * Inputs are borrowed until the promise settles, not a call-time snapshot.
+   * Callers (including coordinator wrappers) must not mutate the request, supplied snapshot or
+   * reachable values in flight. Stores consume them read-only and may take ownership of finalized
+   * values for durable storage.
+   */
   commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>,
     snapshot?: ProjectionSourceCommitSnapshot<TState>
@@ -150,11 +156,8 @@ export function validateCommitProjectionSourceCommitRelationships<TState>(
     } catch (error) {
       return error instanceof Error ? error.message : 'Invalid joined identifier.';
     }
-    const invalid = validateJoinMembershipFences(request.joinMembershipFences, request);
+    const invalid = validateJoinMembershipFences(request.joinMembershipFences, request, request.joinSeedVersion === 1);
     if (invalid) return invalid;
-    if (!request.joinSeedVersion && request.joinMembershipFences.some((fence) => fence.seeds !== undefined)) {
-      return 'Join seed provenance requires the initialized membership capability.';
-    }
   }
   const malformedAppend = validateProjectionChangesAppend(request);
   if (malformedAppend) return malformedAppend;

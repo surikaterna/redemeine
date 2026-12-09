@@ -27,7 +27,9 @@ import { retainedFanout, type RetainedFanoutState } from './joinSeedRetainedFano
 import { seedDiscoveryProgress } from './joinSeedDiscoveryProgress';
 import { seedHandlerOrdering } from './joinSeedHandlerOrdering';
 import { seedSiblingOrdering } from './joinSeedSiblingOrdering';
-import { inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership } from './joinSeedReviewBoundaries';
+import {
+  inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership, seedWriteMetadataBoundary
+} from './joinSeedReviewBoundaries';
 
 function memory<TState = State>(): Backend<TState> {
   const store = new InMemoryProjectionStore<TState>();
@@ -65,6 +67,7 @@ async function allCases(backend: () => Backend, client?: MongoClient) {
   await seedHistoryBoundary(backend());
   await seedHistoryOwnership(backend());
   for (const versioned of [false, true]) await inheritedSeedHistoryField(backend(), versioned);
+  await seedWriteMetadataBoundary(backend());
   await proven(backend());
   await unknown(backend());
   await failures(backend());

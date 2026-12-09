@@ -16,6 +16,7 @@ export interface JoinSeedRead<TState> {
 export interface JoinSeedReader {
   readonly binding: JoinSeedKey;
   readonly deployment: JoinSeedDeployment;
+  /** Return null for a temporarily unavailable seed. Undefined is malformed. */
   readonly readOne: (aggregateId: string, signal: AbortSignal) => Promise<JoinSeedRead<unknown> | null>;
 }
 
@@ -68,7 +69,7 @@ type SeedReadOutcome =
   | { status: 'transient' | 'terminal'; reason: string };
 
 function checkSeed(result: unknown, config: JoinSeedDeployment, aggregateId: string): SeedReadOutcome {
-  if (result == null) return { status: 'transient', reason: 'Join seed is not available.' };
+  if (result === null) return { status: 'transient', reason: 'Join seed is not available.' };
   if (!isJoinSeedDataRecord(result) || !Object.hasOwn(result, 'state') || !Object.hasOwn(result, 'provenance')) return invalidSeed();
   const rawState = result.state;
   const p = result.provenance;
