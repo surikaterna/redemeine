@@ -226,10 +226,17 @@ values (including final documents, patch values and membership IDs) while
 the store's promise is pending. Stores may retain finalized values they take
 ownership of.
 
-The public source-commit port does not promise a full call-time copy. Native
-adapters capture bounded raw seed metadata; omission is allowed where the
-field is optional, but inherited values or accessors are not an omission.
-Use ordinary data records, not proxies, for that metadata.
+The public source-commit port does not promise a full call-time copy. On raw
+requests, `joinSeedVersion`, `additionalWrites` and `joinMembershipFences`
+must be omitted or supplied as own enumerable data fields, even when the
+seed version is absent. A versioned write still requires membership fences.
+Inherited, hidden and accessor fields are rejected
+without calling getters on ordinary records. An outer proxy that
+transparently forwards descriptors, prototype and reads can still submit an
+unversioned request without seed metadata. Inspection of an outer proxy can
+execute traps; changing or inconsistent trap results are unsupported.
+Versioned writes and seed metadata must use ordinary data records, not
+proxies. Native adapters capture bounded raw seed metadata.
 Mongo's unproven/raw write path still uses transactional reads and existing
 history checks; those checks are not a defense against concurrent mutation
 of caller-owned values. The prepared coordinator path does not deep-copy or

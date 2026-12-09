@@ -4,6 +4,7 @@ import {
   MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION, type CommitProjectionSourceCommitRequest, type JoinSeedProvenance, type ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
 import { decodeMongoProjectionChangesReceipt } from '@redemeine/projection-runtime-store-mongodb';
+import type { MongoClient } from 'mongodb';
 import { orderId } from './joinMembershipFixture';
 import { evidence, fixtureRuntime, generation, path, read, snapshotFixture, type Backend, type State, viewFixture } from './joinSeedFixture';
 import { complete, order } from './joinSeedScenarios';
@@ -260,6 +261,80 @@ export async function seedWriteMetadataBoundary(backend: Backend) {
   assert.deepEqual((await read(backend, source, 'a')).row.seeds, seeds);
   assert.deepEqual((await backend.history())[0]?.targets[0]?.transitions[0]?.joinSeeds, [proof]);
   console.log(JSON.stringify({ scenario: 'seed-write-metadata-boundary', rejected: Object.keys(cases), getterReads, proxyTraps }));
+}
+
+function malformedEnvelopeFields(request: CommitProjectionSourceCommitRequest<State>,
+  seeded: CommitProjectionSourceCommitRequest<State>, ordinary: Partial<CommitProjectionSourceCommitRequest<State>>, onGetter: () => void) {
+  return (['additionalWrites', 'joinMembershipFences'] as const).flatMap((key) => {
+    const omitted = { ...request };
+    delete omitted[key];
+    const value = seeded[key];
+    const getter = () => { onGetter(); return value; };
+    return [
+      [`${key}/inherited`, Object.setPrototypeOf({ ...omitted }, { [key]: value })],
+      [`${key}/inherited-getter`, Object.setPrototypeOf({ ...omitted }, { get [key]() { return getter(); } })],
+      [`${key}/inherited-ordinary-getter`, Object.setPrototypeOf({ ...omitted }, { get [key]() { onGetter(); return ordinary[key]; } })],
+      [`${key}/own-getter`, Object.defineProperty({ ...omitted }, key, { enumerable: true, get: getter })],
+      [`${key}/own-getter-undefined`, Object.defineProperty({ ...omitted }, key, { enumerable: true, get() { onGetter(); } })],
+      [`${key}/hidden`, Object.defineProperty({ ...omitted }, key, { value })]
+    ] as const;
+  });
+}
+
+async function assertRejectedEnvelope(backend: Backend, store: ReturnType<Backend['store']>,
+  invalid: CommitProjectionSourceCommitRequest<State>, label: string, baseline: Awaited<ReturnType<typeof read>>, client?: MongoClient) {
+  let commands = 0;
+  const command = () => { commands++; };
+  client?.on('commandStarted', command);
+  try {
+    const result = await store.commitProjectionSourceCommit(invalid);
+    assert.equal(result.status, 'rejected', `${label}: ${JSON.stringify(result)}`);
+    assert.equal(result.category, 'terminal', label);
+    assert.equal(result.retryable, false, label);
+  } finally { client?.off('commandStarted', command); }
+  assert.equal(commands, 0, label);
+  await assertNoReceipt(backend, invalid.commit);
+  assert.deepEqual(await read(backend, invalid.commit.streamId, 'a'), baseline, label);
+}
+
+export async function writeEnvelopeRouting(backend: Backend, mode: 'ordinary' | 'versioned' | 'proxy' | 'proxy-ordinary-fields', client?: MongoClient) {
+  const source = randomUUID();
+  const proof = evidence(orderId, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 });
+  const seeded = historyRequest(source, proof);
+  const { additionalWrites, joinMembershipFences, joinSeedVersion: _version, ...ordinary } = seeded;
+  const [append] = additionalWrites!;
+  const [target] = append.targets;
+  const { joinSeeds: _, ...transition } = target!.transitions[0]!;
+  const plainWrites = [{ ...append, targets: [{ ...target!, transitions: [transition] }] }] as const;
+  const fences = [{ ...path, expectedRevision: null, targetDocumentIds: ['a'] }];
+  const ordinaryFields = { additionalWrites: plainWrites, joinMembershipFences: fences };
+  const request: CommitProjectionSourceCommitRequest<State> = mode === 'versioned' ? { ...ordinary, joinSeedVersion: 1, joinMembershipFences: fences }
+    : mode === 'proxy-ordinary-fields' ? { ...ordinary, ...ordinaryFields } : ordinary;
+  let getterReads = 0;
+  const cases = mode === 'ordinary' || mode === 'versioned'
+    ? malformedEnvelopeFields(request, seeded, ordinaryFields, () => { getterReads++; }) : [];
+  const baseline = await read(backend, source, 'a');
+  const store = backend.store();
+  const unversionedSeed: CommitProjectionSourceCommitRequest<State> = { ...ordinary, additionalWrites: [append], joinMembershipFences: joinMembershipFences! };
+  const wrongRoute = mode === 'ordinary' ? unversionedSeed
+    : mode === 'versioned' ? new Proxy(request, {}) : new Proxy(unversionedSeed, {});
+  for (const [label, invalid] of [...cases, ['seed-metadata-in-wrong-route', wrongRoute] as const]) {
+    await assertRejectedEnvelope(backend, store, invalid, label, baseline, client);
+  }
+  assert.equal(getterReads, 0);
+  const result = await store.commitProjectionSourceCommit(mode.startsWith('proxy') ? new Proxy<typeof request>(request, {
+    getOwnPropertyDescriptor: Reflect.getOwnPropertyDescriptor, getPrototypeOf: Reflect.getPrototypeOf, get: Reflect.get
+  }) : request);
+  assert.equal(result.status, 'committed', JSON.stringify(result));
+  const saved = await read(backend, source, 'a');
+  assert.equal(saved.progress, 0);
+  assert.equal(saved.states[0]?.total, 25);
+  assert.equal(saved.row.seeds, undefined);
+  assert.deepEqual(saved.row.targetDocumentIds, request === ordinary ? [] : ['a']);
+  const receipts = await backend.history();
+  assert.deepEqual(receipts.map((receipt) => receipt.targets[0]?.transitions[0]), mode === 'proxy-ordinary-fields' ? [transition] : []);
+  console.log(JSON.stringify({ scenario: 'raw-write-envelope-routing', mode, rejected: cases.length + 1, getterReads,
+    rejectedMongoCommands: client ? 0 : undefined, committed: result.status }));
 }
 
 function checkDecoderLimits(receipt: NonNullable<Awaited<ReturnType<Backend['history']>>[number]>, proof: JoinSeedProvenance) {

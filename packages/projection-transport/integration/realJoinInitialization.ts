@@ -28,7 +28,7 @@ import { seedDiscoveryProgress } from './joinSeedDiscoveryProgress';
 import { seedHandlerOrdering } from './joinSeedHandlerOrdering';
 import { seedSiblingOrdering } from './joinSeedSiblingOrdering';
 import {
-  inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership, seedWriteMetadataBoundary
+  inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership, seedWriteMetadataBoundary, writeEnvelopeRouting
 } from './joinSeedReviewBoundaries';
 
 function memory<TState = State>(): Backend<TState> {
@@ -68,6 +68,9 @@ async function allCases(backend: () => Backend, client?: MongoClient) {
   await seedHistoryOwnership(backend());
   for (const versioned of [false, true]) await inheritedSeedHistoryField(backend(), versioned);
   await seedWriteMetadataBoundary(backend());
+  for (const mode of ['ordinary', 'versioned', 'proxy', 'proxy-ordinary-fields'] as const) {
+    await writeEnvelopeRouting(backend(), mode, client);
+  }
   await proven(backend());
   await unknown(backend());
   await failures(backend());

@@ -132,6 +132,10 @@ export interface ProjectionSourceCommitStorePort<TState = unknown> {
    * Callers (including coordinator wrappers) must not mutate the request, supplied snapshot or
    * reachable values in flight. Stores consume them read-only and may take ownership of finalized
    * values for durable storage.
+   *
+   * Native stores expect own enumerable data fields for the optional `joinSeedVersion`,
+   * `additionalWrites` and `joinMembershipFences` envelope fields. Transparent proxies can
+   * forward unversioned requests, but their inspection can execute traps.
    */
   commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>,

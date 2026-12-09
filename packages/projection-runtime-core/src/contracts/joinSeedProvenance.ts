@@ -29,16 +29,16 @@ export function joinSeedDataField<T>(record: object, key: PropertyKey): T | unde
   return ownJoinSeedDataField(record, key)?.value as T | undefined;
 }
 
-function ownJoinSeedDataField(record: object, key: PropertyKey): PropertyDescriptor | undefined {
-  if (!record || typeof record !== 'object' || types.isProxy(record)) throw new InvalidJoinSeedHistory();
+function ownJoinSeedDataField(record: object, key: PropertyKey, inspectOuterProxy = false): PropertyDescriptor | undefined {
+  if (!record || typeof record !== 'object' || (!inspectOuterProxy && types.isProxy(record))) throw new InvalidJoinSeedHistory();
   const field = Object.getOwnPropertyDescriptor(record, key);
   if (field && (!field.enumerable || !('value' in field))) throw new InvalidJoinSeedHistory();
   return field;
 }
 
-/** @internal Inherited metadata is ambiguous, not an omitted field. Do not execute prototype getters or traps. */
-export function readOptionalJoinSeedField(record: object, key: PropertyKey): unknown {
-  const field = ownJoinSeedDataField(record, key);
+/** Inherited metadata is never omission. Only legacy outer envelopes may opt into invoking proxy traps. */
+export function readOptionalJoinSeedField(record: object, key: PropertyKey, inspectOuterProxy = false): unknown {
+  const field = ownJoinSeedDataField(record, key, inspectOuterProxy);
   if (field) return field.value;
   for (let prototype = Object.getPrototypeOf(record); prototype !== null; prototype = Object.getPrototypeOf(prototype)) {
     if (types.isProxy(prototype) || Object.hasOwn(prototype, key)) throw new InvalidJoinSeedHistory();

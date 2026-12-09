@@ -8,7 +8,12 @@ export type {
 } from './types';
 export * from './contracts/joinMembership';
 export * from './joinSeed';
-export * from './contracts/joinSeedProvenance';
+export {
+  type JoinSeedDeployment, type JoinSeedEdge, MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION, InvalidJoinSeedHistory,
+  joinSeedDataField, readTransitionJoinSeeds, isOwnedJoinSeedHistory, hasValidJoinSeedHistory, isJoinSeedIdentity,
+  isJoinSeedPosition, isJoinSeedDataRecord, isJoinSeedDeployment, isJoinSeedProvenance, isJoinSeedHistory,
+  snapshotJoinSeedHistory, freezeJoinSeedProvenance, freezeJoinSeedEdges
+} from './contracts/joinSeedProvenance';
 export { prepareProjectionSeedWrite } from './contracts/projectionSeedWrite';
 export * from './contracts/dispatchBinding';
 export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets } from './joinCandidateRouting';

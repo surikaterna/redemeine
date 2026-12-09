@@ -90,9 +90,13 @@ function snapshotProjectionSeedWrite<T>(request: CommitProjectionSourceCommitReq
   if (hasSealedProjectionSeedWrites(request) || (isSealedProjectionCaptureRequest(request) && request.joinSeedVersion === undefined)) {
     return request;
   }
-  if (readOptionalJoinSeedField(request, 'joinSeedVersion') !== 1) return request;
-  const writes = readOptionalJoinSeedField(request, 'additionalWrites') as typeof request.additionalWrites;
-  const fences = readOptionalJoinSeedField(request, 'joinMembershipFences') as typeof request.joinMembershipFences;
+  const outerProxy = types.isProxy(request);
+  const version = readOptionalJoinSeedField(request, 'joinSeedVersion', outerProxy);
+  // Transparent proxies can still forward ordinary writes; never use one to capture seed metadata.
+  if (outerProxy && version !== undefined) throw new InvalidJoinSeedHistory();
+  const writes = readOptionalJoinSeedField(request, 'additionalWrites', outerProxy) as typeof request.additionalWrites;
+  const fences = readOptionalJoinSeedField(request, 'joinMembershipFences', outerProxy) as typeof request.joinMembershipFences;
+  if (version !== 1) return request;
   const append = writes === undefined ? undefined : snapshotAppend(writes,
     array(data(request, 'finalDocuments')).length, array(data(data(request, 'commit'), 'events')).length);
   const ownedFences = fences === undefined ? undefined : snapshotFences(fences);
