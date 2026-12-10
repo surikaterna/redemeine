@@ -7,6 +7,10 @@ import { definition, orderId, type State, turn } from '../../projection-transpor
 
 const source = (aggregateId: string) => ({ aggregateType: 'Order', aggregateId });
 const scope = { name: 'boards', generation: 'g1' };
+const witnessedRead = {
+  joinedCommitEvidenceCapability: 'read-bound-original-v2',
+  joinedCommitReadId: '00000000-0000-4000-8000-000000000011'
+} as const;
 
 test('only unique required keys grow the validated set in an epoch', () => {
   const initial = source('event');
@@ -56,7 +60,7 @@ test.each([true, false])('moving membership without growing required keys exhaus
     joinMembershipCapability: 'set-v1',
     ...(prepared ? { sourceCommitSnapshotCapability: 'revision-cas-v1' } : {}),
     async loadProjectionSourceCommitSnapshot({ links }) {
-      return { ownRecordSequence: null, targets: [], links: [], joinMemberships: links.map((link) => ({
+      return { ...witnessedRead, ownRecordSequence: null, targets: [], links: [], joinMemberships: links.map((link) => ({
         ...link, revision: ++loads, targetDocumentIds: [`moved-${loads}`]
       })) };
     },
@@ -82,7 +86,7 @@ test('slow ordinary snapshots keep their allowance; extra discovery stops cooper
     async loadProjectionSourceCommitSnapshot({ links, targetDocumentIds }) {
       lengths.push(links.length);
       time += lengths.length === 5 ? 2_000 : 6_000;
-      return { ownRecordSequence: null, links: [],
+      return { ...witnessedRead, ownRecordSequence: null, links: [],
         targets: targetDocumentIds.map((targetDocumentId) => ({ targetDocumentId, state: null, revision: null, sourceProgress: {} })),
         joinMemberships: links.map((link) => ({ ...link, revision: null, targetDocumentIds: [] })) };
     },

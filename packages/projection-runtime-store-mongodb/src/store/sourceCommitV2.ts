@@ -208,10 +208,6 @@ async function persistSingle<TState>(
   }
 }
 
-class RejectedSourceCommit extends Error {
-  constructor(readonly result: CommitProjectionSourceCommitResult) { super('Source commit rejected in transaction.'); }
-}
-
 async function runSourceCommit<TState>(
   request: CommitProjectionSourceCommitRequest<TState>,
   options: MongoProjectionStoreOptions<TState>,
@@ -222,32 +218,41 @@ async function runSourceCommit<TState>(
 ): Promise<CommitProjectionSourceCommitResult> {
   const absences = request.absentCandidateDocumentIds;
   const changesPresence = absences || request.finalDocuments.some(({ expectedRevision }) => expectedRevision === null);
-  const executeFenced: typeof execute = (work) => execute(async (session) => {
+  if (absences && !documentFence) throw new JoinedDocumentFenceError('Joined document presence fencing is not configured.');
+  const checkAbsences = async (session: ClientSession) => {
+    if (absences && !await observedCandidateAbsence(absences, options, session)) throw new Error('projection-v2-occ:joined candidate is no longer absent');
+  };
+  const persistFenced = async (session: ClientSession, prepared: Prepared) => {
     if (changesPresence && documentFence) await acquireJoinedDocumentFence(documentFence, session);
-    if (absences && !documentFence) throw new JoinedDocumentFenceError('Joined document presence fencing is not configured.');
-    if (absences && !await observedCandidateAbsence(absences, options, session)) {
-      throw new Error('projection-v2-occ:joined candidate is no longer absent');
-    }
-    return work(session);
-  });
+    await checkAbsences(session);
+    return persistSourceCommit(request, options, session, prepared, writeId);
+  };
   if (observed?.captures) {
     try {
       const prepared = prepareSourceCommit(request, options, observed.loaded, writeId, observed.captures);
       if (!('writes' in prepared)) return prepared;
       if (canWriteSingle(request, observed.loaded)) return persistSingle(request, options, prepared);
-      return executeFenced((session) => persistSourceCommit(request, options, session, prepared, writeId));
+      return execute((session) => persistFenced(session, prepared));
     } catch (error) {
       if (!(error instanceof MongoReceiptCapacityError || error instanceof MongoReceiptEncodingError)) throw error;
       // The size/shape was computed against the prepared read set. Confirm those fences coherently
       // before treating an intrinsically oversized/invalid receipt as terminal.
     }
   }
-  return executeFenced(async (session) => {
+  return execute(async (session) => {
     const loaded = await readMongoSourceSnapshot(snapshotForCommit(request), options, session);
-    const prepared = observed && !matchesObservedFences(loaded, observed.loaded)
-      ? conflict('projection source snapshot changed') : prepareSourceCommit(request, options, loaded, writeId, observed?.captures);
-    if ('writes' in prepared) return persistSourceCommit(request, options, session, prepared, writeId);
-    if (changesPresence && documentFence) throw new RejectedSourceCommit(prepared);
+    if (observed && !matchesObservedFences(loaded, observed.loaded)) return conflict('projection source snapshot changed');
+    let prepared: Prepared | CommitProjectionSourceCommitResult;
+    try {
+      prepared = prepareSourceCommit(request, options, loaded, writeId, observed?.captures);
+    } catch (error) {
+      if (error instanceof MongoReceiptCapacityError || error instanceof MongoReceiptEncodingError) await checkAbsences(session);
+      throw error;
+    }
+    // Reject invalid receipts without issuing writes. A concurrent change to the presence
+    // fence since this transaction's snapshot forces Mongo to retry before any turn writes.
+    if ('writes' in prepared) return persistFenced(session, prepared);
+    await checkAbsences(session);
     return prepared;
   });
 }
@@ -312,7 +317,7 @@ export async function commitMongoV2<TState>(
       return resolveMembershipReadRejection(request, options, error);
     }
     if (error instanceof ProjectionJoinMembershipValidationError) return terminal(error.message);
-    result = error instanceof RejectedSourceCommit ? error.result : classifyCommitError(request, error);
+    result = classifyCommitError(request, error);
   }
   if (result.status === 'committed' || !request.additionalWrites) return result;
   const applicationId = request.progress.strategy === 'none' ? writeId : undefined;
