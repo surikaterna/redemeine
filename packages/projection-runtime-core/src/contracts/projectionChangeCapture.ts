@@ -1,5 +1,7 @@
 import { types } from 'node:util';
 import { enablePatches, Immer, type Draft } from 'immer';
+import type { JoinSeedProvenance } from '../joinSeed';
+import { freezeJoinSeedEdges, snapshotJoinSeedHistory } from './joinSeedProvenance';
 import { formatProjectionChangePointer } from './projectionChangePatch';
 import type { ProjectionChangePatchOperation, ProjectionChangeTransition } from './projectionChanges';
 import type { ProjectionJsonValue, ProjectionSourceEvent } from './sourceCommit';
@@ -12,6 +14,7 @@ const captures = new WeakMap<ProjectionChangeTransition, {
   before: unknown; after: unknown; creating: boolean; origin: NativeCaptureOrigin | undefined
 }>();
 const sealedRequests = new WeakSet<object>();
+const sealedSeedWrites = new WeakSet<object>();
 const immer = new Immer({ autoFreeze: true });
 const nativeImmer = new Immer({ autoFreeze: false });
 const objectPrototypes = new Set([Object.prototype, Object.getPrototypeOf(structuredClone({})), null]);
@@ -74,7 +77,7 @@ export function ownProjectionState(root: unknown): boolean {
 /** Only an actual Immer execution mints a capture. Native payloads follow the synchronous draft-only contract. */
 export function captureProjectionSourceEvent<T>(
   before: T, event: ProjectionSourceEvent, recipe: (draft: Draft<T>) => void, creating: boolean,
-  native?: NativeCaptureOrigin
+  native?: NativeCaptureOrigin, seedProvenance?: () => readonly JoinSeedProvenance[]
 ): { state: T; transition?: ProjectionChangeTransition } {
   if (!patchesEnabled) {
     enablePatches();
@@ -95,8 +98,10 @@ export function captureProjectionSourceEvent<T>(
     if (!origin && op.op !== 'remove' && !ownProjectionState(op.value)) return { state };
     Object.freeze(op);
   }
+  const seeds = seedProvenance?.();
   const transition = Object.freeze({ eventId: event.eventId, eventIndex: event.eventIndex,
-    changeType: creating ? 'create' : patch.length ? 'update' : 'noop', patch: Object.freeze(patch) } as const);
+    changeType: creating ? 'create' : patch.length ? 'update' : 'noop', patch: Object.freeze(patch),
+    ...(seeds?.length ? { joinSeeds: snapshotJoinSeedHistory(seeds) } : {}) } as const);
   captures.set(transition, { before, after: state, creating, origin });
   return { state, transition };
 }
@@ -125,18 +130,42 @@ function sealProgress(progress: ProjectionSourceCommitProgress): ProjectionSourc
   }))) });
 }
 
+function sealMembershipFences(fences: NonNullable<CommitProjectionSourceCommitRequest['joinMembershipFences']>) {
+  return Object.freeze(Array.from({ length: fences.length }, (_, index) => {
+    const { seeds, ...fence } = fences[index]!;
+    return Object.freeze({ ...fence, targetDocumentIds: Object.freeze([...fence.targetDocumentIds]),
+      ...(seeds ? { seeds: freezeJoinSeedEdges(seeds) } : {}) });
+  }));
+}
+
 /** Seal routing and receipt inputs; no state copies or revalidation of captured payloads. */
 export function sealProjectionCaptureRequest<T>(request: CommitProjectionSourceCommitRequest<T>): CommitProjectionSourceCommitRequest<T> {
-  const append = request.additionalWrites?.[0];
+  const { additionalWrites, joinMembershipFences, absentCandidateDocumentIds, ...rest } = request;
+  const append = additionalWrites?.[0];
   const sequences = new Map<readonly ProjectionChangeTransition[], readonly ProjectionChangeTransition[]>();
+  const capturedLists = request.joinSeedVersion === 1 ? new WeakSet<readonly ProjectionChangeTransition[]>() : undefined;
+  let sealedWrites = capturedLists !== undefined;
   const sequence = (original: readonly ProjectionChangeTransition[]) => {
-    const frozen = sequences.get(original) ?? Object.freeze([...original]);
+    const known = sequences.get(original);
+    if (known) return known;
+    let captured = true;
+    const frozen = Object.freeze(!capturedLists ? [...original] : Array.from(original, (transition) => {
+      captured &&= captures.has(transition);
+      return transition;
+    }));
+    if (captured) capturedLists?.add(frozen);
     sequences.set(original, frozen);
     return frozen;
   };
+  const targets = append && Object.freeze(Array.from({ length: append.targets.length }, (_, index) => {
+    const target = append.targets[index]!;
+    const transitions = sequence(target.transitions);
+    if (sealedWrites && !capturedLists?.has(transitions)) sealedWrites = false;
+    return Object.freeze({ ...target, transitions });
+  }));
   const events = Object.freeze(request.commit.events.map((event) => Object.freeze({ ...event })));
   const sealed = Object.freeze({
-    ...request,
+    ...rest,
     commit: Object.freeze({ ...request.commit, events: events as unknown as typeof request.commit.events }),
     finalDocuments: Object.freeze(request.finalDocuments.map((document) => Object.freeze({
       ...document,
@@ -146,14 +175,19 @@ export function sealProjectionCaptureRequest<T>(request: CommitProjectionSourceC
     }))),
     progress: sealProgress(request.progress),
     stagedLinks: Object.freeze(request.stagedLinks.map((link) => Object.freeze({ ...link }))),
-    ...(request.joinMembershipFences ? { joinMembershipFences: Object.freeze(request.joinMembershipFences.map((fence) =>
-      Object.freeze({ ...fence, targetDocumentIds: Object.freeze([...fence.targetDocumentIds]) }))) } : {}),
-    ...(request.absentCandidateDocumentIds ? { absentCandidateDocumentIds: Object.freeze([...request.absentCandidateDocumentIds]) } : {}),
-    ...(append ? { additionalWrites: Object.freeze([Object.freeze({ ...append, targets: Object.freeze(append.targets.map((target) =>
-      Object.freeze({ ...target, transitions: sequence(target.transitions) }))) })] as const) } : {})
+    ...(joinMembershipFences ? { joinMembershipFences: sealMembershipFences(joinMembershipFences) } : {}),
+    ...(absentCandidateDocumentIds ? { absentCandidateDocumentIds: Object.freeze([...absentCandidateDocumentIds]) } : {}),
+    ...(append && targets ? { additionalWrites: Object.freeze([Object.freeze({ ...append, targets })] as const) }
+      : additionalWrites === undefined ? {} : { additionalWrites })
   });
   sealedRequests.add(sealed);
+  if (sealedWrites && (targets || additionalWrites === undefined)) sealedSeedWrites.add(sealed);
   return sealed;
+}
+
+/** Only sealed containers of authentic, immutable captures can skip the raw history snapshot. */
+export function hasSealedProjectionSeedWrites(request: CommitProjectionSourceCommitRequest): boolean {
+  return sealedSeedWrites.has(request);
 }
 
 export function isSealedProjectionCaptureRequest(request: CommitProjectionSourceCommitRequest): boolean {

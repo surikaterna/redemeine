@@ -28,19 +28,18 @@ import {
   isTransientSourceCommitError,
   isUnknownSourceCommitOutcome,
   MongoChangeAppendValidationError,
+  prepareSourceCommitChange,
   readSourceCommitChange
 } from './sourceCommitChanges';
+import { MongoReceiptCapacityError, MongoReceiptEncodingError } from './sourceCommitReceiptBson';
 import {
   confirmSingleSourceWrite, didWrite, executeBatchedSourceDocuments, executeSourceDocumentWrites, planSourceDocumentWrites, revisionFilter
 } from './sourceCommitDocuments';
-import { linkId, matchesObservedFences, ownId, readMongoSourceSnapshot, type LoadedSourceSnapshot, type NativeSourceSnapshot } from './sourceCommitSnapshot';
+import {
+  linkId, matchesObservedFences, ownId, readMongoSourceSnapshot, validateSourceSnapshot, type LoadedSourceSnapshot, type NativeSourceSnapshot
+} from './sourceCommitSnapshot';
 import { OWN_PROGRESS_INDEX } from './sourceCommitReadiness';
 import { writeMongoMemberships } from './sourceCommitMembership';
-
-const recordsEqual = (left: Readonly<Record<string, number>>, right: Readonly<Record<string, number>>): boolean => {
-  const keys = Object.keys(left);
-  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
-};
 
 const conflict = (reason: string): CommitProjectionSourceCommitResult => ({
   version: 1,
@@ -53,42 +52,6 @@ const conflict = (reason: string): CommitProjectionSourceCommitResult => ({
 const terminal = (reason: string): CommitProjectionSourceCommitResult => ({
   version: 1, status: 'rejected', category: 'terminal', retryable: false, reason
 });
-
-const validateSnapshot = <TState>(
-  request: CommitProjectionSourceCommitRequest<TState>,
-  snapshot: ProjectionSourceCommitSnapshot<TState>
-): string | null => {
-  const documents = new Map(snapshot.targets.map((target) => [target.targetDocumentId, target]));
-  for (const document of request.finalDocuments) {
-    const observed = documents.get(document.targetDocumentId);
-    if (observed?.revision !== document.expectedRevision) {
-      return `document revision conflict for ${document.targetDocumentId}`;
-    }
-    if (document.legacyOriginal && JSON.stringify(observed?.legacyOriginal) !== JSON.stringify(document.legacyOriginal)) {
-      return `legacy document changed before first touch: ${document.targetDocumentId}`;
-    }
-  }
-  const key = (type: string, id: string) => linkId(request.projectionName, request.projectionGeneration, type, id);
-  const links = new Map(snapshot.links.map((link) => [key(link.aggregateType, link.aggregateId), link.revision]));
-  for (const link of request.stagedLinks) {
-    if (links.get(key(link.aggregateType, link.aggregateId)) !== link.expectedRevision) return 'link revision conflict';
-  }
-  const memberships = new Map(snapshot.joinMemberships?.map((row) =>
-    [joinMembershipKey(row.aggregateType, row.aggregateId), row.revision]));
-  for (const row of request.joinMembershipFences ?? []) {
-    if (memberships.get(joinMembershipKey(row.aggregateType, row.aggregateId)) !== row.expectedRevision) return 'join membership revision conflict';
-  }
-  if (request.progress.strategy === 'own_record') {
-    return snapshot.ownRecordSequence === request.progress.source.expectedSequence ? null : 'own-record sequence conflict';
-  }
-  if (request.progress.strategy === 'in_document') {
-    for (const progress of request.progress.targets) {
-      const actual = documents.get(progress.targetDocumentId)?.sourceProgress ?? {};
-      if (!recordsEqual(actual, progress.expected)) return `in-document progress conflict for ${progress.targetDocumentId}`;
-    }
-  }
-  return null;
-};
 
 const writeLinks = async <TState>(
   request: CommitProjectionSourceCommitRequest<TState>,
@@ -152,6 +115,7 @@ export const snapshotForCommit = <TState>(request: CommitProjectionSourceCommitR
   targetDocumentIds: request.finalDocuments.map((entry) => entry.targetDocumentId),
   links: (request.joinMembershipFences ?? request.stagedLinks).map(({ aggregateType, aggregateId }) => ({ aggregateType, aggregateId })),
   ...(request.joinMembershipFences ? { joinMembership: 'set-v1' } : {}),
+  ...(request.joinSeedVersion ? { joinSeedVersion: request.joinSeedVersion } : {}),
   progressStrategy: request.progress.strategy,
   ...(request.progress.strategy === 'own_record' ? { sourceId: request.progress.source.sourceId } : {})
 });
@@ -163,6 +127,7 @@ const lacksLegacyOriginal = <TState>(request: CommitProjectionSourceCommitReques
 
 type Prepared = {
   writes: ReturnType<typeof planSourceDocumentWrites>;
+  receipt: ReturnType<typeof prepareSourceCommitChange>;
 };
 
 type ObservedSourceCommit<T> = {
@@ -182,17 +147,27 @@ function prepareSourceCommit<TState>(
   const historyFailure = projectionChangesHistoryFailure(request, snapshot);
   if (historyFailure) return terminal(historyFailure);
   if (lacksLegacyOriginal(request, snapshot)) return terminal('Legacy document first touch requires original state CAS.');
-  const failure = validateSnapshot(request, snapshot);
+  const failure = validateSourceSnapshot(request, snapshot);
   if (failure) return failure.startsWith('legacy document changed') ? terminal(failure) : conflict(failure);
   const { verified, failure: invalidChange } = checkProjectionSourceCommitState(request, snapshot, captures !== undefined, captures);
   if (invalidChange) return terminal(invalidChange);
-  return { writes: planSourceDocumentWrites(request, loaded, verified, writeId, captures !== undefined, options.now ?? (() => new Date().toISOString())) };
+  const receipt = request.additionalWrites ? prepareSourceCommitChange(request, predictCommitted(request), writeId) : undefined;
+  return { receipt, writes: planSourceDocumentWrites(request, loaded, verified, writeId, captures !== undefined, options.now ?? (() => new Date().toISOString())) };
 }
 
 function committed(
   request: CommitProjectionSourceCommitRequest, documentRevisions: Record<string, number>, linkRevisions: Record<string, number> = {}
 ): CommitProjectionSourceCommitCommitted {
   return { version: 1, status: 'committed', commitSequence: request.commit.commitSequence, documentRevisions, linkRevisions, progress: request.progress };
+}
+
+function predictCommitted(request: CommitProjectionSourceCommitRequest): CommitProjectionSourceCommitCommitted {
+  const documents = request.finalDocuments.map(({ targetDocumentId, expectedRevision }) => [targetDocumentId, (expectedRevision ?? 0) + 1]);
+  const links = (request.joinMembershipFences ?? request.stagedLinks).map(({ aggregateType, aggregateId, expectedRevision }) => [
+    request.joinMembershipFences ? joinMembershipKey(aggregateType, aggregateId) : `${aggregateType}:${aggregateId}`,
+    (expectedRevision ?? 0) + 1
+  ]);
+  return committed(request, Object.fromEntries(documents), Object.fromEntries(links));
 }
 
 async function persistSourceCommit<TState>(
@@ -207,7 +182,7 @@ async function persistSourceCommit<TState>(
     if (setMode && duplicateOnIndex(error, OWN_PROGRESS_INDEX)) throw new Error('projection-v2-occ:own-record', { cause: error });
     throw error;
   });
-  return appendSourceCommitChange(request, committed(request, documentRevisions, linkRevisions), options.changeCollection, session, writeId);
+  return appendSourceCommitChange(prepared.receipt, committed(request, documentRevisions, linkRevisions), options.changeCollection, session);
 }
 
 function canWriteSingle<TState>(request: CommitProjectionSourceCommitRequest<TState>, proof: NativeSourceSnapshot<TState>): boolean {
@@ -256,15 +231,21 @@ async function runSourceCommit<TState>(
     return work(session);
   });
   if (observed?.captures) {
-    const prepared = prepareSourceCommit(request, options, observed.loaded, writeId, observed.captures);
-    if (!('writes' in prepared)) return prepared;
-    if (canWriteSingle(request, observed.loaded)) return persistSingle(request, options, prepared);
-    return executeFenced((session) => persistSourceCommit(request, options, session, prepared, writeId));
+    try {
+      const prepared = prepareSourceCommit(request, options, observed.loaded, writeId, observed.captures);
+      if (!('writes' in prepared)) return prepared;
+      if (canWriteSingle(request, observed.loaded)) return persistSingle(request, options, prepared);
+      return executeFenced((session) => persistSourceCommit(request, options, session, prepared, writeId));
+    } catch (error) {
+      if (!(error instanceof MongoReceiptCapacityError || error instanceof MongoReceiptEncodingError)) throw error;
+      // The size/shape was computed against the prepared read set. Confirm those fences coherently
+      // before treating an intrinsically oversized/invalid receipt as terminal.
+    }
   }
   return executeFenced(async (session) => {
     const loaded = await readMongoSourceSnapshot(snapshotForCommit(request), options, session);
     const prepared = observed && !matchesObservedFences(loaded, observed.loaded)
-      ? conflict('projection source snapshot changed') : prepareSourceCommit(request, options, loaded, writeId);
+      ? conflict('projection source snapshot changed') : prepareSourceCommit(request, options, loaded, writeId, observed?.captures);
     if ('writes' in prepared) return persistSourceCommit(request, options, session, prepared, writeId);
     if (changesPresence && documentFence) throw new RejectedSourceCommit(prepared);
     return prepared;
@@ -293,6 +274,7 @@ function classifyCommitError(request: CommitProjectionSourceCommitRequest, error
     return { version: 1, status: 'rejected', category: 'transient', retryable: true, reason: 'transient MongoDB source transaction failure' };
   }
   if (error instanceof MongoChangeAppendValidationError) return terminal(error.message);
+  if (error instanceof MongoReceiptCapacityError || error instanceof MongoReceiptEncodingError) return terminal(error.message);
   if (error instanceof Error && error.message.startsWith('Detected legacy writer after first touch:')) return terminal(error.message);
   if (error instanceof Error && error.message === 'projection-v2-occ:projection_changes') return conflict(error.message);
   if (error instanceof JoinedDocumentFenceError) return terminal(error.message);

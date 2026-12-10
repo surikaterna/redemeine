@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  isCanonicalProjectionUuid, JoinTurnBudget, joinMembershipKey, projectionUuidToBase64Url22,
+  isCanonicalProjectionUuid, JoinTurnBudget, joinMembershipKey, projectionUuidToBase64Url22, registerNativeProjectionCaptureSnapshot,
   type CommitProjectionSourceCommitRequest, type LoadProjectionSourceCommitSnapshotRequest,
   type ProjectionJoinMembership, type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
@@ -9,6 +9,7 @@ import type { ClientSession, FindOptions } from 'mongodb';
 import type { MongoProjectionStoreOptions, ProjectionDocumentRecord } from '../types';
 import { readSnapshotChangeReceipt } from './sourceCommitChanges';
 import { checkedSourceCommitIds, readMongoMemberships, setIdentityCollation, sourceCommitChunks } from './sourceCommitMembership';
+import type { TransactionExecutor } from './transactionExecutor';
 
 const scope = (name: string, generation: string): string => `${name}\u0000${generation}`;
 export const linkId = (name: string, generation: string, type: string, id: string): string =>
@@ -152,6 +153,26 @@ function canCaptureRow<TState>(row: ProjectionDocumentRecord<TState> | null): bo
     && typeof row.updatedAt === 'string' && row.state !== undefined);
 }
 
+export async function loadMongoSourceSnapshot<T>(
+  request: LoadProjectionSourceCommitSnapshotRequest, options: MongoProjectionStoreOptions<T>, transaction: () => TransactionExecutor,
+  snapshots: WeakMap<ProjectionSourceCommitSnapshot<T>, NativeSourceSnapshot<T>>
+): Promise<ProjectionSourceCommitSnapshot<T>> {
+  const receiptWithReadSet = request.changeIdentity && options.changeCollection && !request.prepareSourceCommit
+    && (request.targetDocumentIds.length || request.links.length || request.progressStrategy !== 'none');
+  // Negative candidate reads and membership rows must describe the same database instant.
+  const loaded = request.joinMembership || receiptWithReadSet
+    ? await transaction()((session) => readMongoSourceSnapshot(request, options, session))
+    : await readMongoSourceSnapshot(request, options);
+  if (!request.prepareSourceCommit && !request.joinMembership) return loaded.snapshot;
+  const proof = protectSourceSnapshot(loaded, request);
+  if (proof) snapshots.set(loaded.snapshot, proof);
+  if (proof?.captureEligible) {
+    if (request.joinSeedVersion === 1) loaded.snapshot.joinSeedReadSet = 'revision-cas-v1';
+    registerNativeProjectionCaptureSnapshot(loaded.snapshot);
+  }
+  return loaded.snapshot;
+}
+
 export interface NativeSourceSnapshot<TState> extends LoadedSourceSnapshot<TState> {
   request: LoadProjectionSourceCommitSnapshotRequest;
   captureEligible: boolean;
@@ -194,7 +215,7 @@ export function matchesSourceSnapshot<TState>(request: CommitProjectionSourceCom
   const scope = loaded.request;
   if (request.mode === 'atomic-all-joined-witnessed' && request.joinedCommitReadId !== loaded.snapshot.joinedCommitReadId) return false;
   if (request.projectionName !== scope.projectionName || request.projectionGeneration !== scope.projectionGeneration
-    || Boolean(request.joinMembershipFences) !== Boolean(scope.joinMembership)
+    || Boolean(request.joinMembershipFences) !== Boolean(scope.joinMembership) || request.joinSeedVersion !== scope.joinSeedVersion
     || request.progress.strategy !== scope.progressStrategy
     || (request.progress.strategy === 'own_record' && request.progress.source.sourceId !== scope.sourceId)) return false;
   if (request.additionalWrites && request.progress.strategy !== 'none' && (
@@ -209,4 +230,44 @@ export function matchesSourceSnapshot<TState>(request: CommitProjectionSourceCom
     && request.stagedLinks.every(({ aggregateType, aggregateId }) => links.has(linkId(scope.projectionName, scope.projectionGeneration, aggregateType, aggregateId)))
     && (request.joinMembershipFences ?? []).every((row) =>
       memberships.get(joinMembershipKey(row.aggregateType, row.aggregateId)) === row.expectedRevision);
+}
+
+const recordsEqual = (left: Readonly<Record<string, number>>, right: Readonly<Record<string, number>>): boolean => {
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
+};
+
+export function validateSourceSnapshot<TState>(
+  request: CommitProjectionSourceCommitRequest<TState>, snapshot: ProjectionSourceCommitSnapshot<TState>
+): string | null {
+  const documents = new Map(snapshot.targets.map((target) => [target.targetDocumentId, target]));
+  for (const document of request.finalDocuments) {
+    const observed = documents.get(document.targetDocumentId);
+    if (observed?.revision !== document.expectedRevision) {
+      return `document revision conflict for ${document.targetDocumentId}`;
+    }
+    if (document.legacyOriginal && JSON.stringify(observed?.legacyOriginal) !== JSON.stringify(document.legacyOriginal)) {
+      return `legacy document changed before first touch: ${document.targetDocumentId}`;
+    }
+  }
+  const key = (type: string, id: string) => linkId(request.projectionName, request.projectionGeneration, type, id);
+  const links = new Map(snapshot.links.map((link) => [key(link.aggregateType, link.aggregateId), link.revision]));
+  for (const link of request.stagedLinks) {
+    if (links.get(key(link.aggregateType, link.aggregateId)) !== link.expectedRevision) return 'link revision conflict';
+  }
+  const memberships = new Map(snapshot.joinMemberships?.map((row) =>
+    [joinMembershipKey(row.aggregateType, row.aggregateId), row.revision]));
+  for (const row of request.joinMembershipFences ?? []) {
+    if (memberships.get(joinMembershipKey(row.aggregateType, row.aggregateId)) !== row.expectedRevision) return 'join membership revision conflict';
+  }
+  if (request.progress.strategy === 'own_record') {
+    return snapshot.ownRecordSequence === request.progress.source.expectedSequence ? null : 'own-record sequence conflict';
+  }
+  if (request.progress.strategy === 'in_document') {
+    for (const progress of request.progress.targets) {
+      const actual = documents.get(progress.targetDocumentId)?.sourceProgress ?? {};
+      if (!recordsEqual(actual, progress.expected)) return `in-document progress conflict for ${progress.targetDocumentId}`;
+    }
+  }
+  return null;
 }

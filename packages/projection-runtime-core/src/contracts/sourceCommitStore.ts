@@ -88,6 +88,7 @@ export interface CommitProjectionSourceCommitRequest<TState = unknown> {
   joinMembershipFences?: readonly ProjectionJoinMembershipFence[];
   /** Joined candidates omitted because they were absent; must remain absent through the atomic write. */
   absentCandidateDocumentIds?: readonly string[];
+  joinSeedVersion?: 1;
   progress: ProjectionSourceCommitProgress;
   additionalWrites?: readonly [ProjectionChangesAppend];
   /** Enables strict state diagnostics even for an internally captured request. */
@@ -129,10 +130,22 @@ export interface ProjectionSourceCommitStorePort<TState = unknown> {
   readonly joinMembershipCapability?: 'set-v1' | undefined;
   /** Native set snapshots can derive the target set from memberships and precomputed event targets. */
   readonly joinedSourceCommitSnapshotCapability?: 'membership-targets-v1' | undefined;
+  readonly joinSeedCapability?: 'atomic-join-seed-v1' | undefined;
   loadProjectionSourceCommitSnapshot(
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>>;
-  /** Witnessed mode requires the exact original snapshot; omission must never select raw commit behavior. */
+  /**
+   * Witnessed mode requires the exact original snapshot; omission must never select raw commit behavior.
+   *
+   * Inputs are borrowed until the promise settles, not a call-time snapshot.
+   * Callers (including coordinator wrappers) must not mutate the request, supplied snapshot or
+   * reachable values in flight. Stores consume them read-only and may take ownership of finalized
+   * values for durable storage.
+   *
+   * Native stores expect own enumerable data fields for the optional `joinSeedVersion`,
+   * `additionalWrites` and `joinMembershipFences` envelope fields. Transparent proxies can
+   * forward unversioned requests, but their inspection can execute traps.
+   */
   commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>,
     snapshot?: ProjectionSourceCommitSnapshot<TState>
@@ -142,7 +155,9 @@ export interface ProjectionSourceCommitStorePort<TState = unknown> {
 export function validateCommitProjectionSourceCommitRelationships<TState>(
   request: CommitProjectionSourceCommitRequest<TState>
 ): string | null {
-  const allowed = ['version', 'mode', 'projectionName', 'projectionGeneration', 'commit', 'finalDocuments', 'stagedLinks', 'progress', 'additionalWrites', 'validateStateChanges', 'joinMembershipFences', 'absentCandidateDocumentIds', 'joinedCommitReadId'];
+  const allowed = ['version', 'mode', 'projectionName', 'projectionGeneration', 'commit', 'finalDocuments', 'stagedLinks',
+    'progress', 'additionalWrites', 'validateStateChanges', 'joinMembershipFences', 'absentCandidateDocumentIds',
+    'joinedCommitReadId', 'joinSeedVersion'];
   if (Object.keys(request).some((key) => !allowed.includes(key))) return 'unsupported source commit request fields';
   if (request.mode !== 'atomic-all' && request.mode !== 'atomic-all-joined-witnessed') return 'unsupported source commit mode';
   if (request.mode === 'atomic-all-joined-witnessed') {
@@ -150,6 +165,8 @@ export function validateCommitProjectionSourceCommitRelationships<TState>(
     if (!isCanonicalProjectionUuid(request.joinedCommitReadId)) return 'Witnessed commits require an original read identity.';
   } else if (request.joinedCommitReadId !== undefined) return 'Read identity requires witnessed commit mode.';
   if (request.validateStateChanges !== undefined && request.validateStateChanges !== true) return 'invalid state validation flag';
+  if (request.joinSeedVersion !== undefined && (request.joinSeedVersion !== 1 || !request.joinMembershipFences
+    || request.progress.strategy !== 'own_record')) return 'Join initialization requires own_record and membership fences.';
   if (request.joinMembershipFences !== undefined) {
     if (request.stagedLinks.length || request.progress.strategy === 'in_document') return 'Join membership sets cannot use scalar links or in_document.';
     try {
@@ -159,7 +176,7 @@ export function validateCommitProjectionSourceCommitRelationships<TState>(
     } catch (error) {
       return error instanceof Error ? error.message : 'Invalid joined identifier.';
     }
-    const invalid = validateJoinMembershipFences(request.joinMembershipFences, request);
+    const invalid = validateJoinMembershipFences(request.joinMembershipFences, request, request.joinSeedVersion === 1);
     if (invalid) return invalid;
   }
   const malformedAppend = validateCandidateAbsences(request) ?? validateProjectionChangesAppend(request);
@@ -226,6 +243,7 @@ export interface LoadProjectionSourceCommitSnapshotRequest {
   targetDocumentIds: readonly string[];
   links: readonly { aggregateType: string; aggregateId: string }[];
   joinMembership?: 'set-v1';
+  joinSeedVersion?: 1;
   progressStrategy: ProjectionSourceCommitProgress['strategy'];
   sourceId?: string;
   /** Canonical receipt lookup for reliable dedupe strategies, independent of scalar progress. */
@@ -248,4 +266,6 @@ export interface ProjectionSourceCommitSnapshot<TState = unknown> {
   readonly joinedCommitReadId?: string;
   ownRecordSequence: number | null;
   changeReceipt?: ProjectionChangesReceiptStatus;
+  /** Native prepared observation whose complete write set can be fenced by this store. */
+  joinSeedReadSet?: 'revision-cas-v1';
 }

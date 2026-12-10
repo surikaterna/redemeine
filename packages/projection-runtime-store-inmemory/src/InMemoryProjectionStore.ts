@@ -10,6 +10,7 @@ import type {
   ProjectionStoreAtomicManyResult,
   ProjectionStoreCommitAtomicManyRequest
 } from '@redemeine/projection-runtime-core';
+import { prepareProjectionSeedWrite } from '@redemeine/projection-runtime-core';
 import { executeCommitAtomicMany } from './internal/commitAtomicMany';
 import { matchesJoinedCommit, observeJoinedCommit, type JoinedCommitEvidence } from './internal/joinedCommitEvidence';
 import type { StoredDocument } from './internal/storedDocument';
@@ -30,6 +31,7 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
   readonly projectionChangesCapability = 'atomic-turn-receipts-v1' as const;
   readonly sourceCommitSnapshotCapability = 'revision-cas-v1' as const;
   readonly joinMembershipCapability = 'set-v1' as const;
+  readonly joinSeedCapability = 'atomic-join-seed-v1' as const;
   private documents = new Map<string, StoredDocument<TState>>();
   private links = new Map<string, string>();
   private dedupe = new Map<string, Checkpoint>();
@@ -77,12 +79,16 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
   async loadProjectionSourceCommitSnapshot(
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>> {
+    if (request.joinSeedVersion !== undefined && (request.joinSeedVersion !== 1 || !request.joinMembership)) {
+      throw new Error('Invalid join initialization snapshot request.');
+    }
     const snapshot = loadV2Snapshot(request, this.documents, this.v2);
     if (!request.joinMembership) return snapshot;
     const evidence = observeJoinedCommit(request, snapshot, this.documents);
     snapshot.joinedCommitEvidenceCapability = 'read-bound-original-v2';
     Object.defineProperty(snapshot, 'joinedCommitReadId', { value: evidence.readId, enumerable: true });
     this.joinedEvidence.set(snapshot, evidence);
+    if (evidence.seedReadSet) snapshot.joinSeedReadSet = 'revision-cas-v1';
     return snapshot;
   }
 
@@ -90,12 +96,18 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
     request: CommitProjectionSourceCommitRequest<TState>,
     snapshot?: ProjectionSourceCommitSnapshot<TState>
   ): Promise<CommitProjectionSourceCommitResult> {
+    const prepared = prepareProjectionSeedWrite(request);
+    if (typeof prepared === 'string') return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: prepared };
+    request = prepared;
     const witnessed = request.mode === 'atomic-all-joined-witnessed';
-    const original = witnessed && snapshot ? this.joinedEvidence.get(snapshot) : undefined;
+    const original = snapshot ? this.joinedEvidence.get(snapshot) : undefined;
     if (witnessed && (!original || !matchesJoinedCommit(request, original))) {
       return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: 'Joined commit requires the original snapshot from this store.' };
     }
-    const unchanged = original && (() => request.finalDocuments.every(({ targetDocumentId: id }) => original.targets.get(id) === this.documents.get(id)));
+    const unchanged = original && (original.seedReadSet
+      ? () => [...original.targets].every(([id, document]) => document === this.documents.get(id))
+      : witnessed ? () => request.finalDocuments.every(({ targetDocumentId: id }) => original.targets.get(id) === this.documents.get(id))
+        : undefined);
     const execution = commitV2(request, this.documents, this.v2, witnessed ? original?.scope.prepareSourceCommit : snapshot !== undefined, unchanged);
     if (!execution.documents || !execution.state) return execution.result;
     this.documents = execution.documents;

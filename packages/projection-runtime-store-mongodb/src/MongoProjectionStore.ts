@@ -7,7 +7,7 @@ import type {
   ProjectionUuidBase64Url22
 } from '@redemeine/projection-runtime-core';
 import {
-  matchNativeProjectionCaptures, registerNativeProjectionCaptureSnapshot, validateCommitProjectionSourceCommitRelationships
+  matchNativeProjectionCaptures, prepareProjectionSeedWrite, validateCommitProjectionSourceCommitRelationships
 } from '@redemeine/projection-runtime-core';
 import { BSON, type ClientSession, type TransactionOptions, type UpdateOptions } from 'mongodb';
 import type { Checkpoint, IProjectionStore, ProjectionStoreAtomicManyResult, ProjectionStoreCommitAtomicManyRequest } from './contracts';
@@ -19,7 +19,7 @@ import { isUnknownSourceCommitOutcome, readSourceCommitChange } from './store/so
 import { ensureSourceCommitStoreReady } from './store/sourceCommitReadiness';
 import { reconcileSetSourceCommit } from './store/sourceCommitReconciliation';
 import { commitMongoV2, snapshotForCommit } from './store/sourceCommitV2';
-import { matchesSourceSnapshot, protectSourceSnapshot, readMongoSourceSnapshot, type NativeSourceSnapshot } from './store/sourceCommitSnapshot';
+import { loadMongoSourceSnapshot, matchesSourceSnapshot, readMongoSourceSnapshot, type NativeSourceSnapshot } from './store/sourceCommitSnapshot';
 import { createTransactionExecutor, type TransactionExecutor } from './store/transactionExecutor';
 import { withSession } from './store/withSession';
 import type { MongoPatchPlanTelemetryEvent, MongoProjectionStoreOptions } from './types';
@@ -64,6 +64,10 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
 
   get joinedSourceCommitSnapshotCapability(): 'membership-targets-v1' | undefined {
     return this.joinMembershipCapability ? 'membership-targets-v1' : undefined;
+  }
+
+  get joinSeedCapability(): 'atomic-join-seed-v1' | undefined {
+    return this.joinMembershipCapability ? 'atomic-join-seed-v1' : undefined;
   }
 
   async load(documentId: string): Promise<TState | null> {
@@ -119,25 +123,11 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
 
   async loadProjectionSourceCommitSnapshot(request: LoadProjectionSourceCommitSnapshotRequest): Promise<ProjectionSourceCommitSnapshot<TState>> {
     if (request.joinMembership && !this.joinMembershipCapability) throw new Error('Join membership sets are not configured.');
+    if (request.joinSeedVersion !== undefined && (request.joinSeedVersion !== 1 || !request.joinMembership || !this.joinSeedCapability)) {
+      throw new Error('Join initialization is not configured.');
+    }
     await this.initializeProjectionSourceCommitStore();
-    // Negative candidate reads and membership rows must describe the same database instant.
-    const read = () => request.joinMembership
-      ? this.createTransactionExecutor()((session) => readMongoSourceSnapshot(request, this.options, session))
-      : readMongoSourceSnapshot(request, this.options);
-    if (request.prepareSourceCommit || request.joinMembership) {
-      const loaded = await read();
-      const proof = protectSourceSnapshot(loaded, request);
-      if (proof) this.sourceSnapshots.set(loaded.snapshot, proof);
-      if (proof?.captureEligible) registerNativeProjectionCaptureSnapshot(loaded.snapshot);
-      return loaded.snapshot;
-    }
-    if (request.changeIdentity && this.options.changeCollection) {
-      if (!request.targetDocumentIds.length && !request.links.length && request.progressStrategy === 'none') {
-        return (await readMongoSourceSnapshot(request, this.options)).snapshot;
-      }
-      return this.createTransactionExecutor()(async (session) => (await readMongoSourceSnapshot(request, this.options, session)).snapshot);
-    }
-    return (await readMongoSourceSnapshot(request, this.options)).snapshot;
+    return loadMongoSourceSnapshot(request, this.options, () => this.createTransactionExecutor(), this.sourceSnapshots);
   }
 
   async initializeProjectionSourceCommitStore(): Promise<void> {
@@ -148,6 +138,9 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   async commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>, snapshot?: ProjectionSourceCommitSnapshot<TState>
   ): Promise<CommitProjectionSourceCommitResult> {
+    const prepared = prepareProjectionSeedWrite(request);
+    if (typeof prepared === 'string') return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: prepared };
+    request = prepared;
     const malformed = validateCommitProjectionSourceCommitRelationships(request)
       ?? (request.joinMembershipFences && !this.joinMembershipCapability ? 'Join membership sets are not configured.' : null)
       ?? (this.options.joinMembershipCollection && !this.documentFence && request.finalDocuments.some(({ expectedRevision }) => expectedRevision === null)

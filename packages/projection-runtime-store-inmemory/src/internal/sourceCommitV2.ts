@@ -5,8 +5,7 @@ import type {
   CommitProjectionSourceCommitRequest,
   CommitProjectionSourceCommitResult,
   LoadProjectionSourceCommitSnapshotRequest,
-  ProjectionSourceCommitSnapshot,
-  ProjectionJoinMembership,
+  ProjectionSourceCommitSnapshot, ProjectionJoinMembership,
   ProjectionUuidBase64Url22
 } from '@redemeine/projection-runtime-core';
 import {
@@ -17,11 +16,8 @@ import {
   projectionChangesResumeToken,
   validateCommitProjectionSourceCommitRelationships,
   checkProjectionSourceCommitState,
-  chargeJoinMembershipSnapshotTargets,
-  checkedJoinMembershipKey,
-  JoinTurnBudget,
-  joinMembershipKey,
-  measureJoinTargetSet,
+  freezeJoinSeedEdges, chargeJoinMembershipSnapshotTargets, checkedJoinMembershipKey, JoinTurnBudget,
+  joinMembershipKey, measureJoinTargetSet,
   ownProjectionState
 } from '@redemeine/projection-runtime-core';
 import type { StoredDocument } from './storedDocument';
@@ -107,8 +103,9 @@ const validateDocuments = <TState>(request: CommitProjectionSourceCommitRequest<
 
 const validateLinks = <TState>(request: CommitProjectionSourceCommitRequest<TState>, state: V2State): string | null => {
   for (const fence of request.joinMembershipFences ?? []) {
-    const revision = state.memberships.get(scopedMembershipKey(request, fence))?.revision ?? null;
-    if (revision !== fence.expectedRevision) return 'join membership revision conflict';
+    const row = state.memberships.get(scopedMembershipKey(request, fence));
+    if (!request.joinSeedVersion && row?.seeds) return 'join membership capability conflict';
+    if ((row?.revision ?? null) !== fence.expectedRevision) return 'join membership revision conflict';
   }
   const keys = new Set<string>();
   for (const link of request.stagedLinks) {
@@ -144,10 +141,12 @@ function loadMemberships(request: LoadProjectionSourceCommitSnapshotRequest, sta
     const key = checkedJoinMembershipKey(request.projectionName, request.projectionGeneration, aggregateType, aggregateId);
     keys.add(key);
     const row = state.memberships.get(key) ?? { aggregateType, aggregateId, revision: null, targetDocumentIds: [] };
+    if (row.seeds && request.joinSeedVersion !== 1) throw new Error('Join seed provenance requires initialized membership reads.');
     chargeJoinMembershipSnapshotTargets(results, row.targetDocumentIds.length, measureJoinTargetSet(row.targetDocumentIds));
     return row;
   });
-  return rows.map((row) => ({ ...row, targetDocumentIds: [...row.targetDocumentIds] }));
+  return rows.map((row) => ({ ...row, targetDocumentIds: [...row.targetDocumentIds],
+    ...(row.seeds ? { seeds: freezeJoinSeedEdges(row.seeds) } : {}) }));
 }
 
 export const loadV2Snapshot = <TState>(
@@ -236,10 +235,11 @@ const applyDocuments = <TState>(
 
 const applyLinks = <TState>(request: CommitProjectionSourceCommitRequest<TState>, state: V2State): Record<string, number> => {
   const revisions: Record<string, number> = {};
-  for (const { aggregateType, aggregateId, targetDocumentIds, expectedRevision } of request.joinMembershipFences ?? []) {
+  for (const { aggregateType, aggregateId, targetDocumentIds, expectedRevision, seeds } of request.joinMembershipFences ?? []) {
     const source = { aggregateType, aggregateId };
     const revision = (expectedRevision ?? 0) + 1;
-    state.memberships.set(scopedMembershipKey(request, source), { ...source, revision, targetDocumentIds: [...targetDocumentIds] });
+    state.memberships.set(scopedMembershipKey(request, source), { ...source, revision, targetDocumentIds: [...targetDocumentIds],
+      ...(seeds ? { seeds: freezeJoinSeedEdges(seeds) } : {}) });
     revisions[joinMembershipKey(aggregateType, aggregateId)] = revision;
   }
   for (const link of request.stagedLinks) {
