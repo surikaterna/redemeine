@@ -25,6 +25,26 @@ import type { MongoPatchPlanTelemetryEvent, MongoProjectionStoreOptions } from '
 
 const defaultNow = (): string => new Date().toISOString();
 
+function joinedSaveUpdate<TState>(state: TState, checkpoint: Checkpoint, updatedAt: string) {
+  const afterFirstTouch = (value: Checkpoint | string | boolean) => ({
+    $cond: [{ $eq: [{ $type: '$v2Revision' }, 'missing'] }, '$$REMOVE', { $literal: value }]
+  });
+  return [
+    {
+      $set: {
+        state: { $literal: state },
+        checkpoint: { $literal: checkpoint },
+        updatedAt: { $literal: updatedAt },
+        // The token fences every save; only a revisioned row has been touched by source commits.
+        v2WriteId: { $literal: randomUUID() },
+        v2ObservedUpdatedAt: afterFirstTouch(updatedAt),
+        v2LegacyCheckpoint: afterFirstTouch(checkpoint),
+        v2LegacyCheckpointPresent: afterFirstTouch(true)
+      }
+    }
+  ];
+}
+
 /** Mongo-backed projection store adapter with transaction-backed atomicity. */
 export class MongoProjectionStore<TState = unknown> implements IProjectionStore<TState> {
   private readonly now: () => string;
@@ -77,14 +97,9 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   async save(documentId: string, state: TState, checkpoint: Checkpoint): Promise<void> {
     const updatedAt = this.now();
     const joined = Boolean(this.options.joinMembershipCollection);
-    const write = (session?: ClientSession) => this.options.collection.updateOne({ _id: documentId }, {
-      $set: {
-        state, checkpoint, updatedAt,
-        // A save preserves the source revision, but always invalidates earlier joined reads.
-        ...(joined ? { v2WriteId: randomUUID(), v2ObservedUpdatedAt: updatedAt,
-          v2LegacyCheckpoint: checkpoint, v2LegacyCheckpointPresent: true } : {})
-      }
-    }, { upsert: true, ...(session ? { session } : {}) });
+    const update = joined ? joinedSaveUpdate(state, checkpoint, updatedAt) : { $set: { state, checkpoint, updatedAt } };
+    const write = (session?: ClientSession) =>
+      this.options.collection.updateOne({ _id: documentId }, update, { upsert: true, ...(session ? { session } : {}) });
     await (joined ? this.createTransactionExecutor(true)(write) : write());
   }
 

@@ -18,14 +18,14 @@ function signal() {
   return { promise, resolve };
 }
 
-function fixture(db: Db, mongoClient: MongoClient, scope: string) {
-  const views = db.collection<ProjectionDocumentRecord<State>>(`${scope}_views`);
+function fixture<TState = State>(db: Db, mongoClient: MongoClient, scope: string) {
+  const views = db.collection<ProjectionDocumentRecord<TState>>(`${scope}_views`);
   const options = {
     collection: views, linkCollection: db.collection(`${scope}_scalar`), changeCollection: db.collection(`${scope}_changes`),
     joinMembershipCollection: db.collection(`${scope}_members`), dedupeCollection: db.collection(`${scope}_progress`),
     mongoClient, now: () => now
-  } satisfies MongoProjectionStoreOptions<State>;
-  return { options, views, store: new MongoProjectionStore<State>(options) };
+  } satisfies MongoProjectionStoreOptions<TState>;
+  return { options, views, store: new MongoProjectionStore<TState>(options) };
 }
 
 function request(name: string, order: string, created: string, absent: string): Request {
@@ -158,7 +158,7 @@ function blockAfterCandidateRead(options: MongoProjectionStoreOptions<State>) {
   return { store: new MongoProjectionStore({ ...options, collection: proxy }), checked: checked.promise, resume: resume.resolve };
 }
 
-async function observeSkewRace(ctx: ReturnType<typeof fixture>, client: MongoClient, a: Request, b: Request, recording: boolean) {
+async function observeSkewRace(ctx: ReturnType<typeof fixture<State>>, client: MongoClient, a: Request, b: Request, recording: boolean) {
   const first = blockAfterCandidateRead(ctx.options);
   await first.store.initializeProjectionSourceCommitStore();
   const aView = await load(first.store, a, ['A', 'B'], recording);
@@ -360,6 +360,65 @@ function bindSaveTurn(plan: Request, snapshot: ProjectionSourceCommitSnapshot<St
       finalDocument: { visits: target.state.visits + 1 } }] };
 }
 
+function assertUnversionedSave(row: ProjectionDocumentRecord<State> | null) {
+  assert(row);
+  for (const field of ['v2Revision', 'v2ObservedUpdatedAt', 'v2LegacyCheckpoint', 'v2LegacyCheckpointPresent']) {
+    assert(!Object.hasOwn(row, field), `unversioned row must not have ${field}`);
+  }
+}
+
+async function checkPostAdoptionGuard(ctx: ReturnType<typeof fixture<State>>, plan: Request) {
+  const { options, store, views } = ctx;
+  const updatedAt = '2026-12-03T00:00:00.000Z';
+  const checkpoint = { sequence: 5 };
+  await new MongoProjectionStore({ ...options, now: () => updatedAt }).save('A', { visits: 50 }, checkpoint);
+  const saved = await views.findOne({ _id: 'A' });
+  assert(saved);
+  assert.equal(saved.v2Revision, 1, 'saving preserves the joined revision');
+  assert.deepEqual([saved.v2ObservedUpdatedAt, saved.v2LegacyCheckpoint, saved.v2LegacyCheckpointPresent],
+    [updatedAt, checkpoint, true]);
+  const next = request(plan.projectionName, 'left', 'A', 'B');
+  assert.deepEqual((await load(store, next, ['A'])).targets[0]?.state, { visits: 50 });
+  // An unsupported writer leaves the adopted-row sentinel behind.
+  await views.updateOne({ _id: 'A' }, { $set: { checkpoint: { sequence: 6 } } });
+  await assert.rejects(() => load(store, next, ['A']), /Detected legacy writer after first touch: A/);
+  await views.updateOne({ _id: 'A' }, { $set: { checkpoint, updatedAt: now } });
+  await assert.rejects(() => load(store, next, ['A']), /Detected legacy writer after first touch: A/);
+}
+
+async function checkRefreshedSeedAdoption(db: Db, client: MongoClient) {
+  const { absentCandidateDocumentIds: _, ...plan } = request('refreshed_seed', 'left', 'A', 'B');
+  const ctx = fixture(db, client, plan.projectionName);
+  const { store, options, views } = ctx;
+  await store.save('A', { visits: 1 }, { sequence: 0 });
+  const checkpoint = { sequence: 3 };
+  const refreshed = await store.commitAtomicMany({ mode: 'atomic-all', writes: [{
+    routingKeySource: 'Order:left', documents: [{ mode: 'full', documentId: 'A', fullDocument: { visits: 42 }, checkpoint }],
+    dedupe: { upserts: [] }
+  }] });
+  assert.equal(refreshed.status, 'committed', JSON.stringify(refreshed));
+  const snapshot = await load(store, plan, ['A']);
+  assertUnversionedSave(await views.findOne({ _id: 'A' }));
+  assert.deepEqual(snapshot.targets[0]?.legacyOriginal, { state: { visits: 42 }, checkpoint, updatedAt: now });
+  assert.equal((await store.commitProjectionSourceCommit(bindSaveTurn(plan, snapshot), snapshot)).status, 'committed');
+  const adopted = await views.findOne({ _id: 'A' });
+  assert.deepEqual(adopted?.state, { visits: 43 });
+  assert.equal(adopted?.v2Revision, 1);
+  assert.equal((await options.dedupeCollection.findOne({ sourceId: plan.commit.streamId }))?.commitSequence, 4);
+  await checkPostAdoptionGuard(ctx, plan);
+}
+
+async function checkLiteralJoinedSave(db: Db, client: MongoClient) {
+  const { store, views } = fixture<unknown>(db, client, 'literal_save');
+  const checkpoint = { sequence: 0, timestamp: '$$REMOVE' };
+  const states = ['$$REMOVE', ['$state', { $add: [1, 2] }, null], { $add: [1, 2], 'dotted.key': '$state' }];
+  for (const state of states) {
+    await store.save('A', state, checkpoint);
+    assert.deepEqual(await store.load('A'), state);
+    assert.deepEqual((await views.findOne({ _id: 'A' }))?.checkpoint, checkpoint);
+  }
+}
+
 async function checkSameCheckpointSave(db: Db, client: MongoClient, versioned: boolean) {
   const { absentCandidateDocumentIds: _, ...plan } = request(`same_save_${versioned}`, 'left', 'A', 'B');
   const { store, options, views } = fixture(db, client, plan.projectionName);
@@ -368,6 +427,7 @@ async function checkSameCheckpointSave(db: Db, client: MongoClient, versioned: b
   await store.save('A', { visits: 1 }, checkpoint);
   const inserted = await views.findOne({ _id: 'A' });
   assert.match(inserted?.v2WriteId ?? '', /^[0-9a-f-]{36}$/u, 'save upsert installs a token');
+  assertUnversionedSave(inserted);
   if (versioned) await views.updateOne({ _id: 'A' }, { $set: { v2Revision: 7 } });
   const stale = await load(store, plan, ['A']);
   const staleTurn = bindSaveTurn(plan, stale);
@@ -380,6 +440,7 @@ async function checkSameCheckpointSave(db: Db, client: MongoClient, versioned: b
     const saved = await views.findOne({ _id: 'A' });
     assert(saved?.v2WriteId && saved.v2WriteId !== inserted?.v2WriteId);
     assert.deepEqual([saved.checkpoint, saved.updatedAt, saved.v2Revision], [checkpoint, now, versioned ? 7 : undefined]);
+    if (!versioned) assertUnversionedSave(saved);
     const rejected = await store.commitProjectionSourceCommit(staleTurn, stale);
     assert(rejected.status === 'rejected' && rejected.category === 'conflict' && rejected.retryable, JSON.stringify(rejected));
     assert.equal(rejected.reason, 'projection source snapshot changed');
@@ -397,6 +458,8 @@ async function checkSameCheckpointSave(db: Db, client: MongoClient, versioned: b
 }
 
 export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoClient) {
+  await checkRefreshedSeedAdoption(db, client);
+  await checkLiteralJoinedSave(db, client);
   await checkSameCheckpointSave(db, client, false);
   await checkSameCheckpointSave(db, client, true);
   await checkJoinedEvidenceContract(db, client, true);
@@ -410,7 +473,7 @@ export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoCli
   await checkCandidateReplaced(db, client, true);
   await checkViewSchemaAndWatch(db, client);
   await checkLegacyPresenceWriterPaths(db, client);
-  return { sameCheckpointAndTimeSaveConflicts: 'passed', joinedEvidenceContract: 'passed', sidecarReadiness: 'passed', discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
+  return { refreshedSeedAdoptionAndPostAdoptionGuard: 'passed', literalJoinedSave: 'passed', sameCheckpointAndTimeSaveConflicts: 'passed', joinedEvidenceContract: 'passed', sidecarReadiness: 'passed', discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
     viewSchemaUniqueAndRawWatch: 'passed', legacyPresenceWriterPaths: 'passed', preparedVsFallbackNegativeWriteSkew: [
     await checkWriteSkew(db, client, false), await checkWriteSkew(db, client, true)
   ] };
