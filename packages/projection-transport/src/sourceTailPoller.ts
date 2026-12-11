@@ -27,7 +27,8 @@ export interface SourceTailPollerOptions {
   readonly intervalMs: number;
   readonly onFailure: (error: Error) => void;
   /**
-   * Defaults to `persisted-complete`: publishers must durably persist the full immutable commit before publishing it.
+   * Defaults to `persisted-complete`: restrict the queue to publishers that durably persist the full immutable
+   * commit before publishing it unchanged.
    * Set `indexed` to verify every post-baseline Rabbit payload against the indexed source before dispatch.
    */
   readonly rabbitPayloadTrust?: 'indexed' | 'persisted-complete';
@@ -64,6 +65,11 @@ export class SourceTailPoller {
   }
 
   isHealthy(): boolean { return this.healthy && !this.stopping; }
+
+  assertRabbitQueue(queue: string): void {
+    if (queue !== this.options.queueId) throw new Error('Rabbit consumer queue does not match the source-tail queue.');
+    if (queue !== this.options.transport.queueId) throw new Error('Rabbit consumer queue does not match the transport manifest queue.');
+  }
 
   async verifyCutover(): Promise<void> {
     for (const sourceId of this.options.sourceIds) {

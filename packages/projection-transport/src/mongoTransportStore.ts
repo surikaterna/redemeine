@@ -128,6 +128,8 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
+  get queueId(): string { return this.options.manifest.queueId; }
+
   initialize(): Promise<void> {
     this.readiness ??= this.ensureReady();
     return this.readiness;

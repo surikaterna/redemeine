@@ -45,6 +45,7 @@ export interface ProjectionRabbitRetryReceipt {
 }
 
 export interface ProjectionRabbitWorkerOptions {
+  /** Must match the source-tail and transport manifest queue IDs. */
   readonly queue: string;
   readonly deadLetterExchange: string;
   readonly deadLetterExchangeType?: string;
@@ -95,8 +96,10 @@ export class ProjectionRabbitWorker {
 
   async start(channel: ProjectionRabbitChannel): Promise<void> {
     if (this.channel || this.stopping || this.starting) throw new Error('Projection Rabbit worker is already started or stopping.');
+    const { queue } = this.options;
+    this.options.sourceTail.assertRabbitQueue(queue);
     const epoch = ++this.epoch;
-    const work = this.begin(channel, epoch);
+    const work = this.begin(channel, epoch, queue);
     this.starting = work;
     try { await work; } catch (error) {
       await this.options.sourceTail.stop();
@@ -108,12 +111,12 @@ export class ProjectionRabbitWorker {
     if (epoch !== this.epoch) throw new Error('Projection Rabbit worker stopped during startup.');
   }
 
-  private async begin(channel: ProjectionRabbitChannel, epoch: number): Promise<void> {
+  private async begin(channel: ProjectionRabbitChannel, epoch: number, queue: string): Promise<void> {
     await this.options.initialize();
     this.assertStarting(epoch);
     await this.options.sourceTail.verifyCutover();
     this.assertStarting(epoch);
-    await channel.checkQueue(this.options.queue);
+    await channel.checkQueue(queue);
     this.assertStarting(epoch);
     await channel.assertExchange(
       this.options.deadLetterExchange,
@@ -121,7 +124,7 @@ export class ProjectionRabbitWorker {
       { durable: true, arguments: this.options.deadLetterExchangeArguments ?? {} }
     );
     this.assertStarting(epoch);
-    await channel.assertQueue(this.options.queue, {
+    await channel.assertQueue(queue, {
       durable: true,
       deadLetterExchange: this.options.deadLetterExchange,
       ...(this.options.deadLetterRoutingKey ? { deadLetterRoutingKey: this.options.deadLetterRoutingKey } : {})
@@ -135,7 +138,7 @@ export class ProjectionRabbitWorker {
     this.accepting = true;
     let consumer;
     try {
-      consumer = await channel.consume(this.options.queue, (message) => this.onDelivery(channel, message), { noAck: false });
+      consumer = await channel.consume(queue, (message) => this.onDelivery(channel, message), { noAck: false });
       if (epoch !== this.epoch) {
         await channel.cancel(consumer.consumerTag);
         throw new Error('Projection Rabbit worker stopped during consume.');
