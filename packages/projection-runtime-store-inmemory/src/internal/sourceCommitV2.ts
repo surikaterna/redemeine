@@ -14,7 +14,6 @@ import {
   projectionChangesHistoryFailure,
   projectionChangesIdentity,
   projectionChangesResumeToken,
-  validateCommitProjectionSourceCommitRelationships,
   checkProjectionSourceCommitState,
   freezeJoinSeedEdges, chargeJoinMembershipSnapshotTargets, checkedJoinMembershipKey, JoinTurnBudget,
   joinMembershipKey, measureJoinTargetSet,
@@ -286,14 +285,13 @@ function validateChangeSnapshot<TState>(
   return failure ? { failure } : { verified };
 }
 
+/** Execute after the store has validated request relationships and bound any required witness. */
 export const commitV2 = <TState>(
   request: CommitProjectionSourceCommitRequest<TState>,
   documents: Map<string, StoredDocument<TState>>,
   current: V2State,
   allowCapture = false, checkOriginal?: () => boolean
 ): { result: CommitProjectionSourceCommitResult; documents?: Map<string, StoredDocument<TState>>; state?: V2State } => {
-  const malformed = validateCommitProjectionSourceCommitRelationships(request);
-  if (malformed) return { result: rejectMalformed(malformed) };
   const identity = projectionChangesIdentity(request);
   if (identity && request.progress.strategy !== 'none') {
     const receipt = current.changes.get(projectionChangesResumeToken(request));
