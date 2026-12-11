@@ -1,13 +1,11 @@
 import {
   MISSING_PROJECTION_CHANGES_HISTORY, ProjectionJoinCapacityError, ProjectionJoinMembershipValidationError, ProjectionPersistedJoinMembershipError,
+  validateProjectionChangeIdentityMetadata,
   type ProjectionSourceCommit, type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionDefinitionCommitOutcome } from './commitCoordinatorContracts';
 import type { PreplannedSet, routingLinkRequests } from './projectionCommitRouting';
 import type { ProjectionDefinitionExecutorOptions } from './projectionDefinitionExecutor';
-import { observeProjectionLanes } from './targetLaneScheduler';
-
-export type DiscoveredSnapshot<T> = { snapshot: ProjectionSourceCommitSnapshot<T>; stamp: number | undefined };
 export type CapacityResult =
   | { kind: 'done'; outcome: ProjectionDefinitionCommitOutcome }
   | { kind: 'confirm_capacity' };
@@ -60,6 +58,24 @@ export function hasNativeSnapshots<TState>(options: ProjectionDefinitionExecutor
 
 export function recordsReliableReceipt<TState>(options: ProjectionDefinitionExecutorOptions<TState>): boolean {
   return options.projectionChanges !== undefined && options.definition.deduplication.strategy !== 'none';
+}
+
+export function validateDefinitionTurn<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit) {
+  if (options.projectionChanges !== undefined && options.store.projectionChangesCapability !== 'atomic-turn-receipts-v1') {
+    return failed('terminal', 'Store does not support atomic projection_changes turn receipts.', 0);
+  }
+  const setMode = options.definition.joinMembership === 'set-v1';
+  if (setMode && (options.store.joinMembershipCapability !== 'set-v1' || options.definition.deduplication.strategy === 'in_document')) {
+    return failed('terminal', 'Join membership sets require a capable store and own_record or none.', 0);
+  }
+  if (options.projectionChanges !== undefined) {
+    const invalid = validateProjectionChangeIdentityMetadata({
+      projectionName: options.definition.name, projectionGeneration: options.generation,
+      collection: options.projectionChanges, sourceId: commit.streamId,
+      commitId: commit.commitId, commitSequence: commit.commitSequence
+    });
+    if (invalid) return failed('terminal', invalid, 0);
+  }
 }
 
 const receiptMismatch = 'projection change source commit or collection identity mismatch';
@@ -133,19 +149,17 @@ export async function initialReadFailure<TState>(options: ProjectionDefinitionEx
   return { kind: 'done', outcome };
 }
 
-export async function loadInitialSnapshot<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
+export function loadInitialSnapshot<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
   links: ReturnType<typeof routingLinkRequests>, settings: { native: boolean; lookupEarly: boolean; setMode: boolean;
     preplanned: PreplannedSet<TState> | undefined }
-): Promise<{ snapshot: ProjectionSourceCommitSnapshot<TState>; discovered?: DiscoveredSnapshot<TState> }> {
+): Promise<ProjectionSourceCommitSnapshot<TState>> {
   const { native, lookupEarly, setMode, preplanned } = settings;
-  if (!native) return { snapshot: await loadSnapshot(options, commit, [], links) };
-  if (lookupEarly) return { snapshot: await loadSnapshot(options, commit, [], [], 'receipt') };
+  if (!native) return loadSnapshot(options, commit, [], links);
+  if (lookupEarly) return loadSnapshot(options, commit, [], [], 'receipt');
   if (preplanned && 'plan' in preplanned) {
-    const stamp = observeProjectionLanes(options.lanes);
-    const snapshot = await loadSnapshot(options, commit, [], links, 'turn', preplanned.ids);
-    return { snapshot, discovered: { stamp, snapshot } };
+    return loadSnapshot(options, commit, [], links, 'turn', preplanned.ids);
   }
-  if (setMode) return { snapshot: await loadSnapshot(options, commit, [], links, 'turn') };
-  if (links.length) return { snapshot: await loadSnapshot(options, commit, [], links, 'discovery') };
-  return { snapshot: { targets: [], links: [], ownRecordSequence: null } };
+  if (setMode) return loadSnapshot(options, commit, [], links, 'turn');
+  if (links.length) return loadSnapshot(options, commit, [], links, 'discovery');
+  return Promise.resolve({ targets: [], links: [], ownRecordSequence: null });
 }

@@ -7,8 +7,7 @@ import {
   ProjectionJoinMembershipValidationError,
   matchProjectionChangesReceipt,
   ownProjectionState,
-  projectionChangesIdentity,
-  validateProjectionChangeIdentityMetadata
+  projectionChangesIdentity
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitDefinitionInput, ProjectionDefinitionCommitOutcome } from './commitCoordinatorContracts';
 import type { JoinSeedInput } from './joinSeedReduction';
@@ -17,15 +16,17 @@ import { JoinSeedTurn, MAX_JOIN_SEED_READS } from './joinSeedTurn';
 import { fencesReadSet, resumeSeedRead } from './projectionDefinitionSeedInputs';
 import { linksByKey, planSetRouting, preplanSetRouting, routeEvent, routingLinkRequests, type SetRoutingEntry } from './projectionCommitRouting';
 import { reduceProjectionSourceCommit, type ProjectionReductionResult, type ProjectionStateValidation } from './projectionCommitReducer';
-import { canReuseProjectionRead, type ProjectionLaneScheduler } from './targetLaneScheduler';
+import { observeProjectionLanes, runProjectionTargetLanes, trackProjectionMembershipWrite, type ProjectionLaneScheduler } from './targetLaneScheduler';
+import type { ProjectionLaneReadObservation } from './projectionLaneReadActivity';
 import { collectSetTargets, observedMemberships } from './joinMembershipReduction';
 import { checkLinkBudget, ExtraDiscoveryTime, ProjectionSnapshotDiscovery } from './projectionSnapshotDiscovery';
 import {
   capacityRejection, checkDeferredReceipt, failed, hasNativeSnapshots, initialReadFailure, loadFailure, loadInitialSnapshot,
-  loadSnapshot, recordsReliableReceipt, replayOutcome, resolveMembershipReadFailure, type CapacityResult, type DiscoveredSnapshot
+  loadSnapshot, recordsReliableReceipt, replayOutcome, resolveMembershipReadFailure, validateDefinitionTurn, type CapacityResult
 } from './projectionDefinitionSnapshot';
 
 type SetPlan<T> = readonly (SetRoutingEntry<T> | null)[];
+type DiscoveredSnapshot<T> = { snapshot: ProjectionSourceCommitSnapshot<T>; stamp: ProjectionLaneReadObservation };
 export interface ProjectionDefinitionExecutorOptions<TState> {
   definition: ProjectionCommitDefinitionInput<TState>;
   generation: string;
@@ -38,10 +39,6 @@ export interface ProjectionDefinitionExecutorOptions<TState> {
   baselineSequence?: number;
   alreadyCovered?: boolean;
   joinSeedReaders?: readonly JoinSeedReader[];
-}
-
-function laneKey(name: string, generation: string, targetId: string): string {
-  return `${name}\u0000${generation}\u0000${targetId}`;
 }
 
 function provisionalTargets<TState>(
@@ -106,8 +103,10 @@ async function commitReduction<TState>(
   snapshot?: ProjectionSourceCommitSnapshot<TState>
 ): Promise<AttemptResult<TState>> {
   try {
-    const result = snapshot ? await options.store.commitProjectionSourceCommit(reduction.request, snapshot)
-      : await options.store.commitProjectionSourceCommit(reduction.request);
+    const request = reduction.request;
+    const result = await trackProjectionMembershipWrite(options.lanes, { name: request.projectionName, generation: request.projectionGeneration },
+      request.joinMembershipFences, () => snapshot ? options.store.commitProjectionSourceCommit(request, snapshot)
+        : options.store.commitProjectionSourceCommit(request));
     if (result.status === 'committed') {
       if ((result.replayed !== undefined && typeof result.replayed !== 'boolean')
         || (result.replayed === true && reduction.request.progress.strategy === 'none')) {
@@ -145,15 +144,15 @@ async function executeAttempt<TState>(
   discovered?: DiscoveredSnapshot<TState>
 ): Promise<AttemptResult<TState>> {
   const { links } = discovery;
-  const keys = [...targets].map((target) => laneKey(options.definition.name, options.generation, target));
+  const ids = [...targets];
   // Discovery cannot wait for lanes inside Mongo's retry callback. Discard its optimistic view if
   // lane traffic during discovery could have put an earlier local write ahead of this turn.
-  const reusable = discovered && canReuseProjectionRead(options.lanes, discovered.stamp, keys) ? discovered.snapshot : undefined;
-  return options.lanes.run(keys, async () => {
+  const reusable = discovered?.stamp.canReuse(ids) ? discovered.snapshot : undefined;
+  return runProjectionTargetLanes(options.lanes, { name: options.definition.name, generation: options.generation }, ids, async () => {
     const native = hasNativeSnapshots(options) && !confirmCapacity;
     let snapshot: ProjectionSourceCommitSnapshot<TState>;
     try {
-      snapshot = readSet ?? reusable ?? await loadSnapshot(options, commit, [...targets].sort(), links, native ? 'turn' : 'legacy');
+      snapshot = readSet ?? reusable ?? await loadSnapshot(options, commit, [...ids].sort(), links, native ? 'turn' : 'legacy');
     } catch (error) {
       if (discovery.hasSiblingLinks) return { kind: 'retry_without_siblings' };
       if (error instanceof ProjectionJoinCapacityError) return capacityRejection(options, commit, error.message, attempt, confirmCapacity,
@@ -240,24 +239,6 @@ async function reduceAttempt<TState>(
   return result;
 }
 
-function validateDefinitionTurn<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit) {
-  if (options.projectionChanges !== undefined && options.store.projectionChangesCapability !== 'atomic-turn-receipts-v1') {
-    return failed('terminal', 'Store does not support atomic projection_changes turn receipts.', 0);
-  }
-  const setMode = options.definition.joinMembership === 'set-v1';
-  if (setMode && (options.store.joinMembershipCapability !== 'set-v1' || options.definition.deduplication.strategy === 'in_document')) {
-    return failed('terminal', 'Join membership sets require a capable store and own_record or none.', 0);
-  }
-  if (options.projectionChanges !== undefined) {
-    const invalid = validateProjectionChangeIdentityMetadata({
-      projectionName: options.definition.name, projectionGeneration: options.generation,
-      collection: options.projectionChanges, sourceId: commit.streamId,
-      commitId: commit.commitId, commitSequence: commit.commitSequence
-    });
-    if (invalid) return failed('terminal', invalid, 0);
-  }
-}
-
 export async function executeProjectionDefinition<TState>(
   options: ProjectionDefinitionExecutorOptions<TState>,
   commit: ProjectionSourceCommit
@@ -272,30 +253,46 @@ export async function executeProjectionDefinition<TState>(
     && (options.alreadyCovered || commit.commitSequence <= (options.baselineSequence ?? -1));
   const deriveTargets = native && setMode && links.length > 0 && !lookupEarly && !options.alreadyCovered
     && options.store.joinedSourceCommitSnapshotCapability === 'membership-targets-v1';
-  let initial: Awaited<ReturnType<typeof loadInitialSnapshot<TState>>> = {
-    snapshot: { targets: [], links: [], ownRecordSequence: null }
-  };
-  let confirmCapacity = false;
   try { if (setMode) checkLinkBudget(links, { name: options.definition.name, generation: options.generation }); } catch (error) {
     return failed('terminal', (error as Error).message, 0);
   }
   const preplanned = deriveTargets ? preplanSetRouting(options.definition, commit.events) : undefined;
+  const settings = { native, lookupEarly, setMode, preplanned };
+  const stamp = preplanned && 'plan' in preplanned
+    ? observeProjectionLanes(options.lanes, { name: options.definition.name, generation: options.generation }, links) : undefined;
   try {
-    initial = await loadInitialSnapshot(options, commit, links, { native, lookupEarly, setMode, preplanned });
+    const prepared = await prepareDefinitionTurn(options, commit, links, settings);
+    if ('status' in prepared) return prepared;
+    // The first attempt checks the stamp and reserves its lanes synchronously.
+    const { targets, setPlan, confirmCapacity, initial } = prepared;
+    return executeWithRetries(options, commit, targets, links, setPlan, confirmCapacity, seeds,
+      stamp && initial ? { stamp, snapshot: initial } : undefined);
+  } finally {
+    stamp?.close();
+  }
+}
+
+async function prepareDefinitionTurn<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
+  links: ReturnType<typeof routingLinkRequests>, settings: Parameters<typeof loadInitialSnapshot<TState>>[3]) {
+  const { native, lookupEarly, setMode, preplanned } = settings;
+  let initial: ProjectionSourceCommitSnapshot<TState> | undefined;
+  let confirmCapacity = false;
+  try {
+    initial = await loadInitialSnapshot(options, commit, links, settings);
   } catch (error) {
     const result = await initialReadFailure(options, commit, error, preplanned !== undefined && 'plan' in preplanned);
     if (result.kind === 'done') return result.outcome;
     confirmCapacity = true;
   }
-  const replay = confirmCapacity ? undefined : replayOutcome(options, commit, initial.snapshot, 0, native && !lookupEarly);
+  const replay = initial && replayOutcome(options, commit, initial, 0, native && !lookupEarly);
   if (replay) return replay;
   let setPlan: SetPlan<TState> | undefined;
   let targets = new Set<string>();
   try {
     if (preplanned && 'error' in preplanned) throw preplanned.error;
     setPlan = preplanned?.plan ?? (setMode ? planSetRouting(options.definition, commit.events) : undefined);
-    if (!confirmCapacity) targets = setPlan ? collectSetTargets(setPlan, setMemberships(initial.snapshot, links))
-      : new Set(provisionalTargets(options.definition, commit, initial.snapshot));
+    if (initial) targets = setPlan ? collectSetTargets(setPlan, setMemberships(initial, links))
+      : new Set(provisionalTargets(options.definition, commit, initial));
   } catch (error) {
     if (setPlan && error instanceof ProjectionJoinCapacityError) {
       const result = await capacityRejection(options, commit, error.message, 0, false);
@@ -307,7 +304,7 @@ export async function executeProjectionDefinition<TState>(
         ?? failed('terminal', error instanceof Error ? error.message : 'projection routing failed', 0);
     }
   }
-  return executeWithRetries(options, commit, targets, links, setPlan, confirmCapacity, seeds, initial.discovered);
+  return { targets, setPlan, confirmCapacity, initial };
 }
 
 async function executeWithRetries<TState>(options: ProjectionDefinitionExecutorOptions<TState>, commit: ProjectionSourceCommit,
