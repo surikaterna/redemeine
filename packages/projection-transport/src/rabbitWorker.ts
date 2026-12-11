@@ -81,6 +81,8 @@ function parseWire(content: Buffer): unknown {
 }
 
 export class ProjectionRabbitWorker {
+  private readonly queue: string;
+  private readonly sourceTail: SourceTailPoller;
   private channel: ProjectionRabbitChannel | undefined;
   private consumerTag: string | undefined;
   private readonly attempted = new WeakSet<object>();
@@ -92,17 +94,18 @@ export class ProjectionRabbitWorker {
 
   constructor(private readonly options: ProjectionRabbitWorkerOptions) {
     validateOptions(options);
+    this.queue = options.queue;
+    this.sourceTail = options.sourceTail;
   }
 
   async start(channel: ProjectionRabbitChannel): Promise<void> {
     if (this.channel || this.stopping || this.starting) throw new Error('Projection Rabbit worker is already started or stopping.');
-    const { queue } = this.options;
-    this.options.sourceTail.assertRabbitQueue(queue);
+    this.sourceTail.assertRabbitQueue(this.queue);
     const epoch = ++this.epoch;
-    const work = this.begin(channel, epoch, queue);
+    const work = this.begin(channel, epoch);
     this.starting = work;
     try { await work; } catch (error) {
-      await this.options.sourceTail.stop();
+      await this.sourceTail.stop();
       throw error;
     } finally { this.starting = undefined; }
   }
@@ -111,12 +114,12 @@ export class ProjectionRabbitWorker {
     if (epoch !== this.epoch) throw new Error('Projection Rabbit worker stopped during startup.');
   }
 
-  private async begin(channel: ProjectionRabbitChannel, epoch: number, queue: string): Promise<void> {
+  private async begin(channel: ProjectionRabbitChannel, epoch: number): Promise<void> {
     await this.options.initialize();
     this.assertStarting(epoch);
-    await this.options.sourceTail.verifyCutover();
+    await this.sourceTail.verifyCutover();
     this.assertStarting(epoch);
-    await channel.checkQueue(queue);
+    await channel.checkQueue(this.queue);
     this.assertStarting(epoch);
     await channel.assertExchange(
       this.options.deadLetterExchange,
@@ -124,21 +127,21 @@ export class ProjectionRabbitWorker {
       { durable: true, arguments: this.options.deadLetterExchangeArguments ?? {} }
     );
     this.assertStarting(epoch);
-    await channel.assertQueue(queue, {
+    await channel.assertQueue(this.queue, {
       durable: true,
       deadLetterExchange: this.options.deadLetterExchange,
       ...(this.options.deadLetterRoutingKey ? { deadLetterRoutingKey: this.options.deadLetterRoutingKey } : {})
     });
     this.assertStarting(epoch);
-    await this.options.sourceTail.bootstrap();
+    await this.sourceTail.bootstrap();
     this.assertStarting(epoch);
     await channel.prefetch(this.options.prefetch);
     this.assertStarting(epoch);
-    this.options.sourceTail.start();
+    this.sourceTail.start();
     this.accepting = true;
     let consumer;
     try {
-      consumer = await channel.consume(queue, (message) => this.onDelivery(channel, message), { noAck: false });
+      consumer = await channel.consume(this.queue, (message) => this.onDelivery(channel, message), { noAck: false });
       if (epoch !== this.epoch) {
         await channel.cancel(consumer.consumerTag);
         throw new Error('Projection Rabbit worker stopped during consume.');
@@ -146,7 +149,7 @@ export class ProjectionRabbitWorker {
     } catch (error) {
       this.accepting = false;
       await Promise.allSettled([...this.inFlight]);
-      await this.options.sourceTail.stop();
+      await this.sourceTail.stop();
       throw error;
     }
     this.channel = channel;
@@ -164,13 +167,13 @@ export class ProjectionRabbitWorker {
     const work = Promise.resolve().then(async () => {
       try {
         if (this.starting) {
-          await this.options.sourceTail.stop();
+          await this.sourceTail.stop();
           await Promise.allSettled([this.starting]);
         }
         if (channel && consumerTag) await channel.cancel(consumerTag);
       } finally {
         await Promise.allSettled([...this.inFlight]);
-        await this.options.sourceTail.stop();
+        await this.sourceTail.stop();
       }
     });
     this.stopping = work;
@@ -198,7 +201,7 @@ export class ProjectionRabbitWorker {
       this.requeueStopped(channel, message);
       return;
     }
-    if (!this.options.sourceTail.isHealthy()) {
+    if (!this.sourceTail.isHealthy()) {
       await this.retry(channel, message, 'Indexed source tail is unavailable.');
       return;
     }
@@ -206,7 +209,7 @@ export class ProjectionRabbitWorker {
     if (!commit) return;
     let outcome: ProjectionCommitCoordinatorOutcome;
     try {
-      const resolved = await this.options.sourceTail.resolveNotification(commit);
+      const resolved = await this.sourceTail.resolveNotification(commit);
       if (!this.accepting) {
         this.requeueStopped(channel, message);
         return;
@@ -225,7 +228,7 @@ export class ProjectionRabbitWorker {
       await this.retry(channel, message, error instanceof Error ? error.message : 'Coordinator failed.');
       return;
     }
-    if (outcome.status === 'completed' && !this.options.sourceTail.isHealthy()) {
+    if (outcome.status === 'completed' && !this.sourceTail.isHealthy()) {
       await this.retry(channel, message, 'Indexed source tail became unavailable before ACK.');
     } else if (outcome.status === 'completed') await this.ack(channel, message);
     else if (outcome.status === 'terminal') await this.nack(channel, message, 'permanent', outcome.reason);

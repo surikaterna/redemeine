@@ -104,10 +104,11 @@ function queueScopeFixture(mode: 'default' | 'indexed', tailQueue: string, manif
     return completed;
   }) };
   const options = workerOptions(source);
-  const tail = new SourceTailPoller({ queueId: tailQueue, transport, reader, coordinator: source, sourceIds: [sourceId],
-    ...(mode === 'indexed' ? { rabbitPayloadTrust: mode } : {}), intervalMs: 60_000,
-    maxBytes: 1000, maxCommits: 1, maxPages: 1, onFailure: jest.fn() });
-  return { options, tail, record, probe, verifyJoinedCutover, initializeTransport, initializeReader, readCompleteRange, observedTrust };
+  const tailOptions = { queueId: tailQueue, transport, reader, coordinator: source, sourceIds: [sourceId],
+    ...(mode === 'indexed' ? { rabbitPayloadTrust: mode } as const : {}), intervalMs: 60_000,
+    maxBytes: 1000, maxCommits: 1, maxPages: 1, onFailure: jest.fn() };
+  const tail = new SourceTailPoller(tailOptions);
+  return { options, tail, tailOptions, record, probe, verifyJoinedCutover, initializeTransport, initializeReader, readCompleteRange, observedTrust };
 }
 
 describe.each(['default', 'indexed'] as const)('Rabbit queue identity (%s trust)', (mode) => {
@@ -135,15 +136,31 @@ describe.each(['default', 'indexed'] as const)('Rabbit queue identity (%s trust)
     expect(fixture.readCompleteRange).not.toHaveBeenCalled();
   });
 
-  it('uses the matching queue and ACKs a valid delivery with the configured verification', async () => {
+  it.each(['unchanged', 'replaced'] as const)('uses the validated queue and tail through ACK and stop (%s options)', async (config) => {
     const channel = new FakeChannel();
     const fixture = queueScopeFixture(mode, queue, queue);
-    const worker = new ProjectionRabbitWorker({ ...fixture.options, sourceTail: fixture.tail });
+    const replacement = queueScopeFixture(mode, 'other', 'other');
+    const replacementStop = jest.spyOn(replacement.tail, 'stop');
+    const replacementHealth = jest.spyOn(replacement.tail, 'isHealthy');
+    const replacementResolve = jest.spyOn(replacement.tail, 'resolveNotification');
+    const guard = jest.spyOn(fixture.tail, 'assertRabbitQueue');
+    const originalStop = jest.spyOn(fixture.tail, 'stop');
+    const options = { ...fixture.options, sourceTail: fixture.tail };
+    if (config === 'replaced') options.initialize.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      options.queue = 'other';
+      options.sourceTail = replacement.tail;
+      fixture.tailOptions.queueId = 'other';
+      fixture.tailOptions.transport = replacement.tailOptions.transport;
+    });
+    const worker = new ProjectionRabbitWorker(options);
     await worker.start(channel);
     try {
       expect(channel.checkQueue).toHaveBeenCalledWith(queue);
       expect(channel.assertQueue).toHaveBeenCalledWith(queue, expect.objectContaining({ durable: true }));
       expect(channel.consume).toHaveBeenCalledWith(queue, expect.any(Function), { noAck: false });
+      expect(fixture.probe).toHaveBeenCalledTimes(1);
+      expect(fixture.probe).toHaveBeenCalledWith(queue, commitWire.streamId, 'durable_queue_and_dlx_asserted');
       fixture.probe.mockClear().mockResolvedValue({ record: fixture.record, highWatermark: 0 });
       const message = delivery();
       channel.deliver(message);
@@ -153,6 +170,14 @@ describe.each(['default', 'indexed'] as const)('Rabbit queue identity (%s trust)
       expect(fixture.probe).toHaveBeenCalledTimes(mode === 'indexed' ? 1 : 0);
       expect(fixture.readCompleteRange).toHaveBeenCalledTimes(mode === 'indexed' ? 1 : 0);
     } finally { await worker.stop(); }
+    expect(guard.mock.calls).toEqual([[queue]]);
+    expect(channel.cancel).toHaveBeenCalledWith('consumer-1');
+    expect(originalStop).toHaveBeenCalledTimes(1);
+    expect(replacement.verifyJoinedCutover).not.toHaveBeenCalled();
+    expect(replacement.probe).not.toHaveBeenCalled();
+    expect(replacementHealth).not.toHaveBeenCalled();
+    expect(replacementResolve).not.toHaveBeenCalled();
+    expect(replacementStop).not.toHaveBeenCalled();
   });
 });
 

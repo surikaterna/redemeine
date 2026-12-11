@@ -120,15 +120,18 @@ function coverageAdvanceScope(request: ProjectionSourceCoverageAdvance) {
 }
 
 export class MongoProjectionTransportStore implements ProjectionSourceOrderPort, ProjectionQueueRegistryBindingPort {
+  private readonly manifest: ProjectionQueueRegistryManifest;
   private setResourceReadiness: Promise<void> | undefined;
   private readiness: Promise<void> | undefined;
   private readonly now: () => string;
 
   constructor(private readonly options: MongoProjectionTransportStoreOptions) {
+    // Keep the configured queue identity stable without copying nested registry data.
+    this.manifest = { ...options.manifest };
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
-  get queueId(): string { return this.options.manifest.queueId; }
+  get queueId(): string { return this.manifest.queueId; }
 
   initialize(): Promise<void> {
     this.readiness ??= this.ensureReady();
@@ -167,7 +170,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
 
   async installAcceptedBaseline(record: AcceptedBaseline): Promise<void> {
     await this.initialize();
-    assertAcceptedBaseline(record, this.options.manifest);
+    assertAcceptedBaseline(record, this.manifest);
     const reader = this.options.cutoverReadiness?.reader;
     if (!reader) throw new Error('Indexed source reader is required to install a baseline.');
     await reader.initialize();
@@ -220,7 +223,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     const row = await this.options.collection.findOne({ _id: baselineId(queueId, sourceId), kind: 'baseline' },
       { readConcern: { level: 'majority' } });
     if (!row || row.kind !== 'baseline') return null;
-    assertAcceptedBaseline(row.record, this.options.manifest);
+    assertAcceptedBaseline(row.record, this.manifest);
     if (row.record.queueBindingId !== queueId || row.record.sourceId !== sourceId) {
       throw new Error('Accepted baseline scope mismatch.');
     }
@@ -229,12 +232,12 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
 
   async verifyJoinedCutover(queueId: string, sourceId: string): Promise<void> {
     await this.initialize();
-    if (queueId !== this.options.manifest.queueId) throw new Error('Joined cutover queue binding mismatch.');
+    if (queueId !== this.manifest.queueId) throw new Error('Joined cutover queue binding mismatch.');
     const baseline = await this.readAcceptedBaseline(queueId, sourceId);
     if (!baseline) throw new Error('Missing accepted baseline before joined cutover.');
     const binding = await this.readBindingDocument(queueId);
     if (!binding || !hasMatchingProjectionRegistryIdentity(binding.manifest, binding.binding)
-      || !sameManifest(binding.manifest, this.options.manifest)) throw new Error('Joined registry binding changed.');
+      || !sameManifest(binding.manifest, this.manifest)) throw new Error('Joined registry binding changed.');
     await this.verifyAdoption();
   }
 
@@ -244,7 +247,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     expectedDispatchProof: ProjectionDispatchBindingProof
   ): Promise<ProjectionSourceDispatchAdmission> {
     if (!validateProjectionSourceCommit(commit).valid) throw new Error('Cannot admit an invalid source commit.');
-    if (queueBindingId !== this.options.manifest.queueId) throw new Error('Queue binding does not match the manifest.');
+    if (queueBindingId !== this.manifest.queueId) throw new Error('Queue binding does not match the manifest.');
     const boundDispatchProof = await this.verifyDispatchBinding(queueBindingId, expectedDispatchProof);
     const baseline = await this.readAcceptedBaseline(queueBindingId, commit.streamId);
     if (!baseline) throw new Error('Missing accepted-baseline cutover or source birth record.');
@@ -258,7 +261,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
 
   private verifyAdoption(): Promise<void> {
     return verifyJoinedAdoption(this.options, () => this.setResourceReadiness
-      ??= verifyJoinedSetResourceCollations(this.options.manifest, this.options.joinedInventories ?? []));
+      ??= verifyJoinedSetResourceCollations(this.manifest, this.options.joinedInventories ?? []));
   }
 
   private async admitCoverage(baseline: AcceptedBaseline): Promise<ProjectionSourceCoverage> {
@@ -282,7 +285,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
 
   private async verifyDispatchBinding(queueBindingId: string, expected: ProjectionDispatchBindingProof): Promise<ProjectionDispatchBindingProof> {
     // Initialization can bind a fresh queue; require the full configured proof before it can write.
-    if (!matchesProjectionDispatchBinding(expected, { version: 1, manifest: this.options.manifest })) {
+    if (!matchesProjectionDispatchBinding(expected, { version: 1, manifest: this.manifest })) {
       throw new ProjectionDispatchBindingMismatchError();
     }
     let binding = await this.readBindingDocument(queueBindingId);
@@ -339,8 +342,8 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
         throw new Error(`Required non-TTL index is not ready: ${name}`);
       }
     }
-    const bound = await this.bindImmutableManifest(this.options.manifest);
-    if (bound.status === 'conflict' || !hasMatchingProjectionRegistryIdentity(this.options.manifest, bound.binding)) {
+    const bound = await this.bindImmutableManifest(this.manifest);
+    if (bound.status === 'conflict' || !hasMatchingProjectionRegistryIdentity(this.manifest, bound.binding)) {
       throw new Error('Immutable projection registry binding mismatch.');
     }
     const session = this.options.mongoClient.startSession();
