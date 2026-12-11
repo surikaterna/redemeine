@@ -120,13 +120,18 @@ function coverageAdvanceScope(request: ProjectionSourceCoverageAdvance) {
 }
 
 export class MongoProjectionTransportStore implements ProjectionSourceOrderPort, ProjectionQueueRegistryBindingPort {
+  private readonly options: MongoProjectionTransportStoreOptions;
   private setResourceReadiness: Promise<void> | undefined;
   private readiness: Promise<void> | undefined;
   private readonly now: () => string;
 
-  constructor(private readonly options: MongoProjectionTransportStoreOptions) {
+  constructor(options: MongoProjectionTransportStoreOptions) {
+    // Both the store and joined adoption must use the same configured queue identity.
+    this.options = { ...options, manifest: { ...options.manifest } };
     this.now = options.now ?? (() => new Date().toISOString());
   }
+
+  get queueId(): string { return this.options.manifest.queueId; }
 
   initialize(): Promise<void> {
     this.readiness ??= this.ensureReady();
