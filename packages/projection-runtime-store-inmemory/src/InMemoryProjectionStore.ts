@@ -10,7 +10,7 @@ import type {
   ProjectionStoreAtomicManyResult,
   ProjectionStoreCommitAtomicManyRequest
 } from '@redemeine/projection-runtime-core';
-import { prepareProjectionSeedWrite } from '@redemeine/projection-runtime-core';
+import { prepareProjectionSeedWrite, validateCommitProjectionSourceCommitRelationships } from '@redemeine/projection-runtime-core';
 import { executeCommitAtomicMany } from './internal/commitAtomicMany';
 import { matchesJoinedCommit, observeJoinedCommit, type JoinedCommitEvidence } from './internal/joinedCommitEvidence';
 import type { StoredDocument } from './internal/storedDocument';
@@ -99,6 +99,8 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
     const prepared = prepareProjectionSeedWrite(request);
     if (typeof prepared === 'string') return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: prepared };
     request = prepared;
+    const malformed = validateCommitProjectionSourceCommitRelationships(request);
+    if (malformed) return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: malformed };
     const witnessed = request.mode === 'atomic-all-joined-witnessed';
     const original = snapshot ? this.joinedEvidence.get(snapshot) : undefined;
     if (witnessed && (!original || !matchesJoinedCommit(request, original))) {
