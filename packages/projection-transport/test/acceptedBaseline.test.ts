@@ -60,13 +60,16 @@ function admissionFixture() {
   return { collection, configured, proof: createProjectionDispatchBindingProof(configured), store, reader, commit: projectionChangesRequest().commit };
 }
 
-test('initialization uses the configured queue identity even if the caller changes the input manifest', async () => {
+test('initialization and cutover use the configured manifest even after caller mutation', async () => {
   const { configured, store } = admissionFixture();
   configured.queueId = 'other';
+  configured.definitions = configured.definitions.map((definition) => ({ ...definition, joined: true }));
   expect(store.queueId).toBe('queue');
   await store.initialize();
   await expect(store.readQueueBinding('queue')).resolves.toMatchObject({ queueId: 'queue', manifestId: digest });
   await expect(store.readQueueBinding('other')).resolves.toBeNull();
+  await store.installAcceptedBaseline(baseline(-1));
+  await expect(store.verifyJoinedCutover('queue', sourceId)).resolves.toBeUndefined();
 });
 
 test('fresh admission initializes a matching immutable binding before reading accepted progress', async () => {
