@@ -104,6 +104,9 @@ describe('joined discovery observations', () => {
     const prior = trackProjectionMembershipWrite(scheduler, scope, [order], () => write);
     const overlap = observeProjectionLanes(scheduler, scope, [order])!;
     const disjoint = observeProjectionLanes(scheduler, otherScope, [order])!;
+    expect(overlap.canReuse([])).toBe(true);
+    expect(disjoint.canReuse([])).toBe(true);
+    await runProjectionTargetLanes(scheduler, scope, ['unrelated'], async () => {});
     expect(overlap.canReuse([])).toBe(false);
     expect(disjoint.canReuse([])).toBe(true);
     fail(new Error('ambiguous'));

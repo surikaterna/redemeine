@@ -13,7 +13,7 @@ class Observation {
   private readonly touched = new Set<string>();
   private size = 0;
   private saturated = false;
-  private membershipChanged = false;
+  private membershipSettled = false;
 
   private readonly membershipKeys: Set<string>;
 
@@ -32,13 +32,17 @@ class Observation {
     this.touched.add(key);
   }
 
-  noteMembership(key: string): void {
-    if (this.membershipKeys.has(key)) this.membershipChanged = true;
+  noteSettledMembership(key: string): void {
+    if (this.membershipKeys.has(key)) this.membershipSettled = true;
   }
 
   permits(targets: readonly string[], activeTargets: ReadonlyMap<string, number>, activeMemberships: ReadonlyMap<string, number>): boolean {
-    if (this.saturated || this.membershipChanged) return false;
-    for (const key of this.membershipKeys) if (activeMemberships.has(key)) return false;
+    if (this.saturated || this.membershipSettled) return false;
+    // Preserve the old lane-activity refresh for a pending shared write. With no lane activity,
+    // a disjoint writer can remain pending through a second read too; let the write fence decide.
+    if (this.touched.size) {
+      for (const key of this.membershipKeys) if (activeMemberships.has(key)) return false;
+    }
     return targets.every((id) => !this.touched.has(id) && !activeTargets.has(id));
   }
 
@@ -84,7 +88,7 @@ export class ProjectionLaneReadActivity {
       else active.delete(key);
       for (const read of this.observations) {
         if (resource === 'target') read.noteTarget(key);
-        else read.noteMembership(key);
+        else if (change === -1) read.noteSettledMembership(key);
       }
     }
   }

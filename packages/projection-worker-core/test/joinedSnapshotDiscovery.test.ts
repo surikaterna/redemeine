@@ -162,6 +162,73 @@ test.each([
   if (target === 'B') expect(b?.state?.visits).toEqual(action === 'attach' ? ['root-attach', 'routed'] : [action === 'joined' ? 'routed' : 'direct']);
 });
 
+test.each([
+  { title: 'shared membership already pending', target: 'B', activeFirst: true, wasApplied: false, initialReads: 1, totalReads: 3 },
+  { title: 'shared membership starts during discovery', target: 'B', activeFirst: false, wasApplied: false, initialReads: 2, totalReads: 4 },
+  { title: 'shared membership durable but not acknowledged', target: 'B', activeFirst: false, wasApplied: true, initialReads: 2, totalReads: 3 },
+  { title: 'a saved target is still reserved', target: 'A', activeFirst: true, wasApplied: false, initialReads: 1, totalReads: 2 }
+] as const)('$title does not bypass target lanes or the membership fence', async ({ target, activeFirst, wasApplied, initialReads, totalReads }) => {
+  const { execute, load, write, native } = fixture();
+  await expect(execute(turn(randomUUID(), 0, 'A', [['attach']], 'Board'))).resolves.toMatchObject({ status: 'committed' });
+  const focus = randomUUID(), peer = randomUUID();
+  const observed = signal(), resumeRead = signal(), focusWriting = signal(), resumeFocus = signal();
+  const peerWriting = signal(), resumePeer = signal();
+  const originalLoad = load.getMockImplementation()!;
+  const originalWrite = write.getMockImplementation()!;
+  load.mockImplementation(async (request) => {
+    const snapshot = await originalLoad(request);
+    if (request.sourceId === focus && request.joinedTargetDiscovery) {
+      observed.resolve();
+      await resumeRead.promise;
+    }
+    return snapshot;
+  });
+  write.mockImplementation(async (request, snapshot) => {
+    if (request.commit.streamId === peer) {
+      const applied = wasApplied ? await originalWrite(request, snapshot) : undefined;
+      peerWriting.resolve();
+      await resumePeer.promise;
+      if (applied) return applied;
+    }
+    if (request.commit.streamId === focus) { focusWriting.resolve(); await resumeFocus.promise; }
+    return originalWrite(request, snapshot);
+  });
+  const runPeer = () => execute(turn(peer, 0, target, [[target === 'A' ? 'direct' : 'attach']], 'Board'));
+  let competing = activeFirst ? runPeer() : undefined;
+  if (activeFirst) await peerWriting.promise;
+  const joined = execute(turn(focus, 0, orderId, [[routed]]));
+  await observed.promise;
+  competing ??= runPeer();
+  await peerWriting.promise;
+  const readsFor = (id: string) => load.mock.calls.filter(([r]) => r.sourceId === id);
+  const writesFor = () => write.mock.calls.filter(([r]) => r.commit.streamId === focus);
+  const conflict = target === 'B' && !wasApplied;
+  try {
+    resumeRead.resolve();
+    if (conflict) await focusWriting.promise;
+    else await new Promise<void>((complete) => setImmediate(complete));
+    expect(readsFor(focus)).toHaveLength(initialReads);
+    expect(writesFor()).toHaveLength(Number(conflict));
+    resumePeer.resolve();
+    await expect(competing).resolves.toMatchObject({ status: 'committed' });
+  } finally {
+    resumeFocus.resolve();
+    resumePeer.resolve();
+  }
+  await expect(joined).resolves.toMatchObject({ status: 'committed' });
+  expect(readsFor(focus)).toHaveLength(totalReads);
+  expect(readsFor(peer)).toHaveLength(target === 'A' ? 2 : 3);
+  expect(writesFor()).toHaveLength(conflict ? 2 : 1);
+  if (conflict) {
+    const firstWrite = write.mock.calls.findIndex(([r]) => r.commit.streamId === focus);
+    await expect(write.mock.results[firstWrite]?.value).resolves.toMatchObject({ status: 'rejected', category: 'conflict' });
+  }
+  if (target === 'B') expect(readsFor(focus).at(-1)?.[0].targetDocumentIds).toEqual(['A', 'B']);
+  const [a, b] = (await snapshot(native, focus, ['A', 'B'])).targets;
+  expect(a?.state?.visits).toEqual(target === 'A' ? ['root-attach', 'direct', 'routed'] : ['root-attach', 'routed']);
+  if (target === 'B') expect(b?.state?.visits).toEqual(['root-attach', 'routed']);
+});
+
 test('expansion and an OCC conflict discard the prepared routing snapshot without rerunning selectors', async () => {
   const { options, load, write, native } = fixture();
   const stream = options.definition.joinStreams![0]!;
