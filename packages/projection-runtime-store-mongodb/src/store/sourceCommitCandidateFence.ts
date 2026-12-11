@@ -4,7 +4,7 @@ import type { MongoProjectionStoreOptions } from '../types';
 import { setIdentityCollation, sourceCommitChunks } from './sourceCommitMembership';
 import type { TransactionExecutor } from './transactionExecutor';
 
-const fenceCollectionName = '_redemeine_join_document_fences';
+export const JOINED_DOCUMENT_FENCE_COLLECTION = '_redemeine_join_document_fences';
 
 export interface JoinedDocumentFence {
   collection: Pick<Collection<{ _id: string; token: string }>, 'updateOne'>;
@@ -17,10 +17,10 @@ export function joinedDocumentFence<TState>(options: MongoProjectionStoreOptions
   if (!options.joinMembershipCollection || !options.mongoClient.db || !namespace || separator < 1) return undefined;
   const db = options.mongoClient.db(namespace.slice(0, separator));
   if ([options.collection, options.linkCollection, options.joinMembershipCollection, options.changeCollection, options.dedupeCollection]
-    .some((resource) => resource && 'namespace' in resource && resource.namespace === `${db.databaseName}.${fenceCollectionName}`)) {
+    .some((resource) => resource && 'namespace' in resource && resource.namespace === `${db.databaseName}.${JOINED_DOCUMENT_FENCE_COLLECTION}`)) {
     throw new Error('Joined document fence must not reuse a projection resource.');
   }
-  return { collection: db.collection(fenceCollectionName), key: createHash('sha256').update(namespace).digest('hex') };
+  return { collection: db.collection(JOINED_DOCUMENT_FENCE_COLLECTION), key: createHash('sha256').update(namespace).digest('hex') };
 }
 
 export function mongoErrorCode(error: unknown): number | undefined {

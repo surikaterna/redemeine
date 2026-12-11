@@ -22,7 +22,8 @@ function fixture(db: Db, mongoClient: MongoClient, scope: string) {
   const views = db.collection<ProjectionDocumentRecord<State>>(`${scope}_views`);
   const options = {
     collection: views, linkCollection: db.collection(`${scope}_scalar`), changeCollection: db.collection(`${scope}_changes`),
-    joinMembershipCollection: db.collection(`${scope}_members`), dedupeCollection: db.collection(`${scope}_progress`), mongoClient
+    joinMembershipCollection: db.collection(`${scope}_members`), dedupeCollection: db.collection(`${scope}_progress`),
+    mongoClient, now: () => now
   } satisfies MongoProjectionStoreOptions<State>;
   return { options, views, store: new MongoProjectionStore<State>(options) };
 }
@@ -350,7 +351,54 @@ async function checkJoinedEvidenceContract(db: Db, client: MongoClient, prepared
   assert.equal(await options.dedupeCollection.countDocuments(), 1);
 }
 
+function bindSaveTurn(plan: Request, snapshot: ProjectionSourceCommitSnapshot<State>): Request {
+  const [target] = snapshot.targets;
+  assert(target?.state && snapshot.joinedCommitReadId);
+  return { ...plan, mode: 'atomic-all-joined-witnessed', joinedCommitReadId: snapshot.joinedCommitReadId,
+    finalDocuments: [{ targetDocumentId: target.targetDocumentId, expectedRevision: target.revision,
+      ...(target.legacyOriginal ? { legacyOriginal: target.legacyOriginal } : {}),
+      finalDocument: { visits: target.state.visits + 1 } }] };
+}
+
+async function checkSameCheckpointSave(db: Db, client: MongoClient, versioned: boolean) {
+  const { absentCandidateDocumentIds: _, ...plan } = request(`same_save_${versioned}`, 'left', 'A', 'B');
+  const { store, options, views } = fixture(db, client, plan.projectionName);
+  const rival = new MongoProjectionStore(options);
+  const checkpoint = { sequence: 0 };
+  await store.save('A', { visits: 1 }, checkpoint);
+  const inserted = await views.findOne({ _id: 'A' });
+  assert.match(inserted?.v2WriteId ?? '', /^[0-9a-f-]{36}$/u, 'save upsert installs a token');
+  if (versioned) await views.updateOne({ _id: 'A' }, { $set: { v2Revision: 7 } });
+  const stale = await load(store, plan, ['A']);
+  const staleTurn = bindSaveTurn(plan, stale);
+  const commands: CommandStartedEvent[] = [];
+  const monitor = (command: CommandStartedEvent) => commands.push(command);
+  client.on('commandStarted', monitor);
+  try {
+    await rival.save('A', { visits: 42 }, checkpoint);
+    assert.deepEqual(commands.map(({ commandName }) => commandName), ['update', 'update', 'commitTransaction']);
+    const saved = await views.findOne({ _id: 'A' });
+    assert(saved?.v2WriteId && saved.v2WriteId !== inserted?.v2WriteId);
+    assert.deepEqual([saved.checkpoint, saved.updatedAt, saved.v2Revision], [checkpoint, now, versioned ? 7 : undefined]);
+    const rejected = await store.commitProjectionSourceCommit(staleTurn, stale);
+    assert(rejected.status === 'rejected' && rejected.category === 'conflict' && rejected.retryable, JSON.stringify(rejected));
+    assert.equal(rejected.reason, 'projection source snapshot changed');
+    assert.deepEqual(await views.findOne({ _id: 'A' }), saved);
+    assert.equal(await options.joinMembershipCollection.countDocuments(), 0);
+    assert.equal(await options.dedupeCollection.countDocuments(), 0);
+    const fresh = await load(store, plan, ['A']);
+    commands.length = 0;
+    assert.equal((await store.commitProjectionSourceCommit(bindSaveTurn(plan, fresh), fresh)).status, 'committed');
+    assert.equal(commands.find(({ command }) => command.update === views.collectionName)?.command.updates[0].q.v2WriteId, saved.v2WriteId);
+    assert.equal((await views.findOne({ _id: 'A' }))?.state.visits, 43);
+  } finally {
+    client.off('commandStarted', monitor);
+  }
+}
+
 export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoClient) {
+  await checkSameCheckpointSave(db, client, false);
+  await checkSameCheckpointSave(db, client, true);
   await checkJoinedEvidenceContract(db, client, true);
   await checkJoinedEvidenceContract(db, client, false);
   await checkSidecarReadiness(db, client);
@@ -362,7 +410,7 @@ export async function checkRealJoinedCandidateSnapshots(db: Db, client: MongoCli
   await checkCandidateReplaced(db, client, true);
   await checkViewSchemaAndWatch(db, client);
   await checkLegacyPresenceWriterPaths(db, client);
-  return { joinedEvidenceContract: 'passed', sidecarReadiness: 'passed', discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
+  return { sameCheckpointAndTimeSaveConflicts: 'passed', joinedEvidenceContract: 'passed', sidecarReadiness: 'passed', discoveryRetry: 'passed', coherentInterleavedDiscovery: 'passed', staleAbsence: 'passed', stalePresentAba: 'passed',
     viewSchemaUniqueAndRawWatch: 'passed', legacyPresenceWriterPaths: 'passed', preparedVsFallbackNegativeWriteSkew: [
     await checkWriteSkew(db, client, false), await checkWriteSkew(db, client, true)
   ] };

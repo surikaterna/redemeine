@@ -16,7 +16,7 @@ export interface ProjectionDocumentRecord<TState = unknown> {
   checkpoint?: Checkpoint;
   updatedAt: string;
   v2Revision?: number;
-  /** Unique per successful native write, preventing revision reuse across delete/recreate and resolving uncertain single writes. */
+  /** Rotated by native writes and joined saves, fencing stale reads and resolving uncertain single writes. */
   v2WriteId?: string;
   sourceProgress?: Readonly<Record<ProjectionUuidBase64Url22, number>>;
   v2LegacyCheckpoint?: Checkpoint | null;
