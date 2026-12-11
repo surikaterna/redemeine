@@ -74,8 +74,9 @@ export function planSourceDocumentWrites<TState>(
       // Native writers advance revision/write ID; timestamp and checkpoint also fence known legacy writers.
       filter.checkpoint = { $exists: false };
       filter.updatedAt = row.updatedAt;
-      filter.v2WriteId = row.v2WriteId ?? { $exists: false };
     }
+    // The fallback read compared the joined token with the original; carry it through to the write.
+    if (row && (trusted || request.joinMembershipFences)) filter.v2WriteId = row.v2WriteId ?? { $exists: false };
     const plan = planSourceDocumentWrite(document, row?.state === undefined ? undefined : verified.get(id), row?.state, metadata);
     const update = insertOnly ? { $setOnInsert: plan.update.$set } : plan.update;
     return { id, revision, writeId, filter, update, insertOnly, legacy, decision: plan.decision };

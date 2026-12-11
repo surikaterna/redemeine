@@ -9,7 +9,7 @@ import type {
 import {
   matchNativeProjectionCaptures, prepareProjectionSeedWrite, validateCommitProjectionSourceCommitRelationships
 } from '@redemeine/projection-runtime-core';
-import { BSON, type ClientSession, type TransactionOptions, type UpdateOptions } from 'mongodb';
+import { BSON, type ClientSession, type TransactionOptions } from 'mongodb';
 import type { Checkpoint, IProjectionStore, ProjectionStoreAtomicManyResult, ProjectionStoreCommitAtomicManyRequest } from './contracts';
 import { commitAtomicMany } from './store/commitAtomicMany';
 import { buildDocumentWriteOperation } from './store/documentWriteOperationBuilder';
@@ -21,7 +21,6 @@ import { reconcileSetSourceCommit } from './store/sourceCommitReconciliation';
 import { commitMongoV2, snapshotForCommit } from './store/sourceCommitV2';
 import { loadMongoSourceSnapshot, matchesSourceSnapshot, readMongoSourceSnapshot, type NativeSourceSnapshot } from './store/sourceCommitSnapshot';
 import { createTransactionExecutor, type TransactionExecutor } from './store/transactionExecutor';
-import { withSession } from './store/withSession';
 import type { MongoPatchPlanTelemetryEvent, MongoProjectionStoreOptions } from './types';
 
 const defaultNow = (): string => new Date().toISOString();
@@ -77,8 +76,16 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
 
   async save(documentId: string, state: TState, checkpoint: Checkpoint): Promise<void> {
     const updatedAt = this.now();
-    const write = (session?: ClientSession) => this.saveWithSession(documentId, state, checkpoint, updatedAt, session);
-    await (this.options.joinMembershipCollection ? this.createTransactionExecutor(true)(write) : write());
+    const joined = Boolean(this.options.joinMembershipCollection);
+    const write = (session?: ClientSession) => this.options.collection.updateOne({ _id: documentId }, {
+      $set: {
+        state, checkpoint, updatedAt,
+        // A save preserves the source revision, but always invalidates earlier joined reads.
+        ...(joined ? { v2WriteId: randomUUID(), v2ObservedUpdatedAt: updatedAt,
+          v2LegacyCheckpoint: checkpoint, v2LegacyCheckpointPresent: true } : {})
+      }
+    }, { upsert: true, ...(session ? { session } : {}) });
+    await (joined ? this.createTransactionExecutor(true)(write) : write());
   }
 
   async delete(documentId: string): Promise<void> {
@@ -186,24 +193,6 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   async getDedupeCheckpoint(key: string): Promise<Checkpoint | null> {
     const row = await this.options.dedupeCollection.findOne({ _id: key });
     return row ? row.checkpoint : null;
-  }
-
-  private async saveWithSession(documentId: string, state: TState, checkpoint: Checkpoint, updatedAt: string, session?: ClientSession): Promise<void> {
-    const updateOptions: Pick<UpdateOptions, 'upsert' | 'session'> | undefined = session
-      ? withSession<Pick<UpdateOptions, 'upsert'>>({ upsert: true }, session)
-      : { upsert: true };
-
-    await this.options.collection.updateOne(
-      { _id: documentId },
-      {
-        $set: {
-          state,
-          checkpoint,
-          updatedAt
-        }
-      },
-      updateOptions
-    );
   }
 
   private createTransactionExecutor(mayChangePresence = false): TransactionExecutor {
