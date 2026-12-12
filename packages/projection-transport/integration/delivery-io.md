@@ -38,8 +38,10 @@ per-sample traces. Keep the report outside the checkout for clean revision compa
   selected candidates: A stays attached, B is detached, and C is attached.
   A reverse amendment through Rabbit restores `[A,B]` before each subsequent
   measured `[A,C]` turn. Both scenarios run with recording off and on.
-- Seed views are in native v2 format. The worker runs normal initialization and
-  source-tail bootstrap on the accepted boundary (sequence 0); the harness disables
+- Joined views and initial edges are created via a normal source turn in a
+  separately registered bootstrap stream, after empty namespace approval.
+  The measured stream retains its accepted boundary (sequence 0). The worker
+  runs normal initialization and source-tail bootstrap; the harness disables
   only the periodic poll scheduler. Prefetch is one and publication, validations,
   and resets are serialized. Setup, warmups, resets, validation reads, and source
   inserts do not enter the reported sample totals.
@@ -84,6 +86,16 @@ a verified `[A,B]` predecessor.
 
 This is the healthy contiguous-delivery gate only. It does not replace the
 separate gap, OCC, and redelivery qualification.
+
+For the joined field-write control, run `integration/joinedFieldWriteBenchmark.ts`
+from this package with `tsx --tsconfig tsconfig.integration.json` and a dedicated
+Mongo replica-set URI (`REDEMEINE_FIELD_MONGO_URI`). Point
+`REDEMEINE_FIELD_RUNTIME_ROOT` and `REDEMEINE_FIELD_SHA` at a built baseline or
+candidate checkout; the default is 100 samples after ten warmup turns per case.
+This coordinator-to-commit control compares small leaf and array changes against
+64 KiB and 1 MiB unrelated siblings, with and without history. It verifies
+command order, one revision/write-ID CAS update per target and field-local
+modifiers, then reports BSON request/reply sizes and percentiles.
 
 ## Historical baseline (`ae202c0`)
 

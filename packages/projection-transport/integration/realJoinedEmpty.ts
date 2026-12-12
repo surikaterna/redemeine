@@ -46,7 +46,7 @@ export async function verifyAttestedEmptyInventory(root: MongoClient, auth: Join
   await collection.insertOne({ _id: `baseline:${queueId}:${sourceId}`, kind: 'baseline', record: baseline });
   const operatorApprovals = auth.operatorDb.collection<JoinedApproval>('joined_approvals');
   const { knownEmpty: _flag, emptyInventoryReference: _reference, ...unreviewed } = approval.inventories[0]!;
-  const draft = { ...approval, inventories: [unreviewed] };
+  const draft = { ...approval, inventories: [unreviewed] } as JoinedApproval;
   await operatorApprovals.insertOne({ ...draft, digest: approvalDigest(draft) });
   let rejected = false;
   try { await transport.verifyJoinedCutover(queueId, sourceId); } catch { rejected = true; }

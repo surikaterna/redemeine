@@ -3,7 +3,7 @@ import type {
   ProjectionUuidBase64Url22, VerifiedProjectionSourceCommitStatePatch
 } from '@redemeine/projection-runtime-core';
 import type { AnyBulkWriteOperation, ClientSession } from 'mongodb';
-import type { MongoProjectionStoreOptions, MongoSourceCommitPatchDecision, ProjectionDocumentRecord } from '../types';
+import type { MongoSourceCommitOptions as MongoProjectionStoreOptions, MongoSourceCommitPatchDecision, ProjectionDocumentRecord } from '../types';
 import { planSourceDocumentWrite } from './sourceCommitDelta';
 import { majorityPrimary, type LoadedSourceSnapshot } from './sourceCommitSnapshot';
 import { setIdentityCollation, sourceCommitChunks } from './sourceCommitMembership';

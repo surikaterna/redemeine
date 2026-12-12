@@ -3,6 +3,7 @@ import type {
   CommitProjectionSourceCommitCommitted,
   JoinSeedEdge,
   JoinSeedProvenance,
+  JoinedSourceCommitScope,
   ProjectionChangeTransition,
   ProjectionChangesEmptyReceipt,
   ProjectionChangesRecord,
@@ -16,7 +17,7 @@ export interface ProjectionDocumentRecord<TState = unknown> {
   checkpoint?: Checkpoint;
   updatedAt: string;
   v2Revision?: number;
-  /** Rotated by native writes and joined saves, fencing stale reads and resolving uncertain single writes. */
+  /** Rotated by native writes, fencing stale reads and resolving uncertain writes. */
   v2WriteId?: string;
   sourceProgress?: Readonly<Record<ProjectionUuidBase64Url22, number>>;
   v2LegacyCheckpoint?: Checkpoint | null;
@@ -102,7 +103,7 @@ export interface MongoCollectionLike<TDocument extends Document = Document> {
 
 export type MongoClientLike = Pick<MongoClient, 'startSession'> & Partial<Pick<MongoClient, 'db'>>;
 
-export interface MongoProjectionStoreOptions<TState = unknown> {
+export interface MongoSourceCommitOptions<TState = unknown> {
   collection: MongoCollectionLike<ProjectionDocumentRecord<TState>>;
   linkCollection: MongoCollectionLike<ProjectionLinkRecord>;
   /** Dedicated collection, never shared with scalar links or other projection resources. */
@@ -113,12 +114,21 @@ export interface MongoProjectionStoreOptions<TState = unknown> {
   mongoClient: MongoClientLike;
   transactionOptions?: TransactionOptions;
   now?: () => string;
-  patchPlanTelemetry?: (event: MongoPatchPlanTelemetryEvent) => void;
-  patchPlanCacheMaxEntries?: number;
   onDedupeWarning?: (warning: MongoProjectionDedupeWarning) => void;
   onSourceCommitReconciliation?: (event: MongoSourceCommitReconciliation) => void;
   /** Native write decisions (including retries); excludes target IDs, paths, and values. */
   onSourceCommitPatchPlan?: (event: MongoSourceCommitPatchPlanEvent) => void;
+}
+
+export interface MongoProjectionStoreOptions<TState = unknown> extends Omit<MongoSourceCommitOptions<TState>, 'joinMembershipCollection'> {
+  joinMembershipCollection?: never;
+  patchPlanTelemetry?: (event: MongoPatchPlanTelemetryEvent) => void;
+  patchPlanCacheMaxEntries?: number;
+}
+
+export interface MongoJoinedSourceCommitStoreOptions<TState = unknown> extends MongoSourceCommitOptions<TState> {
+  readonly scope: JoinedSourceCommitScope;
+  joinMembershipCollection: NonNullable<MongoSourceCommitOptions<TState>['joinMembershipCollection']>;
 }
 
 export type MongoSourceCommitPatchDecision =

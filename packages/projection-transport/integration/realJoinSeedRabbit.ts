@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { connect, type ConfirmChannel } from 'amqplib';
 import type { CommandStartedEvent, Db, MongoClient } from 'mongodb';
 import {
-  decodeMongoProjectionChangesReceipt, MongoProjectionStore, type MongoProjectionChangesRecord,
+  decodeMongoProjectionChangesReceipt, createMongoJoinedSourceCommitStore, type MongoProjectionChangesRecord,
   type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
 import { createProjectionCommitCoordinator, joinSeedDeployments } from '@redemeine/projection-worker-core';
@@ -42,15 +42,17 @@ async function setupSeedRabbit(db: Db, client: MongoClient, source: string, queu
   const { manifestId: _, ...body } = registry;
   const manifest = { ...body, manifestId: projectionQueueRegistryDigest(body) };
   const setup = await seedJoinBinding(db, client, true, manifest, source, true, false, {
-    scope: { projectionName: definition.name, generation }, initialView: () => ({ total: 0, effects: [] }),
+    scope: { projectionName: definition.name, generation },
     eventAt: (sequence) => sequence === attachAt ? { type: 'assign', payload: { to: 'C', amount: 5 } }
       : { type: 'delta', payload: { amount: 7 } }
   });
   const changes = db.collection<MongoProjectionChangesRecord>('changes');
-  const store = new MongoProjectionStore<State>({ collection: db.collection<ProjectionDocumentRecord<State>>('views'),
+  const bootstrap = createMongoJoinedSourceCommitStore<State>({
+    scope: { projectionName: definition.name, projectionGeneration: generation, joinSeedVersion: 1 },
+    collection: db.collection<ProjectionDocumentRecord<State>>('views'),
     linkCollection: db.collection('scalar'), joinMembershipCollection: db.collection<ProjectionJoinMembershipRecord>('members'),
     dedupeCollection: db.collection('progress'), changeCollection: changes, mongoClient: client });
-  return { setup, store, changes, manifest, definitions, readCount: () => reads, provideSeed };
+  return { setup, ...bootstrap, changes, manifest, definitions, readCount: () => reads, provideSeed };
 }
 
 type BoundSeed = Awaited<ReturnType<typeof setupSeedRabbit>>;
@@ -77,7 +79,7 @@ async function openTrustedConsumer(channel: ConfirmChannel, bound: BoundSeed, so
   const settlements: RabbitSettlementEvent[] = [];
   const worker = new ProjectionRabbitWorker({ queue, deadLetterExchange: `${queue}.dlx`, deadLetterRoutingKey: 'failed',
     prefetch: 1, maxMessageBytes: maxBytes, retryBackoffMs: 100, coordinator, sourceTail,
-    initialize: () => store.initializeProjectionSourceCommitStore(),
+    initialize: bound.initialize,
     scheduleRetry: async (message, reason) => { failed = message; throw new Error(reason); },
     observeSettlement: (event) => { settlements.push(event); release?.(); } });
   await worker.start(adapter);
@@ -187,7 +189,7 @@ export async function runTrustedJoinSeedRabbit(db: Db, client: MongoClient, uri:
 export async function runJoinSeedRabbit(db: Db, client: MongoClient, uri: string) {
   const source = randomUUID();
   const queue = `${db.databaseName}.initialize`;
-  const { setup, store, changes, manifest, definitions, readCount } = await setupSeedRabbit(db, client, source, queue);
+  const { setup, store, changes, manifest, definitions, readCount, initialize } = await setupSeedRabbit(db, client, source, queue);
   const { indexed: { reader }, sourceOrder, links } = setup;
   const failures: string[] = [];
   const coordinator = createProjectionCommitCoordinator({ manifest, definitions, queueBindingId: queue, sourceOrder, store,
@@ -199,7 +201,7 @@ export async function runJoinSeedRabbit(db: Db, client: MongoClient, uri: string
     const channel = await rabbit.createConfirmChannel();
     await deliverTail(channel, queue, setup, (observeSettlement) => new ProjectionRabbitWorker({
       queue, deadLetterExchange: `${queue}.dlx`, deadLetterRoutingKey: 'failed', prefetch: 1, maxMessageBytes: 100_000,
-      retryBackoffMs: 100, coordinator, sourceTail, initialize: () => sourceOrder.initialize(), observeSettlement,
+      retryBackoffMs: 100, coordinator, sourceTail, initialize: async () => { await initialize(); await sourceOrder.initialize(); }, observeSettlement,
       scheduleRetry: async () => { throw new Error('Unexpected retry in initialization stack.'); }
     }));
     await channel.close();
@@ -207,7 +209,7 @@ export async function runJoinSeedRabbit(db: Db, client: MongoClient, uri: string
     assert.equal(covered, 2);
     assert.deepEqual(failures, []);
     assert.equal(readCount(), 1);
-    assert.equal((await store.load('C'))?.total, 37);
+    assert.equal((await setup.docs.findOne({ _id: 'C' }))?.state.total, 37);
     const proof = evidence(orderId, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 1 });
     assert.deepEqual((await links.findOne())?.seeds, [{ targetDocumentId: 'C', provenance: proof }]);
     const receipts = (await changes.find().sort({ commitSequence: 1 }).toArray()).map(decodeMongoProjectionChangesReceipt);

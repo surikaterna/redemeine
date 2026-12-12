@@ -190,7 +190,6 @@ async function checkRedelivery(rabbit: ChannelModel, publisher: ConfirmChannel, 
 
 export async function checkRealTrustedRabbit(client: MongoClient, db: Db, rabbit: ChannelModel, publisher: ConfirmChannel, queue: string) {
   const fixture = await prepareFixture(db, client, queue, scenario);
-  await fixture.store.initializeProjectionSourceCommitStore();
   const persist = (sequence: number) => persistCommit(fixture, sequence, targets(sequence));
   const active = await openConsumer(rabbit, fixture);
   const { warmEvidence, unpublished } = await checkDeliveries(client, fixture, publisher, active, persist)
@@ -205,7 +204,6 @@ export async function checkRealDirectRabbit(client: MongoClient, db: Db, rabbit:
   const config = { joined: false, recording: true };
   try {
     const fixture = await prepareFixture(db, client, queue, config);
-    await fixture.store.initializeProjectionSourceCommitStore();
     const active = await openConsumer(rabbit, fixture);
     const deliver = async (commit: TapewormProjectionCommit) => {
       await send(publisher, queue, commit);

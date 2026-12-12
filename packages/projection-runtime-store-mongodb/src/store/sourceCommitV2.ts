@@ -16,7 +16,7 @@ import {
   checkProjectionSourceCommitState
 } from '@redemeine/projection-runtime-core';
 import type {
-  MongoProjectionStoreOptions,
+  MongoSourceCommitOptions as MongoProjectionStoreOptions,
   ProjectionDedupeRecord,
   ProjectionLinkRecord
 } from '../types';

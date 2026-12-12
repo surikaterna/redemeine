@@ -1,5 +1,5 @@
 import type { ClientSession } from 'mongodb';
-import type { MongoProjectionStoreOptions } from '../types';
+import type { MongoSourceCommitOptions as MongoProjectionStoreOptions } from '../types';
 import { probeJoinedDocumentFence, type JoinedDocumentFence } from './sourceCommitCandidateFence';
 import type { TransactionExecutor } from './transactionExecutor';
 

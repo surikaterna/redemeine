@@ -135,7 +135,7 @@ async function collect(fixture: Fixture, scenario: DeliveryScenario, publisher: 
     const sample = await send(scenario.joined ? ['A', 'C'] : []);
     if (i >= warmups) samples.push(sample);
   }
-  assert.equal(await fixture.changes.countDocuments(), scenario.recording ? sequence : 0);
+  assert.equal(await fixture.changes.countDocuments({ sourceId: fixture.sourceId }), scenario.recording ? sequence : 0);
   return { ...scenario, warmups, summary: summarizeSamples(samples, db.databaseName), samples };
 }
 
@@ -145,7 +145,6 @@ async function runScenario(client: MongoClient, channel: ConfirmChannel, scenari
   await channel.assertExchange(`${queue}.dlx`, 'direct', { durable: true });
   await channel.assertQueue(queue, { durable: true, deadLetterExchange: `${queue}.dlx`, deadLetterRoutingKey: 'failed' });
   const fixture = await prepareFixture(db, client, queue, scenario);
-  await fixture.store.initializeProjectionSourceCommitStore();
   const trace = new DeliveryTrace(client);
   const publisher = instrumentChannel(channel, queue, trace);
   const worker = workerFor(fixture, scenario, trace, publisher.fail);

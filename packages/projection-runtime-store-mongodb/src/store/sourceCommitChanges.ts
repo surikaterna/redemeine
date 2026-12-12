@@ -10,7 +10,7 @@ import {
   type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
 import type { ClientSession } from 'mongodb';
-import type { MongoProjectionChangesRecord, MongoProjectionStoreOptions } from '../types';
+import type { MongoProjectionChangesRecord, MongoSourceCommitOptions as MongoProjectionStoreOptions } from '../types';
 import { decodeMongoProjectionChangesReceipt, encodeMongoReceipt } from './sourceCommitReceiptCodec';
 
 type ChangeCollection = NonNullable<MongoProjectionStoreOptions['changeCollection']>;

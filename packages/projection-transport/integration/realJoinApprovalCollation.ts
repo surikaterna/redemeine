@@ -56,13 +56,13 @@ async function assertMarkerRequired(setup: Awaited<ReturnType<typeof seedJoinBin
   const key = { _id: `joined_adoption:${queueId}` };
   const marker = await setup.collection.findOne(key);
   assert(marker?.kind === 'joined_adoption');
-  await setup.links.updateOne({}, { $set: { revision: 1 } });
+  await setup.links.insertOne({ _id: 'fault-existing-membership', revision: 1 });
   await setup.collection.updateOne(key, { $set: { approvalDigest: 'malformed' } });
   await assert.rejects(verify, /adoption conflict/);
   await setup.collection.replaceOne(key, marker);
   await verify();
   await setup.collection.deleteOne(key);
-  await assert.rejects(verify, /membership collection differs/);
+  await assert.rejects(verify, /must be empty/);
   assert.equal(await setup.collection.findOne(key), null);
 }
 

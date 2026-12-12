@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ClientSession, Collection } from 'mongodb';
-import type { MongoProjectionStoreOptions } from '../types';
+import type { MongoSourceCommitOptions as MongoProjectionStoreOptions } from '../types';
 import { setIdentityCollation, sourceCommitChunks } from './sourceCommitMembership';
 import type { TransactionExecutor } from './transactionExecutor';
 
@@ -70,13 +70,4 @@ export async function observedCandidateAbsence<TState>(
     if (present.length) return false;
   }
   return true;
-}
-
-export function withJoinedPresenceFence(execute: TransactionExecutor, required: boolean, fence?: JoinedDocumentFence): TransactionExecutor {
-  if (!required) return execute;
-  return (work) => execute(async (session) => {
-    if (!fence) throw new JoinedDocumentFenceError('Joined document presence fencing is not configured.');
-    await acquireJoinedDocumentFence(fence, session);
-    return work(session);
-  });
 }

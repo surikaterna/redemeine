@@ -19,6 +19,7 @@ const order = { aggregateType: 'Order', pure: { eventProjectors: {
 export type State = { id: string; visits: string[] };
 export const strategy = { strategy: 'own_record' } as const;
 export const path = { aggregateType: 'Order', aggregateId: orderId };
+export const joinedFixtureScope = { projectionName: 'boards', projectionGeneration: 'set-generation' } as const;
 
 export function definition(deduplication: ProjectionCommitDefinition<State>['deduplication'] = strategy) {
   return createProjection('boards', (id): State => ({ id, visits: [] }))

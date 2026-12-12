@@ -35,7 +35,7 @@ not create or repair resources, inspect sharding topology, or test data
 permissions.
 
 Separately, start each joined store with the worker's own credentials and
-await `store.initializeProjectionSourceCommitStore()` before consumption.
+await the `initialize()` returned by `createMongoJoinedSourceCommitStore` before consumption.
 Its sidecar permission probe attempts the actual transactional upsert and
 then aborts. The worker does not need the preflight's sidecar catalog
 privileges, and no catalog check runs per message. The deployer preflight

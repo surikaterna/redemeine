@@ -7,14 +7,14 @@ import {
 } from '@redemeine/projection-runtime-core';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import {
-  decodeMongoProjectionChangesReceipt, MongoProjectionStore, type MongoProjectionChangesRecord,
+  decodeMongoProjectionChangesReceipt, createMongoJoinedSourceCommitStore, MongoProjectionStore, type MongoProjectionChangesRecord,
   type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
 import { MongoClient, type Db } from 'mongodb';
-import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
 import { manifest, orderId } from './joinMembershipFixture';
 import { conflict, crossSourceMismatch, failures, order, proven, providerRace, sourceOnlyMetadata, unknown } from './joinSeedScenarios';
-import { evidence, fixtureRuntime, OrderProjection, read, type Backend, type State, viewFixture } from './joinSeedFixture';
+import { evidence, fixtureRuntime, generation, OrderProjection, read, type Backend, type State, viewFixture } from './joinSeedFixture';
 import { providerReceiptRace, recoverSeedReceipt } from './joinSeedReceiptRace';
 import { negativeTargetFence, pausedCrossStream, scaleReadSet, staleUnchangedTarget } from './joinSeedReadSet';
 import { adoptedForwardOnly } from './joinSeedCutover';
@@ -31,19 +31,22 @@ import {
   inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership, seedWriteMetadataBoundary, writeEnvelopeRouting
 } from './joinSeedReviewBoundaries';
 
+const seedScope = { projectionName: 'boards', projectionGeneration: generation, joinSeedVersion: 1 } as const;
+
 function memory<TState = State>(): Backend<TState> {
-  const store = new InMemoryProjectionStore<TState>();
-  return { store: () => store, history: async () => store.getProjectionChanges() };
+  const { store, readChanges } = createInMemoryJoinedSourceCommitStore<TState>(seedScope);
+  return { store: () => store, history: async () => readChanges() };
 }
 
 function mongo<TState = State>(db: Db, client: MongoClient): Backend<TState> {
   const changes = db.collection<MongoProjectionChangesRecord>('changes');
-  const store = () => new MongoProjectionStore({
+  const store = () => createMongoJoinedSourceCommitStore({
+    scope: seedScope,
     collection: db.collection<ProjectionDocumentRecord<TState>>('boards'),
     joinMembershipCollection: db.collection<ProjectionJoinMembershipRecord>('memberships'),
     linkCollection: db.collection('legacy_scalar'), dedupeCollection: db.collection('progress'),
     changeCollection: changes, mongoClient: client
-  });
+  }).store;
   return { store, history: async () => (await changes.find({ kind: 'projection_changes' }).toArray())
     .map(decodeMongoProjectionChangesReceipt)
     .filter((entry) => entry.kind === 'projection_changes') };

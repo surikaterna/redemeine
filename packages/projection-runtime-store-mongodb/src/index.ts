@@ -22,6 +22,7 @@ export type {
 export type {
   MongoCollectionLike,
   MongoProjectionStoreOptions,
+  MongoJoinedSourceCommitStoreOptions,
   MongoPatchPlanTelemetryEvent,
   MongoSourceCommitPatchPlanEvent,
   MongoPatchPlanMode,
@@ -39,6 +40,7 @@ export { assertMongoJoinFenceCatalog } from './joinFenceCatalog';
 export { decodeMongoProjectionChangesReceipt } from './store/sourceCommitReceiptCodec';
 
 export { MongoProjectionStore } from './MongoProjectionStore';
+export { createMongoJoinedSourceCommitStore, type MongoJoinedSourceCommitBootstrap } from './createMongoJoinedSourceCommitStore';
 export { MongoProjectionLinkStore, toLinkId } from './MongoProjectionLinkStore';
 export {
   patch6902ToMongoUpdatePlan

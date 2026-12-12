@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { connect, type ConfirmChannel } from 'amqplib';
 import type { Db, MongoClient } from 'mongodb';
-import { MongoProjectionStore, type MongoProjectionChangesRecord, type ProjectionDedupeRecord } from '@redemeine/projection-runtime-store-mongodb';
+import { createMongoJoinedSourceCommitStore, type MongoProjectionChangesRecord, type ProjectionDedupeRecord } from '@redemeine/projection-runtime-store-mongodb';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import { ProjectionRabbitWorker, SourceTailPoller, type RabbitSettlementEvent } from '../src';
 import type { State } from './joinMembershipFixture';
@@ -41,7 +41,8 @@ export async function runJoinRabbit(db: Db, client: MongoClient, uri: string) {
   const { indexed: { reader }, docs, links, sourceOrder } = setup;
   const changeCollection = db.collection<MongoProjectionChangesRecord>('changes');
   const dedupeCollection = db.collection<ProjectionDedupeRecord>('progress');
-  const store = new MongoProjectionStore<State>({ collection: db.collection('views'), linkCollection: db.collection('scalar'),
+  const { store, initialize } = createMongoJoinedSourceCommitStore<State>({
+    scope: { projectionName: 'boards', projectionGeneration: 'g1' }, collection: db.collection('views'), linkCollection: db.collection('scalar'),
     joinMembershipCollection: db.collection('members'), dedupeCollection, changeCollection, mongoClient: client });
   const coordinator = createProjectionCommitCoordinator({ ...config, queueBindingId: queue, sourceOrder, store,
     rangeReader: reader, maxCommits: 4, maxBytes: 100_000 });
@@ -55,7 +56,7 @@ export async function runJoinRabbit(db: Db, client: MongoClient, uri: string) {
       queue, deadLetterExchange: `${queue}.dlx`, deadLetterRoutingKey: 'failed', prefetch: 1, maxMessageBytes: 100_000,
       retryBackoffMs: 100, coordinator, sourceTail, observeSettlement,
       initialize: async () => {
-        await store.initializeProjectionSourceCommitStore();
+        await initialize();
         await sourceOrder.initialize();
       },
       scheduleRetry: async () => { throw new Error('Unexpected retry in set-mode stack.'); }

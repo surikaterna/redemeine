@@ -4,6 +4,11 @@ Commit-native projection writes require a transaction-capable MongoDB replica se
 `initializeProjectionSourceCommitStore()` during startup. Initialization creates and verifies the unique, non-TTL
 own-record progress index and proves that snapshot/majority transactions are available; startup fails closed otherwise.
 
+For set-v1 use `createMongoJoinedSourceCommitStore({ scope, ...resources })` instead. Await the returned `initialize()`
+before admitting work and pass only its `store` to the coordinator. The closed port accepts only scoped snapshots and
+witnessed definition turns; it has no legacy save, delete, cursor, or batch methods. Start from dedicated empty namespaces
+and apply complete source commits, not imported view rows. See [native join membership sets](../../docs/projection-join-memberships.md).
+
 ## Source progress strategies
 
 - `in_document` stores the complete UUID22-to-commit-sequence map beside each target's user state. Reads remain `_id`

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { expect, jest, test } from '@jest/globals';
 import type { ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
-import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import { definition, orderId, routed, snapshot, type State, turn } from '../../projection-transport/integration/joinMembershipFixture';
-import { evidence, fixtureRuntime, read, type State as SeedState, viewFixture } from '../../projection-transport/integration/joinSeedFixture';
+import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
+import { definition, joinedFixtureScope, orderId, routed, snapshot, type State, turn } from '../../projection-transport/integration/joinMembershipFixture';
+import { evidence, fixtureRuntime, generation, read, type State as SeedState, viewFixture } from '../../projection-transport/integration/joinSeedFixture';
 import { order } from '../../projection-transport/integration/joinSeedScenarios';
 import { createProjectionCommitCoordinator } from '../src';
 import { executeProjectionDefinition } from '../src/projectionDefinitionExecutor';
@@ -17,7 +17,7 @@ function signal() {
 
 // Capture the original same-store evidence used by the writer. Tests place their
 // concurrency gates after this complete read, not between the two fixture lookups.
-function coalescedFixture<T>(native: InMemoryProjectionStore<T>) {
+function coalescedFixture<T>(native: ProjectionSourceCommitStorePort<T>) {
   const load = jest.fn<ProjectionSourceCommitStorePort<T>['loadProjectionSourceCommitSnapshot']>(async (request) => {
     const discovery = request.joinedTargetDiscovery;
     if (!discovery) return native.loadProjectionSourceCommitSnapshot(request);
@@ -37,17 +37,19 @@ function coalescedFixture<T>(native: InMemoryProjectionStore<T>) {
 }
 
 function fixture() {
-  const native = new InMemoryProjectionStore<State>();
+  const { store: native, readChanges } = createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope);
   const { store, load, write } = coalescedFixture(native);
   const options = { store, lanes: createProjectionLaneScheduler(), generation: 'set-generation', maxConflictRetries: 2,
     definition: definition() };
-  return { options, native, load, write, execute: (input: ReturnType<typeof turn>) => executeProjectionDefinition(options, input) };
+  return { options, native, readChanges, load, write, execute: (input: ReturnType<typeof turn>) => executeProjectionDefinition(options, input) };
 }
 
 test('commit before coverage: uncovered replay calls the pure selector but not the handler or seed reader', async () => {
   const source = randomUUID();
   const commit = order(source, 0, [['assign', { to: 'A', amount: 5 }]]);
-  const native = new InMemoryProjectionStore<SeedState>();
+  const { store: native, readChanges } = createInMemoryJoinedSourceCommitStore<SeedState>({
+    projectionName: 'boards', projectionGeneration: generation, joinSeedVersion: 1
+  });
   const { store, load, write } = coalescedFixture(native);
   const provider = jest.fn(async (id: string) => ({ state: { booking: { total: 25 } },
     provenance: evidence(id, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 }) }));
@@ -56,7 +58,7 @@ test('commit before coverage: uncovered replay calls the pure selector but not t
   const select = jest.fn(stream.candidateSelectors!.assign!);
   const handler = jest.fn(stream.handlers.assign!);
   const initializer = jest.fn(view.joinInitializers![0]!.initialize);
-  const backend = { store: () => store, history: async () => native.getProjectionChanges() };
+  const backend = { store: () => store, history: async () => readChanges() };
   const { coverage, options } = fixtureRuntime(backend, { reader, definition: { ...view,
     joinStreams: [{ ...stream, candidateSelectors: { assign: select }, handlers: { ...stream.handlers, assign: handler } }],
     joinInitializers: [{ ...view.joinInitializers![0]!, initialize: initializer }]
@@ -282,7 +284,7 @@ test('a set-v1 store without negotiated absence support cannot receive an unsafe
 });
 
 test.each(['original', 'missing', 'second-read'] as const)('joined forwarding requires the original snapshot: %s', async (evidence) => {
-  const { options, load, native, write } = fixture();
+  const { options, load, native, readChanges, write } = fixture();
   const forward = evidence === 'original';
   write.mockImplementation(async (request, observed) => {
     if (evidence !== 'second-read') return native.commitProjectionSourceCommit(request, forward ? observed : undefined);
@@ -303,7 +305,7 @@ test.each(['original', 'missing', 'second-read'] as const)('joined forwarding re
   expect(durable.ownRecordSequence).toBe(forward ? 0 : null);
   expect(durable.targets[0]?.revision).toBe(forward ? 1 : null);
   expect(durable.joinMemberships?.[0]?.revision).toBe(forward ? 1 : null);
-  expect(native.getProjectionChanges()).toHaveLength(Number(forward));
+  expect(readChanges()).toHaveLength(Number(forward));
 });
 
 test('joined readiness requires negotiated commit evidence before invoking the writer', async () => {

@@ -41,14 +41,14 @@ function fanoutFixture() {
 
 function writeFixture(store: Store, stamp: Date | string, conflict = false) {
   const commit = trigger();
-  return store.commitProjectionSourceCommit({
+  return applyFixtureTurn(store, {
     projectionName: shape.projectionName, projectionGeneration: generation, version: 1, mode: 'atomic-all', commit, stagedLinks: [],
     finalDocuments: (conflict ? ids.slice(0, 1) : ids).map((targetDocumentId, i) => ({
       targetDocumentId, expectedRevision: conflict ? 1 : null,
       finalDocument: { stamp, order: links[i]!.aggregateId, visits: 0, untouched: Array.from({ length: 16 }, (_, line) => ({ line })) },
       statePatch: { kind: 'full', reason: 'unrepresentable-patch' }
     })),
-    ...(!conflict ? { joinSeedVersion: 1, joinMembershipFences: fences.map((row) => ({ ...row, expectedRevision: null })) } : {}),
+    ...(!conflict ? { joinSeedVersion: 1, joinMembershipFences: fences.map((row) => ({ ...row, expectedRevision: null })) } : { joinMembershipFences: [] }),
     progress: { strategy: 'own_record', source: { sourceId: commit.streamId, expectedSequence: null, finalSequence: 0 } }
   });
 }
@@ -176,3 +176,4 @@ export async function retainedFanout(backend: Backend<RetainedFanoutState>, comp
   console.log(JSON.stringify({ scenario: 'retained-fanout', kind, mongo, compatibility, firstSnapshots: expectedLoads.length,
     redeliverySnapshots: loads.length, writes, untouchedLines: count * 16, observedLineVisits: probe?.visits }));
 }
+import { applyFixtureTurn } from './witnessFixtureTurn';

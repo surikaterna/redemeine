@@ -29,7 +29,8 @@ function approvalIdentity(resources: Resources, adoption: ProjectionTransportJoi
     const item = inventories[index]!;
     if (item.projectionName !== projectionName || item.generation !== generation) throw new Error('Joined approval resource scope mismatch.');
     return { projectionName, generation, linkNamespace: collectionNamespace(item.links), documentNamespace: collectionNamespace(item.documents),
-      formatType: joinMembership === undefined ? 'missing' : 'string', format: joinMembership ?? null };
+      formatType: joinMembership === undefined ? 'missing' : 'string', format: joinMembership ?? null,
+      ...(joinMembership === 'set-v1' ? { nativeEmpty: true as const } : {}) };
   });
   const { queueBindingId, manifestId, registryGeneration, transportNamespace, approvalDigest } = adoption;
   return { _id: `joined_approval:${queueBindingId}`, kind: 'joined_approval', queueBindingId, manifestId,
@@ -45,10 +46,18 @@ function identityStrings(values: Record<string, string | null>, path: string): D
   }));
 }
 
+function nativeEmptyApproval(): Document {
+  return { $and: [
+    { $eq: ['$$scope.expectedSets', []] }, { $eq: ['$$scope.knownEmpty', true] },
+    ...['maxLinkRows', 'maxEdges', 'maxTargetBytes'].map((field) => ({ $eq: [`$$scope.${field}`, 0] }))
+  ] };
+}
+
 function identityProjection({ scopes, ...header }: ReturnType<typeof approvalIdentity>): Document {
-  const scopeValues = scopes.map(({ formatType: _formatType, ...values }, index) => ({
+  const scopeValues = scopes.map(({ formatType: _formatType, nativeEmpty, ...values }, index) => ({
     $let: { vars: { scope: { $arrayElemAt: ['$inventories', index] } },
-      in: { ...identityStrings(values, '$$scope.'), formatType: { $type: '$$scope.format' } } }
+      in: { ...identityStrings(values, '$$scope.'), formatType: { $type: '$$scope.format' },
+        ...(nativeEmpty ? { nativeEmpty: nativeEmptyApproval() } : {}) } }
   }));
   return { ...identityStrings(header, '$'), scopes: { $cond: [
     { $isArray: '$inventories' },

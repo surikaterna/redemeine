@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   isCanonicalProjectionUuid, JoinTurnBudget, joinMembershipKey, projectionUuidToBase64Url22, registerNativeProjectionCaptureSnapshot,
+  ProjectionPersistedJoinMembershipError,
   type CommitProjectionSourceCommitRequest, type LoadProjectionSourceCommitSnapshotRequest,
   type ProjectionJoinMembership, type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
 import type { ClientSession, FindOptions } from 'mongodb';
-import type { MongoProjectionStoreOptions, ProjectionDocumentRecord } from '../types';
+import type { MongoSourceCommitOptions as MongoProjectionStoreOptions, ProjectionDocumentRecord } from '../types';
 import { readSnapshotChangeReceipt } from './sourceCommitChanges';
 import { checkedSourceCommitIds, readMongoMemberships, setIdentityCollation, sourceCommitChunks } from './sourceCommitMembership';
 import type { TransactionExecutor } from './transactionExecutor';
@@ -65,7 +66,14 @@ async function readSetDocuments<TState>(ids: readonly string[], options: MongoPr
   for (const chunk of sourceCommitChunks(checkedSourceCommitIds(ids, (id) => id))) {
     if (!options.collection.find) throw new Error('Join membership sets require Mongo batched document reads.');
     for (const row of await options.collection.find({ _id: { $in: chunk } },
-      { ...readOptions, collation: setIdentityCollation }).toArray()) rows.set(row._id, row);
+      { ...readOptions, collation: setIdentityCollation }).toArray()) {
+      if (!canCaptureRow(row) || !(row.v2Revision! > 0)
+        || Object.hasOwn(row, 'v2ObservedUpdatedAt') || Object.hasOwn(row, 'v2LegacyCheckpoint')
+        || Object.hasOwn(row, 'v2LegacyCheckpointPresent') || Object.hasOwn(row, 'sourceProgress')) {
+        throw new ProjectionPersistedJoinMembershipError(`Invalid native joined projection row: ${row._id}`);
+      }
+      rows.set(row._id, row);
+    }
   }
   return ids.map((id) => [id, rows.get(id) ?? null]);
 }

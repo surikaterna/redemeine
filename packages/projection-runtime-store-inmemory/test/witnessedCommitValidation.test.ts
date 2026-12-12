@@ -1,5 +1,5 @@
-import type { CommitProjectionSourceCommitRequest, LoadProjectionSourceCommitSnapshotRequest } from '@redemeine/projection-runtime-core';
-import { InMemoryProjectionStore } from '../src';
+import type { CommitProjectionSourceCommitRequest, LoadProjectionSourceCommitSnapshotRequest, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import { createInMemoryJoinedSourceCommitStore, InMemoryProjectionStore } from '../src';
 
 const sourceId = '00000000-0000-4000-8000-000000000001';
 const source = { aggregateType: 'Order', aggregateId: 'one' };
@@ -14,7 +14,7 @@ const read: LoadProjectionSourceCommitSnapshotRequest = {
 };
 
 async function setup() {
-  const store = new InMemoryProjectionStore<{ value: number }>();
+  const { store } = createInMemoryJoinedSourceCommitStore<{ value: number }>(read);
   const snapshot = await store.loadProjectionSourceCommitSnapshot(read);
   const request: CommitProjectionSourceCommitRequest<{ value: number }> = {
     version: 1,
@@ -44,7 +44,7 @@ async function setup() {
     absentCandidateDocumentIds: ['absent'],
     progress: { strategy: 'own_record', source: { sourceId, expectedSequence: null, finalSequence: 0 } }
   };
-  return { store, snapshot, request };
+  return { store: store as ProjectionSourceCommitStorePort<{ value: number }>, snapshot, request };
 }
 
 const terminal = (reason: string) => ({ version: 1, status: 'rejected', category: 'terminal', retryable: false, reason });
@@ -63,8 +63,7 @@ test.each([
   const malformed = { ...request, absentCandidateDocumentIds: ids as typeof request.absentCandidateDocumentIds };
 
   await expect(store.commitProjectionSourceCommit(malformed, snapshot)).resolves.toEqual(terminal(reason));
-  await expect(store.commitProjectionSourceCommit(malformed)).resolves.toEqual(terminal(reason));
-  expect(store.getAll().size).toBe(0);
+  await expect(store.commitProjectionSourceCommit(malformed)).resolves.toMatchObject({ status: 'rejected', category: 'terminal' });
   expect(await store.loadProjectionSourceCommitSnapshot(read)).toMatchObject({
     targets: snapshot.targets,
     joinMemberships: snapshot.joinMemberships,
@@ -78,7 +77,20 @@ test('a valid candidate list still requires the exact original read and observed
 
   await expect(store.commitProjectionSourceCommit(request, { ...snapshot })).resolves.toEqual(failure);
   const otherRead = await store.loadProjectionSourceCommitSnapshot(read);
+  const foreign = (await setup()).snapshot;
+  await expect(store.commitProjectionSourceCommit({ ...request, joinedCommitReadId: foreign.joinedCommitReadId }, foreign)).resolves.toEqual(failure);
   await expect(store.commitProjectionSourceCommit(request, otherRead)).resolves.toEqual(failure);
   await expect(store.commitProjectionSourceCommit({ ...request, absentCandidateDocumentIds: ['unobserved'] }, snapshot)).resolves.toEqual(failure);
   await expect(store.commitProjectionSourceCommit(request, snapshot)).resolves.toMatchObject({ status: 'committed' });
+});
+
+test('joined and legacy mutation surfaces are disjoint', async () => {
+  const { store, snapshot, request } = await setup();
+  for (const key of ['load', 'save', 'delete', 'clear', 'commitAtomic', 'commitAtomicMany', 'getCheckpoint',
+    'getDedupeCheckpoint', 'resolveTarget', 'documents', 'getAll', 'getProjectionChanges']) {
+    expect(key in store).toBe(false);
+  }
+  await expect(store.loadProjectionSourceCommitSnapshot({ ...read, projectionGeneration: 'wrong' })).rejects.toThrow(/registered/);
+  await expect(store.commitProjectionSourceCommit({ ...request, mode: 'atomic-all' }, snapshot)).resolves.toMatchObject({ status: 'rejected' });
+  await expect(new InMemoryProjectionStore().loadProjectionSourceCommitSnapshot(read)).rejects.toThrow(/createInMemoryJoinedSourceCommitStore/);
 });
