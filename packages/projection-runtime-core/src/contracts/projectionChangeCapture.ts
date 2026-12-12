@@ -140,7 +140,7 @@ function sealMembershipFences(fences: NonNullable<CommitProjectionSourceCommitRe
 
 /** Seal routing and receipt inputs; no state copies or revalidation of captured payloads. */
 export function sealProjectionCaptureRequest<T>(request: CommitProjectionSourceCommitRequest<T>): CommitProjectionSourceCommitRequest<T> {
-  const { additionalWrites, joinMembershipFences, ...rest } = request;
+  const { additionalWrites, joinMembershipFences, absentCandidateDocumentIds, ...rest } = request;
   const append = additionalWrites?.[0];
   const sequences = new Map<readonly ProjectionChangeTransition[], readonly ProjectionChangeTransition[]>();
   const capturedLists = request.joinSeedVersion === 1 ? new WeakSet<readonly ProjectionChangeTransition[]>() : undefined;
@@ -176,6 +176,7 @@ export function sealProjectionCaptureRequest<T>(request: CommitProjectionSourceC
     progress: sealProgress(request.progress),
     stagedLinks: Object.freeze(request.stagedLinks.map((link) => Object.freeze({ ...link }))),
     ...(joinMembershipFences ? { joinMembershipFences: sealMembershipFences(joinMembershipFences) } : {}),
+    ...(absentCandidateDocumentIds ? { absentCandidateDocumentIds: Object.freeze([...absentCandidateDocumentIds]) } : {}),
     ...(append && targets ? { additionalWrites: Object.freeze([Object.freeze({ ...append, targets })] as const) }
       : additionalWrites === undefined ? {} : { additionalWrites })
   });

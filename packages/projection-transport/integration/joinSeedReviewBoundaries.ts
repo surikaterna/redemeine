@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION, type CommitProjectionSourceCommitRequest, type JoinSeedProvenance, type ProjectionSourceCommit
+  MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION, type CommitProjectionSourceCommitRequest, type JoinSeedProvenance, type ProjectionSourceCommit,
+  type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
 import { decodeMongoProjectionChangesReceipt } from '@redemeine/projection-runtime-store-mongodb';
 import type { MongoClient } from 'mongodb';
 import { orderId } from './joinMembershipFixture';
 import { evidence, fixtureRuntime, generation, path, read, snapshotFixture, type Backend, type State, viewFixture } from './joinSeedFixture';
 import { complete, order } from './joinSeedScenarios';
+import { witnessFixtureTurn, withFixtureWitness } from './witnessFixtureTurn';
+
+async function submitter(backend: Backend, request: CommitProjectionSourceCommitRequest<State>) {
+  const store = backend.store();
+  const original = await witnessFixtureTurn(store, request);
+  return (turn = request) => store.commitProjectionSourceCommit(withFixtureWitness(turn, original), original);
+}
 
 async function assertNoReceipt(backend: Backend, commit: ProjectionSourceCommit) {
   const { changeReceipt } = await backend.store().loadProjectionSourceCommitSnapshot({
@@ -88,13 +96,13 @@ export async function seedHistoryBoundary(backend: Backend) {
   const source = randomUUID();
   const proof = evidence(orderId, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 });
   const request = historyRequest(source, proof);
-  const store = backend.store();
+  const apply = await submitter(backend, request);
   const baseline = await read(backend, source, 'a');
   const inherited = Object.setPrototypeOf(new Array<JoinSeedProvenance>(1), Object.assign(Object.create(Array.prototype), { 0: proof }));
   const [append] = request.additionalWrites!;
   const target = append.targets[0]!;
   const transition = target.transitions[0]!;
-  const submit = (joinSeeds: readonly JoinSeedProvenance[]) => store.commitProjectionSourceCommit({
+  const submit = (joinSeeds: readonly JoinSeedProvenance[]) => apply({
     ...request, additionalWrites: [{ ...append, targets: [{ ...target, transitions: [{ ...transition, joinSeeds }] }] }]
   });
   const limit = MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION;
@@ -109,7 +117,7 @@ export async function seedHistoryBoundary(backend: Backend) {
     assert.deepEqual(await read(backend, source, 'a'), baseline);
     await assertNoReceipt(backend, request.commit);
   }
-  const invalid = await store.commitProjectionSourceCommit({
+  const invalid = await apply({
     ...request, additionalWrites: [{ ...append, targets: [{ ...target, transitions: [accessor] }] }]
   });
   assert.equal(invalid.status, 'rejected');
@@ -121,7 +129,7 @@ export async function seedHistoryBoundary(backend: Backend) {
   const [receipt] = await backend.history();
   assert(receipt);
   assert.deepEqual(receipt.targets[0]?.transitions[0]?.joinSeeds, [proof]);
-  const replay = await backend.store().commitProjectionSourceCommit(request);
+  const replay = await apply();
   assert.equal(replay.status, 'committed', JSON.stringify(replay));
   assert.equal(replay.replayed, true);
   const { states, row, progress } = await read(backend, source, 'a');
@@ -138,13 +146,14 @@ export async function seedHistoryOwnership(backend: Backend) {
   const proof = evidence(orderId, 'projection', position);
   const later = evidence(orderId, 'projection', { ...position, commitSequence: 1 });
   const request = historyRequest(source, proof);
+  const apply = await submitter(backend, request);
   const [append] = request.additionalWrites!;
   const target = append.targets[0]!;
   const limit = MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION;
   const descriptors = Array.from({ length: limit }, (_, index) => index % 2 ? later : proof);
   const expected = structuredClone(descriptors);
   const transitions = [{ ...target.transitions[0]!, joinSeeds: descriptors }];
-  const pending = backend.store().commitProjectionSourceCommit({
+  const pending = apply({
     ...request, additionalWrites: [{ ...append, targets: [{ ...target, transitions }] }]
   });
   position.commitSequence = 99;
@@ -157,7 +166,7 @@ export async function seedHistoryOwnership(backend: Backend) {
   assert.deepEqual(result.additionalWrites?.[0].targets[0]?.transitions.map((item) => item.joinSeeds), [expected]);
   const loaded = await backend.history();
   assert.deepEqual(loaded[0]?.targets[0]?.transitions.map((item) => item.joinSeeds), [expected]);
-  const exact = await backend.store().commitProjectionSourceCommit({
+  const exact = await apply({
     ...request, joinMembershipFences: [{ ...request.joinMembershipFences![0]!,
       seeds: [{ targetDocumentId: 'a', provenance: expected[0]! }] }],
     additionalWrites: [{ ...append, targets: [{ ...target, transitions: [{ ...target.transitions[0]!, joinSeeds: [expected[0]!] }] }] }]
@@ -192,8 +201,10 @@ export async function inheritedSeedHistoryField(backend: Backend, versioned: boo
     Object.create({ get joinSeeds() { getterReads += 1; return undefined; } })
   ];
   const baseline = await read(backend, source, 'a');
+  const control = request({ unrelated: true });
+  const apply = await submitter(backend, control);
   for (const prototype of inherited) {
-    const result = await backend.store().commitProjectionSourceCommit(request(prototype));
+    const result = await apply(request(prototype));
     assert.equal(result.status, 'rejected', JSON.stringify(result));
     assert.equal(result.category, 'terminal');
     assert.equal(result.retryable, false);
@@ -201,11 +212,10 @@ export async function inheritedSeedHistoryField(backend: Backend, versioned: boo
     assert.deepEqual(await read(backend, source, 'a'), baseline);
     await assertNoReceipt(backend, base.commit);
   }
-  const control = request({ unrelated: true });
-  const result = await backend.store().commitProjectionSourceCommit(control);
+  const result = await apply();
   assert.equal(result.status, 'committed', JSON.stringify(result));
   const [history] = await backend.history();
-  const replay = await backend.store().commitProjectionSourceCommit(control);
+  const replay = await apply();
   assert.equal(replay.status, 'committed', JSON.stringify(replay));
   assert.equal(replay.replayed, true);
   for (const record of [result.additionalWrites?.[0], history, replay.additionalWrites?.[0]]) {
@@ -247,16 +257,17 @@ export async function seedWriteMetadataBoundary(backend: Backend) {
     accessorSeeds: { ...noHistory, joinMembershipFences: [Object.defineProperty({ ...bareFence }, 'seeds', { enumerable: true, get: getter })] },
     proxyPrototype: { ...noHistory, joinMembershipFences: [Object.setPrototypeOf({ ...bareFence }, prototypeProxy)] }
   };
+  const apply = await submitter(backend, request);
   const baseline = await read(backend, source, 'a');
   for (const [label, invalid] of Object.entries(cases)) {
-    const result = await backend.store().commitProjectionSourceCommit(invalid);
+    const result = await apply(invalid);
     assert.equal(result.status, 'rejected', `${label}: ${JSON.stringify(result)}`);
     assert.equal(result.category, 'terminal', label);
     assert.deepEqual(await read(backend, source, 'a'), baseline, label);
     await assertNoReceipt(backend, request.commit);
   }
   assert.deepEqual([getterReads, proxyTraps], [0, 0]);
-  const control = await backend.store().commitProjectionSourceCommit(request);
+  const control = await apply();
   assert.equal(control.status, 'committed', JSON.stringify(control));
   assert.deepEqual((await read(backend, source, 'a')).row.seeds, seeds);
   assert.deepEqual((await backend.history())[0]?.targets[0]?.transitions[0]?.joinSeeds, [proof]);
@@ -282,12 +293,13 @@ function malformedEnvelopeFields(request: CommitProjectionSourceCommitRequest<St
 }
 
 async function assertRejectedEnvelope(backend: Backend, store: ReturnType<Backend['store']>,
-  invalid: CommitProjectionSourceCommitRequest<State>, label: string, baseline: Awaited<ReturnType<typeof read>>, client?: MongoClient) {
+  invalid: CommitProjectionSourceCommitRequest<State>, original: ProjectionSourceCommitSnapshot<State>,
+  label: string, baseline: Awaited<ReturnType<typeof read>>, client?: MongoClient) {
   let commands = 0;
   const command = () => { commands++; };
   client?.on('commandStarted', command);
   try {
-    const result = await store.commitProjectionSourceCommit(invalid);
+    const result = await store.commitProjectionSourceCommit(invalid, original);
     assert.equal(result.status, 'rejected', `${label}: ${JSON.stringify(result)}`);
     assert.equal(result.category, 'terminal', label);
     assert.equal(result.retryable, false, label);
@@ -309,28 +321,31 @@ export async function writeEnvelopeRouting(backend: Backend, mode: 'ordinary' | 
   const fences = [{ ...path, expectedRevision: null, targetDocumentIds: ['a'] }];
   const ordinaryFields = { additionalWrites: plainWrites, joinMembershipFences: fences };
   const request: CommitProjectionSourceCommitRequest<State> = mode === 'versioned' ? { ...ordinary, joinSeedVersion: 1, joinMembershipFences: fences }
-    : mode === 'proxy-ordinary-fields' ? { ...ordinary, ...ordinaryFields } : ordinary;
+    : mode === 'proxy-ordinary-fields' ? { ...ordinary, ...ordinaryFields } : { ...ordinary, joinMembershipFences: [] };
   let getterReads = 0;
   const cases = mode === 'ordinary' || mode === 'versioned'
     ? malformedEnvelopeFields(request, seeded, ordinaryFields, () => { getterReads++; }) : [];
   const baseline = await read(backend, source, 'a');
   const store = backend.store();
+  const original = await witnessFixtureTurn(store, request);
   const unversionedSeed: CommitProjectionSourceCommitRequest<State> = { ...ordinary, additionalWrites: [append], joinMembershipFences: joinMembershipFences! };
-  const wrongRoute = mode === 'ordinary' ? unversionedSeed
-    : mode === 'versioned' ? new Proxy(request, {}) : new Proxy(unversionedSeed, {});
-  for (const [label, invalid] of [...cases, ['seed-metadata-in-wrong-route', wrongRoute] as const]) {
-    await assertRejectedEnvelope(backend, store, invalid, label, baseline, client);
+  const wrongRoute = withFixtureWitness(mode === 'versioned' ? request : unversionedSeed, original);
+  for (const [label, invalid] of cases) {
+    await assertRejectedEnvelope(backend, store, withFixtureWitness(invalid, original), original, label, baseline, client);
   }
+  await assertRejectedEnvelope(backend, store, mode === 'ordinary' ? wrongRoute : new Proxy(wrongRoute, {}),
+    original, 'seed-metadata-in-wrong-route', baseline, client);
   assert.equal(getterReads, 0);
-  const result = await store.commitProjectionSourceCommit(mode.startsWith('proxy') ? new Proxy<typeof request>(request, {
+  const witnessed = withFixtureWitness(request, original);
+  const result = await store.commitProjectionSourceCommit(mode.startsWith('proxy') ? new Proxy<CommitProjectionSourceCommitRequest<State>>(witnessed, {
     getOwnPropertyDescriptor: Reflect.getOwnPropertyDescriptor, getPrototypeOf: Reflect.getPrototypeOf, get: Reflect.get
-  }) : request);
+  }) : witnessed, original);
   assert.equal(result.status, 'committed', JSON.stringify(result));
   const saved = await read(backend, source, 'a');
   assert.equal(saved.progress, 0);
   assert.equal(saved.states[0]?.total, 25);
   assert.equal(saved.row.seeds, undefined);
-  assert.deepEqual(saved.row.targetDocumentIds, request === ordinary ? [] : ['a']);
+  assert.deepEqual(saved.row.targetDocumentIds, request.joinMembershipFences?.length ? ['a'] : []);
   const receipts = await backend.history();
   assert.deepEqual(receipts.map((receipt) => receipt.targets[0]?.transitions[0]), mode === 'proxy-ordinary-fields' ? [transition] : []);
   console.log(JSON.stringify({ scenario: 'raw-write-envelope-routing', mode, rejected: cases.length + 1, getterReads,

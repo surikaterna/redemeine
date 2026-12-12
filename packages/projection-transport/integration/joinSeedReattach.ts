@@ -13,7 +13,8 @@ function storeForMode(backend: Backend, compatibility: boolean): ProjectionSourc
     sourceCommitSnapshotCapability: compatibility ? undefined : store.sourceCommitSnapshotCapability,
     loadProjectionSourceCommitSnapshot: (request) => store.loadProjectionSourceCommitSnapshot(request),
     commitProjectionSourceCommit(request, snapshot) {
-      assert.equal(snapshot === undefined, compatibility);
+      assert.equal(snapshot?.joinedCommitEvidenceCapability, 'read-bound-original-v2');
+      assert.equal(request.joinedCommitReadId, snapshot?.joinedCommitReadId);
       return store.commitProjectionSourceCommit(request, snapshot);
     }
   };

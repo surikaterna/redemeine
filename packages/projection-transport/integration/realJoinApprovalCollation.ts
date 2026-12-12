@@ -36,7 +36,9 @@ async function assertRejectedFields(approvals: Collection<JoinedApproval>, origi
     ['inventories.0.projectionName', original.inventories[0]!.projectionName.toUpperCase()],
     ['inventories.0.generation', original.inventories[0]!.generation.toUpperCase()],
     ['inventories.0.linkNamespace', original.inventories[0]!.linkNamespace.toUpperCase()],
-    ['inventories.0.documentNamespace', oversized], ['inventories.0.format', ['set-v1']], ['inventories', {}], ['inventories', []]
+    ['inventories.0.documentNamespace', oversized], ['inventories.0.format', ['set-v1']], ['inventories', {}], ['inventories', []],
+    ['inventories.0.expectedSets', [{}]], ['inventories.0.knownEmpty', false],
+    ['inventories.0.maxLinkRows', 1], ['inventories.0.maxEdges', 1], ['inventories.0.maxTargetBytes', 1]
   ] as const;
   for (const [field, value] of invalid) {
     await approvals.updateOne(key, { $set: { [field]: value } });
@@ -56,13 +58,13 @@ async function assertMarkerRequired(setup: Awaited<ReturnType<typeof seedJoinBin
   const key = { _id: `joined_adoption:${queueId}` };
   const marker = await setup.collection.findOne(key);
   assert(marker?.kind === 'joined_adoption');
-  await setup.links.updateOne({}, { $set: { revision: 1 } });
+  await setup.links.insertOne({ _id: 'fault-existing-membership', revision: 1 });
   await setup.collection.updateOne(key, { $set: { approvalDigest: 'malformed' } });
   await assert.rejects(verify, /adoption conflict/);
   await setup.collection.replaceOne(key, marker);
   await verify();
   await setup.collection.deleteOne(key);
-  await assert.rejects(verify, /membership collection differs/);
+  await assert.rejects(verify, /must be empty/);
   assert.equal(await setup.collection.findOne(key), null);
 }
 

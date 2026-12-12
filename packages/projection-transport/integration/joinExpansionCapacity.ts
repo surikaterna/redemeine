@@ -62,7 +62,7 @@ function observeStore(store: Store, compatibility: boolean, keys: typeof shortKe
 
 async function provisionMembers(store: Store, keys: readonly string[]) {
   const commit = turn(randomUUID(), 0, 'A', [['route']], 'Board');
-  const result = await store.commitProjectionSourceCommit({ version: 1, mode: 'atomic-all', projectionName: 'boards',
+  const result = await applyFixtureTurn(store, { version: 1, mode: 'atomic-all', projectionName: 'boards',
     projectionGeneration: 'set-generation', commit, finalDocuments: [], stagedLinks: [],
     progress: { strategy: 'own_record', source: { sourceId: commit.streamId, expectedSequence: null, finalSequence: 0 } },
     joinMembershipFences: keys.map((aggregateId) => ({ aggregateType: 'Order', aggregateId, expectedRevision: null, targetDocumentIds: [member] })) });
@@ -133,3 +133,4 @@ export async function runExpansionCapacityMatrix(makeStore: () => Store, backend
     }
   }
 }
+import { applyFixtureTurn } from './witnessFixtureTurn';

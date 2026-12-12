@@ -38,10 +38,11 @@ export async function scaleReadSet(backend: Backend, size: number, compat: boole
   }));
   const commit = turn(randomUUID(), 0, 'A', [['attach', { cancel: true, ids }],
     ...ids.map((id): ['attach', { seed: true; ids: string[] }] => ['attach', { seed: true, ids: [id] }])], 'Board');
-  const commands = { views: 0, memberships: 0, progress: 0, receipts: 0, commits: 0, writes: 0, total: 0 };
+  const commands = { views: 0, memberships: 0, progress: 0, receipts: 0, commits: 0, writes: 0, presenceWrites: 0, total: 0 };
   function record({ commandName, command }: CommandStartedEvent) {
     commands.total += 1;
     if (commandName === 'insert' || commandName === 'update') commands.writes += 1;
+    if (commandName === 'update' && command.update === '_redemeine_join_document_fences') commands.presenceWrites += 1;
     if (commandName === 'commitTransaction') commands.commits += 1;
     if (commandName !== 'find') return;
     if (command.find === 'boards') commands.views += 1;
@@ -59,8 +60,10 @@ export async function scaleReadSet(backend: Backend, size: number, compat: boole
     assert.equal(commands.views, compat ? 3 + size : 2);
     assert.equal(commands.memberships, compat ? 2 + size : 1);
     assert.equal(commands.receipts, compat ? 3 + size : 0);
-    assert.equal(commands.writes, 4);
-    assert.equal(commands.total, compat ? 29 + (size - 1) * 5 : 18);
+    // Both paths pay a fence update + abort at startup and another update for candidate creation.
+    assert.equal(commands.presenceWrites, 2);
+    assert.equal(commands.writes - commands.presenceWrites, 4);
+    assert.equal(commands.total, (compat ? 29 + (size - 1) * 5 : 18) + 3);
   }
   assert.equal((await backend.history())[0]?.targets[0]?.transitions.flatMap((t) => t.joinSeeds ?? []).length, size);
   console.log(JSON.stringify({ scenario: 'join seed read-set scale', backend: client ? 'mongo' : 'memory', size, compat, reads, ...counts, commands }));

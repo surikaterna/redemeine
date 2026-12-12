@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import {
   joinMembershipKey, type ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
-import { MongoProjectionStore, type MongoProjectionChangesRecord, type MongoProjectionStoreOptions,
+import { createMongoJoinedSourceCommitStore, type MongoProjectionChangesRecord, type MongoJoinedSourceCommitStoreOptions,
   type ProjectionJoinMembershipRecord } from '@redemeine/projection-runtime-store-mongodb';
 import type { Db, MongoClient } from 'mongodb';
-import { coordinator, fixtureCoverage, fixtureOptions, orderId, path, type State, turn } from './joinMembershipFixture';
+import { coordinator, fixtureCoverage, fixtureOptions, joinedFixtureScope, orderId, path, type State, turn } from './joinMembershipFixture';
 
 type Phase = 'initial' | 'full' | 'compat-full' | 'fallback-write';
 type Proof = 'match' | 'empty' | 'missing' | 'mismatch' | 'unavailable' | 'none' | 'off' | 'fresh';
@@ -18,7 +18,8 @@ async function receiptRace(db: Db, client: MongoClient, phase: Phase, proof: Pro
   const receipts = db.collection<MongoProjectionChangesRecord>(`receipt-changes-${suffix}`);
   const sets = db.collection<ProjectionJoinMembershipRecord>(`receipt-sets-${suffix}`);
   const progress = db.collection(`receipt-progress-${suffix}`);
-  const storeOptions: Omit<MongoProjectionStoreOptions<State>, 'changeCollection'> = {
+  const storeOptions: Omit<MongoJoinedSourceCommitStoreOptions<State>, 'changeCollection'> = {
+    scope: joinedFixtureScope,
     mongoClient: client, collection: db.collection(views.collectionName), joinMembershipCollection: sets,
     linkCollection: db.collection(`receipt-scalar-${suffix}`), dedupeCollection: db.collection(progress.collectionName) };
   const strategy = proof === 'none' ? { strategy: 'none' as const, reason: 'fixture', duplicateEffects: 'acknowledged' as const }
@@ -30,16 +31,16 @@ async function receiptRace(db: Db, client: MongoClient, phase: Phase, proof: Pro
     const { projectionChanges: _runtime, ...definition } = options.definitions[0]!;
     return { ...options, definitions: [definition], manifest: { ...options.manifest, definitions: [entry] } };
   };
-  await sets.insertOne({ _id: key, ...path, format: 'set-v1', revision: 0, targetDocumentIds: ['A', 'B'] });
+  await sets.insertOne({ _id: key, ...path, format: 'set-v1', revision: 1, targetDocumentIds: ['A', 'B'] });
   const event = turn(randomUUID(), 0, orderId, [['ordinary']]);
-  const winnerOptions = optionsFor(new MongoProjectionStore({ ...storeOptions, changeCollection: receipts }));
+  const winnerOptions = optionsFor(createMongoJoinedSourceCommitStore({ ...storeOptions, changeCollection: receipts }).store);
   const winner = coordinator({ ...winnerOptions, sourceOrder: { ...winnerOptions.sourceOrder,
     async advanceCoverage() { throw new Error('interrupted before advancing coverage'); } } });
 
   let disrupted = false;
   let proofReads = 0;
   let totalReads = 0;
-  const raw = new MongoProjectionStore<State>({ ...storeOptions, changeCollection: {
+  const { store: raw } = createMongoJoinedSourceCommitStore<State>({ ...storeOptions, changeCollection: {
     updateOne: receipts.updateOne.bind(receipts),
     async findOne(filter, readOptions) {
       totalReads++;
@@ -50,6 +51,7 @@ async function receiptRace(db: Db, client: MongoClient, phase: Phase, proof: Pro
       return receipts.findOne(filter, readOptions);
     }
   } });
+  const native: ProjectionSourceCommitStorePort<State> = raw;
   async function disrupt() {
     if (proof === 'fresh') return;
     if (proof === 'empty') await sets.updateOne({ _id: key }, { $set: { targetDocumentIds: [] }, $inc: { revision: 1 } });
@@ -73,7 +75,7 @@ async function receiptRace(db: Db, client: MongoClient, phase: Phase, proof: Pro
     async commitProjectionSourceCommit(request, snapshot) {
       if (phase === 'fallback-write') await disrupt();
       const readsBeforeCommit = totalReads;
-      const result = await raw.commitProjectionSourceCommit(request, snapshot);
+      const result = await native.commitProjectionSourceCommit(request, snapshot);
       if (proof === 'fresh') assert.equal(totalReads, readsBeforeCommit, 'fresh writes must not probe receipts');
       return result;
     }
@@ -107,7 +109,7 @@ async function invalidAttachDoesNotProbeReceipts(db: Db, client: MongoClient) {
   const progress = db.collection('invalid-attach-progress');
   const receipts = db.collection<MongoProjectionChangesRecord>('invalid-attach-changes');
   let reads = 0;
-  const store = new MongoProjectionStore<State>({ mongoClient: client, collection: db.collection(views.collectionName),
+  const { store } = createMongoJoinedSourceCommitStore<State>({ scope: joinedFixtureScope, mongoClient: client, collection: db.collection(views.collectionName),
     joinMembershipCollection: sets, linkCollection: db.collection('invalid-attach-scalar'),
     dedupeCollection: db.collection(progress.collectionName), changeCollection: {
       updateOne: receipts.updateOne.bind(receipts),

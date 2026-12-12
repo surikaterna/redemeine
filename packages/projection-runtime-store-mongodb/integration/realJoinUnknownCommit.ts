@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { captureProjectionSourceEvent, joinMembershipKey, sealProjectionCaptureRequest,
-  type CommitProjectionSourceCommitRequest, type JoinSeedEdge } from '@redemeine/projection-runtime-core';
+  type CommitProjectionSourceCommitRequest, type JoinSeedEdge, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type { ClientSession, CommandStartedEvent, Db, MongoClient } from 'mongodb';
-import { MongoProjectionStore, type MongoProjectionStoreOptions } from '../src';
+import { createMongoJoinedSourceCommitStore, type MongoJoinedSourceCommitStoreOptions } from '../src';
+import { witnessJoinedTurn } from './witnessJoinedTurn';
 
 type State = { visits: number };
 type Request = CommitProjectionSourceCommitRequest<State>;
@@ -25,7 +26,7 @@ function request(name: string): Request {
 
 export function injectUnknown(client: MongoClient) {
   let injection: { abort: boolean; after?: () => Promise<void> } | undefined;
-  const mongoClient = { startSession(): ClientSession {
+  const mongoClient = { db: client.db.bind(client), startSession(): ClientSession {
     const session = client.startSession();
     const withTransaction: ClientSession['withTransaction'] = async (work, options) => {
       const next = injection;
@@ -57,29 +58,32 @@ export function injectUnknown(client: MongoClient) {
 }
 
 function prepare(db: Db, client: MongoClient, name: string) {
-  const options: MongoProjectionStoreOptions<State> = {
+  const options: MongoJoinedSourceCommitStoreOptions<State> = {
+    scope: { projectionName: name, projectionGeneration: 'g1', joinSeedVersion: 1 },
     collection: db.collection(`${name}_views`), linkCollection: db.collection(`${name}_scalar`),
     joinMembershipCollection: db.collection(`${name}_sets`), dedupeCollection: db.collection(`${name}_progress`),
     changeCollection: db.collection(`${name}_changes`), mongoClient: client
   };
   const { mongoClient, arm } = injectUnknown(client);
   const outcomes: string[] = [];
-  const suspect = new MongoProjectionStore({ ...options, mongoClient, onSourceCommitReconciliation: ({ outcome }) => outcomes.push(outcome) });
-  return { suspect, rival: new MongoProjectionStore(options), arm, outcomes };
+  const { store: suspect, initialize } = createMongoJoinedSourceCommitStore({
+    ...options, mongoClient, onSourceCommitReconciliation: ({ outcome }) => outcomes.push(outcome)
+  });
+  return { suspect, rival: createMongoJoinedSourceCommitStore(options).store, initialize, arm, outcomes };
 }
 
 async function assertAborted(db: Db, client: MongoClient, rivalEffects: 'none' | 'missing' | 'different' | 'identical') {
-  const plan = request(`unknown_${rivalEffects}`);
+  const plan = { ...request(`unknown_${rivalEffects}`), absentCandidateDocumentIds: ['not-created'] };
   const { suspect, rival, arm, outcomes } = prepare(db, client, plan.projectionName);
-  await suspect.initializeProjectionSourceCommitStore();
+  const apply = await witnessJoinedTurn(suspect, plan);
   arm({ abort: true, after: async () => {
     if (rivalEffects === 'none') return;
     const fences = rivalEffects === 'missing' ? [] : rivalEffects === 'different'
       ? [{ ...membership, targetDocumentIds: ['B'] }] : [membership];
-    const result = await rival.commitProjectionSourceCommit({ ...plan, joinMembershipFences: fences });
+    const result = await (await witnessJoinedTurn(rival, { ...plan, joinMembershipFences: fences }))();
     assert.equal(result.status, 'committed');
   } });
-  const result = await suspect.commitProjectionSourceCommit(plan);
+  const result = await apply();
   assert.deepEqual(result, { version: 1, status: 'rejected', category: 'transient', retryable: true,
     reason: 'ambiguous transaction outcome' }, `${rivalEffects} rival: ${JSON.stringify(result)}`);
   assert.deepEqual(outcomes, ['ambiguous']);
@@ -96,14 +100,14 @@ async function assertCommitted(db: Db, client: MongoClient, superseded: boolean,
       finalDocuments: [{ targetDocumentId: 'A', expectedRevision: null, finalDocument: { visits: 1 } }]
     }) };
   const { suspect, rival, arm, outcomes } = prepare(db, client, plan.projectionName);
-  await suspect.initializeProjectionSourceCommitStore();
+  const apply = await witnessJoinedTurn(suspect, plan);
   arm({ abort: false, after: async () => {
     if (!superseded) return;
-    const result = await rival.commitProjectionSourceCommit({ ...base, progress: { strategy: 'none' },
-      joinMembershipFences: [{ ...membership, expectedRevision: 1, targetDocumentIds: [] }] });
+    const result = await (await witnessJoinedTurn(rival, { ...base, progress: { strategy: 'none' },
+      joinMembershipFences: [{ ...membership, expectedRevision: 1, targetDocumentIds: [] }] }))();
     assert.equal(result.status, 'committed');
   } });
-  const result = await suspect.commitProjectionSourceCommit(plan);
+  const result = await apply();
   if (superseded && !recorded) {
     assert(result.status === 'rejected' && result.retryable && result.reason === 'ambiguous transaction outcome');
     assert.deepEqual(outcomes, ['ambiguous']);
@@ -123,13 +127,13 @@ async function assertRecordedRivalReplay(db: Db, client: MongoClient) {
   const plan: Request = { ...request('unknown_recorded_rival'),
     additionalWrites: [{ kind: 'projection_changes', collection: 'views', targets: [] }] };
   const { suspect, rival, arm, outcomes } = prepare(db, client, plan.projectionName);
-  await suspect.initializeProjectionSourceCommitStore();
+  const apply = await witnessJoinedTurn(suspect, plan);
   const rivalMembership = { ...membership, aggregateId: 'rival-order' };
   arm({ abort: true, after: async () => {
-    const result = await rival.commitProjectionSourceCommit({ ...plan, joinMembershipFences: [rivalMembership] });
+    const result = await (await witnessJoinedTurn(rival, { ...plan, joinMembershipFences: [rivalMembership] }))();
     assert.equal(result.status, 'committed');
   } });
-  const result = await suspect.commitProjectionSourceCommit(plan);
+  const result = await apply();
   assert.equal(result.status, 'committed', JSON.stringify(result));
   assert.equal(result.replayed, true, 'only the rival wrote the durable receipt');
   assert.equal(result.emptyChangeReceipt?.kind, 'projection_changes_empty');
@@ -140,15 +144,15 @@ async function assertRecordedRivalReplay(db: Db, client: MongoClient) {
 async function assertPreparedCommit(db: Db, client: MongoClient) {
   const base = request('unknown_prepared');
   const { suspect, arm, outcomes } = prepare(db, client, base.projectionName);
-  await suspect.initializeProjectionSourceCommitStore();
   const snapshot = await suspect.loadProjectionSourceCommitSnapshot({
     projectionName: base.projectionName, projectionGeneration: base.projectionGeneration, sourceId: base.commit.streamId,
-    targetDocumentIds: ['A'], links: [membership], joinMembership: 'set-v1', progressStrategy: 'own_record', prepareSourceCommit: true
+    targetDocumentIds: ['A', 'B'], links: [membership], joinMembership: 'set-v1', progressStrategy: 'own_record', prepareSourceCommit: true
   });
   const capture = captureProjectionSourceEvent({ visits: 0 }, base.commit.events[0],
     (draft) => { draft.visits++; }, true, { snapshot, targetId: 'A' });
   assert(capture.transition);
-  const plan = sealProjectionCaptureRequest({ ...base, finalDocuments: [{
+  const plan = sealProjectionCaptureRequest({ ...base, mode: 'atomic-all-joined-witnessed' as const,
+    joinedCommitReadId: snapshot.joinedCommitReadId!, joinMembershipFences: [membership], absentCandidateDocumentIds: ['B'], finalDocuments: [{
     targetDocumentId: 'A', expectedRevision: null, finalDocument: capture.state,
     statePatch: { kind: 'ordered', transitions: [capture.transition] }
   }] });
@@ -159,12 +163,13 @@ async function assertPreparedCommit(db: Db, client: MongoClient) {
   arm({ abort: false });
   client.on('commandStarted', monitor);
   try {
-    const result = await suspect.commitProjectionSourceCommit(plan, snapshot);
+    const port: ProjectionSourceCommitStorePort<State> = suspect;
+    const result = await port.commitProjectionSourceCommit(plan, snapshot);
     assert.equal(result.status, 'committed', JSON.stringify(result));
     assert.deepEqual(result.linkRevisions, { [key]: 1 });
     assert.deepEqual(result.documentRevisions, { A: 1 });
     assert.deepEqual(outcomes, ['committed']);
-    assert.equal(viewFinds.length, 1, 'prepared write should not reread views until proof');
+    assert.equal(viewFinds.length, 2, 'prepared write reads absence and then reconciles the unknown outcome');
   } finally {
     client.off('commandStarted', monitor);
   }
@@ -173,9 +178,9 @@ async function assertPreparedCommit(db: Db, client: MongoClient) {
 async function assertMembershipOnly(db: Db, client: MongoClient, strategy: 'own_record' | 'none') {
   const plan = request(`unknown_membership_only_${strategy}`);
   const { suspect, arm, outcomes } = prepare(db, client, plan.projectionName);
-  await suspect.initializeProjectionSourceCommitStore();
+  const apply = await witnessJoinedTurn(suspect, strategy === 'none' ? { ...plan, progress: { strategy } } : plan);
   arm({ abort: false });
-  const result = await suspect.commitProjectionSourceCommit(strategy === 'none' ? { ...plan, progress: { strategy } } : plan);
+  const result = await apply();
   if (strategy === 'own_record') {
     assert.equal(result.status, 'committed');
     assert.deepEqual(result.linkRevisions, { [key]: 1 });
@@ -196,13 +201,13 @@ async function assertSeedWitness(db: Db, client: MongoClient, corrupt: boolean) 
   } }];
   const plan: Request = { ...base, joinSeedVersion: 1, joinMembershipFences: [{ ...membership, seeds }],
     finalDocuments: [{ targetDocumentId: 'A', expectedRevision: null, finalDocument: { visits: 1 } }] };
-  await suspect.initializeProjectionSourceCommitStore();
+  const apply = await witnessJoinedTurn(suspect, plan);
   arm({ abort: false, after: async () => {
     if (!corrupt) return;
     await db.collection(`${base.projectionName}_sets`).updateOne({ aggregateId: 'order' },
       { $set: { 'seeds.0.provenance.position.commitSequence': 12 } });
   } });
-  const result = await suspect.commitProjectionSourceCommit(plan);
+  const result = await apply();
   if (corrupt) assert(result.status === 'rejected' && result.retryable && result.reason === 'ambiguous transaction outcome');
   else {
     assert.equal(result.status, 'committed', JSON.stringify(result));
@@ -224,11 +229,11 @@ export async function checkRealJoinUnknownCommit(db: Db, client: MongoClient): P
   for (const corrupt of [false, true]) await assertSeedWitness(db, client, corrupt);
   const plan = request('unknown_corrupt_proof');
   const { suspect, arm, outcomes } = prepare(db, client, plan.projectionName);
-  await suspect.initializeProjectionSourceCommitStore();
+  const apply = await witnessJoinedTurn(suspect, plan);
   arm({ abort: false, after: async () => {
     await db.collection('unknown_corrupt_proof_sets').updateOne({}, { $set: { targetDocumentIds: ['B', 'A'] } });
   } });
-  assert.deepEqual(await suspect.commitProjectionSourceCommit(plan), {
+  assert.deepEqual(await apply(), {
     version: 1, status: 'rejected', category: 'transient', retryable: true, reason: 'ambiguous transaction outcome'
   });
   assert.deepEqual(outcomes, ['ambiguous']);

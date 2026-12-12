@@ -16,11 +16,13 @@ import {
   checkProjectionSourceCommitState
 } from '@redemeine/projection-runtime-core';
 import type {
-  MongoProjectionStoreOptions,
+  MongoSourceCommitOptions as MongoProjectionStoreOptions,
   ProjectionDedupeRecord,
   ProjectionLinkRecord
 } from '../types';
 import { isMongoPhysicalCapacityError } from './mongoCapacityError';
+import { acquireJoinedDocumentFence, duplicateOnIndex, JoinedDocumentFenceError, mongoErrorCode,
+  observedCandidateAbsence, type JoinedDocumentFence } from './sourceCommitCandidateFence';
 import {
   appendSourceCommitChange,
   isTransientSourceCommitError,
@@ -33,13 +35,11 @@ import { MongoReceiptCapacityError, MongoReceiptEncodingError } from './sourceCo
 import {
   confirmSingleSourceWrite, didWrite, executeBatchedSourceDocuments, executeSourceDocumentWrites, planSourceDocumentWrites, revisionFilter
 } from './sourceCommitDocuments';
-import { linkId, ownId, readMongoSourceSnapshot, type LoadedSourceSnapshot, type NativeSourceSnapshot } from './sourceCommitSnapshot';
+import {
+  linkId, matchesObservedFences, ownId, readMongoSourceSnapshot, validateSourceSnapshot, type LoadedSourceSnapshot, type NativeSourceSnapshot
+} from './sourceCommitSnapshot';
+import { OWN_PROGRESS_INDEX } from './sourceCommitReadiness';
 import { writeMongoMemberships } from './sourceCommitMembership';
-
-const recordsEqual = (left: Readonly<Record<string, number>>, right: Readonly<Record<string, number>>): boolean => {
-  const keys = Object.keys(left);
-  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
-};
 
 const conflict = (reason: string): CommitProjectionSourceCommitResult => ({
   version: 1,
@@ -52,42 +52,6 @@ const conflict = (reason: string): CommitProjectionSourceCommitResult => ({
 const terminal = (reason: string): CommitProjectionSourceCommitResult => ({
   version: 1, status: 'rejected', category: 'terminal', retryable: false, reason
 });
-
-const validateSnapshot = <TState>(
-  request: CommitProjectionSourceCommitRequest<TState>,
-  snapshot: ProjectionSourceCommitSnapshot<TState>
-): string | null => {
-  const documents = new Map(snapshot.targets.map((target) => [target.targetDocumentId, target]));
-  for (const document of request.finalDocuments) {
-    const observed = documents.get(document.targetDocumentId);
-    if (observed?.revision !== document.expectedRevision) {
-      return `document revision conflict for ${document.targetDocumentId}`;
-    }
-    if (document.legacyOriginal && JSON.stringify(observed?.legacyOriginal) !== JSON.stringify(document.legacyOriginal)) {
-      return `legacy document changed before first touch: ${document.targetDocumentId}`;
-    }
-  }
-  const key = (type: string, id: string) => linkId(request.projectionName, request.projectionGeneration, type, id);
-  const links = new Map(snapshot.links.map((link) => [key(link.aggregateType, link.aggregateId), link.revision]));
-  for (const link of request.stagedLinks) {
-    if (links.get(key(link.aggregateType, link.aggregateId)) !== link.expectedRevision) return 'link revision conflict';
-  }
-  const memberships = new Map(snapshot.joinMemberships?.map((row) =>
-    [joinMembershipKey(row.aggregateType, row.aggregateId), row.revision]));
-  for (const row of request.joinMembershipFences ?? []) {
-    if (memberships.get(joinMembershipKey(row.aggregateType, row.aggregateId)) !== row.expectedRevision) return 'join membership revision conflict';
-  }
-  if (request.progress.strategy === 'own_record') {
-    return snapshot.ownRecordSequence === request.progress.source.expectedSequence ? null : 'own-record sequence conflict';
-  }
-  if (request.progress.strategy === 'in_document') {
-    for (const progress of request.progress.targets) {
-      const actual = documents.get(progress.targetDocumentId)?.sourceProgress ?? {};
-      if (!recordsEqual(actual, progress.expected)) return `in-document progress conflict for ${progress.targetDocumentId}`;
-    }
-  }
-  return null;
-};
 
 const writeLinks = async <TState>(
   request: CommitProjectionSourceCommitRequest<TState>,
@@ -183,7 +147,7 @@ function prepareSourceCommit<TState>(
   const historyFailure = projectionChangesHistoryFailure(request, snapshot);
   if (historyFailure) return terminal(historyFailure);
   if (lacksLegacyOriginal(request, snapshot)) return terminal('Legacy document first touch requires original state CAS.');
-  const failure = validateSnapshot(request, snapshot);
+  const failure = validateSourceSnapshot(request, snapshot);
   if (failure) return failure.startsWith('legacy document changed') ? terminal(failure) : conflict(failure);
   const { verified, failure: invalidChange } = checkProjectionSourceCommitState(request, snapshot, captures !== undefined, captures);
   if (invalidChange) return terminal(invalidChange);
@@ -214,7 +178,10 @@ async function persistSourceCommit<TState>(
   const documentRevisions = setMode ? await executeBatchedSourceDocuments(prepared.writes, options, Boolean(request.additionalWrites), session)
     : await executeSourceDocumentWrites(prepared.writes, options, Boolean(request.additionalWrites), session);
   const linkRevisions = setMode ? await writeMongoMemberships(request, options, session) : await writeLinks(request, options, session);
-  await writeOwnProgress(request, options, session, writeId);
+  await writeOwnProgress(request, options, session, writeId).catch((error: unknown) => {
+    if (setMode && duplicateOnIndex(error, OWN_PROGRESS_INDEX)) throw new Error('projection-v2-occ:own-record', { cause: error });
+    throw error;
+  });
   return appendSourceCommitChange(prepared.receipt, committed(request, documentRevisions, linkRevisions), options.changeCollection, session);
 }
 
@@ -241,28 +208,31 @@ async function persistSingle<TState>(
   }
 }
 
-function matchesObservedFences<T>(fresh: LoadedSourceSnapshot<T>, observed: NativeSourceSnapshot<T>): boolean {
-  return [...fresh.rows].every(([id, row]) => {
-    const previous = observed.rows.get(id);
-    return row?.v2Revision === previous?.v2Revision && row?.v2WriteId === previous?.v2WriteId && row?.updatedAt === previous?.updatedAt
-      && row?.v2ObservedUpdatedAt === previous?.v2ObservedUpdatedAt
-      && (!row || !Object.hasOwn(row, 'checkpoint'));
-  });
-}
-
 async function runSourceCommit<TState>(
   request: CommitProjectionSourceCommitRequest<TState>,
   options: MongoProjectionStoreOptions<TState>,
   execute: <T>(work: (session: ClientSession) => Promise<T>) => Promise<T>,
   observed: ObservedSourceCommit<TState> | undefined,
-  writeId: string
+  writeId: string,
+  documentFence?: JoinedDocumentFence
 ): Promise<CommitProjectionSourceCommitResult> {
+  const absences = request.absentCandidateDocumentIds;
+  const changesPresence = absences || request.finalDocuments.some(({ expectedRevision }) => expectedRevision === null);
+  if (absences && !documentFence) throw new JoinedDocumentFenceError('Joined document presence fencing is not configured.');
+  const checkAbsences = async (session: ClientSession) => {
+    if (absences && !await observedCandidateAbsence(absences, options, session)) throw new Error('projection-v2-occ:joined candidate is no longer absent');
+  };
+  const persistFenced = async (session: ClientSession, prepared: Prepared) => {
+    if (changesPresence && documentFence) await acquireJoinedDocumentFence(documentFence, session);
+    await checkAbsences(session);
+    return persistSourceCommit(request, options, session, prepared, writeId);
+  };
   if (observed?.captures) {
     try {
       const prepared = prepareSourceCommit(request, options, observed.loaded, writeId, observed.captures);
       if (!('writes' in prepared)) return prepared;
       if (canWriteSingle(request, observed.loaded)) return persistSingle(request, options, prepared);
-      return execute((session) => persistSourceCommit(request, options, session, prepared, writeId));
+      return execute((session) => persistFenced(session, prepared));
     } catch (error) {
       if (!(error instanceof MongoReceiptCapacityError || error instanceof MongoReceiptEncodingError)) throw error;
       // The size/shape was computed against the prepared read set. Confirm those fences coherently
@@ -272,8 +242,18 @@ async function runSourceCommit<TState>(
   return execute(async (session) => {
     const loaded = await readMongoSourceSnapshot(snapshotForCommit(request), options, session);
     if (observed && !matchesObservedFences(loaded, observed.loaded)) return conflict('projection source snapshot changed');
-    const prepared = prepareSourceCommit(request, options, loaded, writeId, observed?.captures);
-    return 'writes' in prepared ? persistSourceCommit(request, options, session, prepared, writeId) : prepared;
+    let prepared: Prepared | CommitProjectionSourceCommitResult;
+    try {
+      prepared = prepareSourceCommit(request, options, loaded, writeId, observed?.captures);
+    } catch (error) {
+      if (error instanceof MongoReceiptCapacityError || error instanceof MongoReceiptEncodingError) await checkAbsences(session);
+      throw error;
+    }
+    // Reject invalid receipts without issuing writes. A concurrent change to the presence
+    // fence since this transaction's snapshot forces Mongo to retry before any turn writes.
+    if ('writes' in prepared) return persistFenced(session, prepared);
+    await checkAbsences(session);
+    return prepared;
   });
 }
 
@@ -302,8 +282,13 @@ function classifyCommitError(request: CommitProjectionSourceCommitRequest, error
   if (error instanceof MongoReceiptCapacityError || error instanceof MongoReceiptEncodingError) return terminal(error.message);
   if (error instanceof Error && error.message.startsWith('Detected legacy writer after first touch:')) return terminal(error.message);
   if (error instanceof Error && error.message === 'projection-v2-occ:projection_changes') return conflict(error.message);
-  if (request.joinMembershipFences && error instanceof Error && (error.message.startsWith('projection-v2-occ:')
-    || ('code' in error && error.code === 11000))) return conflict(error.message);
+  if (error instanceof JoinedDocumentFenceError) return terminal(error.message);
+  if (request.joinMembershipFences && error instanceof Error) {
+    if (error.message.startsWith('projection-v2-occ:') || duplicateOnIndex(error, '_id_')) {
+      return conflict(error.message);
+    }
+    if (mongoErrorCode(error) === 11000 || mongoErrorCode(error) === 121) return terminal(error.message);
+  }
   if (request.finalDocuments.some((document) => document.legacyOriginal) && error instanceof Error) {
     return terminal(`First-touch transaction outcome requires operator inspection: ${error.message}`);
   }
@@ -320,12 +305,13 @@ export async function commitMongoV2<TState>(
   execute: <T>(work: (session: ClientSession) => Promise<T>) => Promise<T>,
   writeId: string,
   observed?: ObservedSourceCommit<TState>,
-  preparedRequest = false
+  preparedRequest = false,
+  documentFence?: JoinedDocumentFence
 ): Promise<CommitProjectionSourceCommitResult> {
   // The store validates the complete request before readiness or opening a write transaction.
   let result: CommitProjectionSourceCommitResult;
   try {
-    result = await runSourceCommit(request, options, execute, observed, writeId);
+    result = await runSourceCommit(request, options, execute, observed, writeId, documentFence);
   } catch (error) {
     if (error instanceof ProjectionPersistedJoinMembershipError || error instanceof ProjectionJoinCapacityError) {
       return resolveMembershipReadRejection(request, options, error);

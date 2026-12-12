@@ -10,7 +10,7 @@ import type {
   ProjectionStoreAtomicManyResult,
   ProjectionStoreCommitAtomicManyRequest
 } from '@redemeine/projection-runtime-core';
-import { prepareProjectionSeedWrite } from '@redemeine/projection-runtime-core';
+import { prepareProjectionSeedWrite, validateCommitProjectionSourceCommitRelationships } from '@redemeine/projection-runtime-core';
 import { executeCommitAtomicMany } from './internal/commitAtomicMany';
 import type { StoredDocument } from './internal/storedDocument';
 import {
@@ -29,13 +29,10 @@ import {
 export class InMemoryProjectionStore<TState = unknown> implements IProjectionStore<TState> {
   readonly projectionChangesCapability = 'atomic-turn-receipts-v1' as const;
   readonly sourceCommitSnapshotCapability = 'revision-cas-v1' as const;
-  readonly joinMembershipCapability = 'set-v1' as const;
-  readonly joinSeedCapability = 'atomic-join-seed-v1' as const;
   private documents = new Map<string, StoredDocument<TState>>();
   private links = new Map<string, string>();
   private dedupe = new Map<string, Checkpoint>();
   private v2 = createV2State();
-  private readonly joinSeedSnapshots = new WeakMap<ProjectionSourceCommitSnapshot<TState>, ReadonlyMap<string, StoredDocument<TState> | undefined>>();
   private readonly emittedWarnings = new Set<string>();
 
   constructor(private readonly options: { onDedupeWarning?: (warning: ProjectionDedupeWarning) => void } = {}) {}
@@ -78,15 +75,10 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
   async loadProjectionSourceCommitSnapshot(
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>> {
-    if (request.joinSeedVersion !== undefined && (request.joinSeedVersion !== 1 || !request.joinMembership)) {
-      throw new Error('Invalid join initialization snapshot request.');
+    if (request.joinMembership !== undefined || request.joinSeedVersion !== undefined || request.joinedTargetDiscovery !== undefined) {
+      throw new Error('Use createInMemoryJoinedSourceCommitStore for set-v1 joined storage.');
     }
-    const snapshot = loadV2Snapshot(request, this.documents, this.v2);
-    if (request.prepareSourceCommit && request.joinSeedVersion === 1 && !snapshot.targets.some((target) => target.legacyOriginal)) {
-      snapshot.joinSeedReadSet = 'revision-cas-v1';
-      this.joinSeedSnapshots.set(snapshot, new Map(request.targetDocumentIds.map((id) => [id, this.documents.get(id)])));
-    }
-    return snapshot;
+    return loadV2Snapshot(request, this.documents, this.v2);
   }
 
   async commitProjectionSourceCommit(
@@ -96,9 +88,13 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
     const prepared = prepareProjectionSeedWrite(request);
     if (typeof prepared === 'string') return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: prepared };
     request = prepared;
-    const observed = snapshot && this.joinSeedSnapshots.get(snapshot);
-    const stale = observed && [...observed].some(([id, document]) => this.documents.get(id) !== document);
-    const execution = commitV2(request, this.documents, this.v2, snapshot !== undefined, stale);
+    const malformed = validateCommitProjectionSourceCommitRelationships(request);
+    if (malformed) return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: malformed };
+    if (request.joinMembershipFences !== undefined) {
+      return { version: 1, status: 'rejected', category: 'terminal', retryable: false,
+        reason: 'Use createInMemoryJoinedSourceCommitStore for set-v1 joined storage.' };
+    }
+    const execution = commitV2(request, this.documents, this.v2, snapshot !== undefined);
     if (!execution.documents || !execution.state) return execution.result;
     this.documents = execution.documents;
     this.v2 = execution.state;

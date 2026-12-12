@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { expect, jest, test } from '@jest/globals';
-import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import { evidence, fixtureRuntime, read, type Backend, type State, viewFixture } from '../../projection-transport/integration/joinSeedFixture';
+import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
+import { evidence, fixtureRuntime, generation, read, type Backend, type State, viewFixture } from '../../projection-transport/integration/joinSeedFixture';
 import { order } from '../../projection-transport/integration/joinSeedScenarios';
 
+const makeStore = () => createInMemoryJoinedSourceCommitStore<State>({ projectionName: 'boards', projectionGeneration: generation, joinSeedVersion: 1 });
+
 test.each([false, true])('rejects a promise-returning handler with a staged seed (compatibility=%s)', async (compatibility) => {
-  const store = new InMemoryProjectionStore<State>();
+  const { store, readChanges } = makeStore();
   if (compatibility) Object.defineProperty(store, 'sourceCommitSnapshotCapability', { value: undefined });
-  const backend: Backend = { store: () => store, history: async () => store.getProjectionChanges() };
+  const backend: Backend = { store: () => store, history: async () => readChanges() };
   const provider = jest.fn(async () => null);
   const write = jest.spyOn(store, 'commitProjectionSourceCommit');
   const { definition, reader } = viewFixture(provider);
@@ -45,9 +47,9 @@ test.each([false, true])('rejects a promise-returning handler with a staged seed
 });
 
 test.each([false, true])('initializer thenable is observed once and never writes (compatibility=%s)', async (compatibility) => {
-  const store = new InMemoryProjectionStore<State>();
+  const { store, readChanges } = makeStore();
   if (compatibility) Object.defineProperty(store, 'sourceCommitSnapshotCapability', { value: undefined });
-  const backend: Backend = { store: () => store, history: async () => store.getProjectionChanges() };
+  const backend: Backend = { store: () => store, history: async () => readChanges() };
   const source = randomUUID();
   const { definition, reader } = viewFixture(async (id) => ({ state: { booking: { total: 25 } },
     provenance: evidence(id, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 }) }));

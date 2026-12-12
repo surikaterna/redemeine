@@ -1,6 +1,13 @@
 import { describe, expect, test } from '@jest/globals';
 import { createProjectionLaneScheduler } from '../src';
-import { observeProjectionLaneCountForTest } from '../src/targetLaneScheduler';
+import {
+  observeProjectionLaneCountForTest, observeProjectionLanes, observeProjectionReadActivityForTest,
+  runProjectionTargetLanes, trackProjectionMembershipWrite
+} from '../src/targetLaneScheduler';
+
+const scope = { name: 'boards', generation: 'g1' };
+const otherScope = { ...scope, generation: 'g2' };
+const order = { aggregateType: 'Order', aggregateId: '42' };
 
 describe('projection lane scheduler lifecycle', () => {
   test('reclaims high-cardinality idle lanes', async () => {
@@ -70,5 +77,63 @@ describe('projection lane scheduler lifecycle', () => {
     await Promise.all([first, overlap]);
     expect(events).toEqual(['start:A', 'run:C', 'end:A', 'run:A2']);
     expect(observeProjectionLaneCountForTest(scheduler)).toBe(0);
+  });
+});
+
+describe('joined discovery observations', () => {
+  test('tracks an already-active target through lane release, including physical ID aliases across scopes', async () => {
+    const scheduler = createProjectionLaneScheduler();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const prior = runProjectionTargetLanes(scheduler, otherScope, ['A'], () => gate);
+    const read = observeProjectionLanes(scheduler, scope, [])!;
+    expect(read.canReuse(['A'])).toBe(false);
+    expect(read.canReuse(['B'])).toBe(true);
+    release();
+    await prior;
+    expect(read.canReuse(['A'])).toBe(false);
+    read.close();
+    expect(read.canReuse(['B'])).toBe(false);
+    expect(observeProjectionReadActivityForTest(scheduler)).toEqual({ targets: 0, membershipWrites: 0, observations: 0 });
+  });
+
+  test('membership writes match exact scopes and a failed in-flight write does not leave an active key', async () => {
+    const scheduler = createProjectionLaneScheduler();
+    let fail!: (reason: Error) => void;
+    const write = new Promise<never>((_, reject) => { fail = reject; });
+    const prior = trackProjectionMembershipWrite(scheduler, scope, [order], () => write);
+    const overlap = observeProjectionLanes(scheduler, scope, [order])!;
+    const disjoint = observeProjectionLanes(scheduler, otherScope, [order])!;
+    expect(overlap.canReuse([])).toBe(true);
+    expect(disjoint.canReuse([])).toBe(true);
+    await runProjectionTargetLanes(scheduler, scope, ['unrelated'], async () => {});
+    expect(overlap.canReuse([])).toBe(false);
+    expect(disjoint.canReuse([])).toBe(true);
+    fail(new Error('ambiguous'));
+    await expect(prior).rejects.toThrow('ambiguous');
+    expect(overlap.canReuse([])).toBe(false);
+    expect(disjoint.canReuse([])).toBe(true);
+    overlap.close();
+    disjoint.close();
+    expect(observeProjectionReadActivityForTest(scheduler)).toEqual({ targets: 0, membershipWrites: 0, observations: 0 });
+  });
+
+  test('observation saturation fails closed and leaves no history for later reads', async () => {
+    const scheduler = createProjectionLaneScheduler();
+    const active = Array.from({ length: 32 }, () => observeProjectionLanes(scheduler, scope, [])!);
+    expect(observeProjectionLanes(scheduler, scope, [])).toBeUndefined();
+    const [read, ...remaining] = active;
+    remaining.forEach((value) => value.close());
+    await runProjectionTargetLanes(scheduler, scope, Array.from({ length: 257 }, (_, index) => `lane-${index}`), async () => {});
+    expect(read?.canReuse(['untouched'])).toBe(false);
+    read?.close();
+    const long = observeProjectionLanes(scheduler, scope, [])!;
+    await runProjectionTargetLanes(scheduler, scope, ['x'.repeat(32_769)], async () => {});
+    expect(long.canReuse(['untouched'])).toBe(false);
+    long.close();
+    const next = observeProjectionLanes(scheduler, scope, [])!;
+    expect(next.canReuse(['lane-0'])).toBe(true);
+    next.close();
+    expect(observeProjectionReadActivityForTest(scheduler)).toEqual({ targets: 0, membershipWrites: 0, observations: 0 });
   });
 });

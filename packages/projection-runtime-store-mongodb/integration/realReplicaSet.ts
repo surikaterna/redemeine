@@ -15,6 +15,8 @@ import { checkRealProjectionChanges } from './realProjectionChanges';
 import { checkRealFineGrainedChanges } from './realFineGrainedChanges';
 import { checkRealSourceCommitRoundTrips } from './realSourceCommitRoundTrips';
 import { checkRealJoinUnknownCommit } from './realJoinUnknownCommit';
+import { checkRealJoinedCandidateSnapshots } from './realJoinedCandidateSnapshot';
+import { checkRealJoinFenceCatalog } from './realJoinFenceCatalog';
 import { checkRealJoinReceiptCodec } from './realJoinReceiptCodec';
 
 const uri = process.env.REDEMEINE_MONGO_URI;
@@ -297,6 +299,8 @@ const run = async (): Promise<void> => {
   await checkRealProjectionChanges(db, client);
   await checkRealFineGrainedChanges(db, client);
   await checkRealJoinUnknownCommit(db, client);
+  const joinedCandidateSnapshots = await checkRealJoinedCandidateSnapshots(db, client);
+  const joinFenceCatalog = await checkRealJoinFenceCatalog(client);
   const joinSeedReceiptCodec = await checkRealJoinReceiptCodec(db, client);
   const sourceCommitRoundTrips = await checkRealSourceCommitRoundTrips(db, client);
   const receipt = {
@@ -316,6 +320,8 @@ const run = async (): Promise<void> => {
     projectionChangesAtomicity: 'passed',
     fineGrainedHistoryAndMongoWrites: 'passed',
     joinUnknownCommitReconciliation: 'passed',
+    joinedCandidateSnapshots,
+    joinFenceCatalog,
     joinSeedReceiptCodec,
     sourceCommitRoundTrips,
     cleanup: 'pending'

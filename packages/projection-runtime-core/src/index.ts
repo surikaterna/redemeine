@@ -264,3 +264,5 @@ export {
   matchNativeProjectionCaptures,
   type VerifiedProjectionSourceCommitStatePatch
 } from './contracts';
+export { bindJoinedSourceCommitStore, type JoinedSourceCommitScope, type JoinedSourceCommitStorePort,
+  type WitnessedJoinedSourceCommitRequest } from './joinedSourceCommitStore';
