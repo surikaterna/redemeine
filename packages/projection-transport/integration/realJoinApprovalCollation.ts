@@ -36,7 +36,9 @@ async function assertRejectedFields(approvals: Collection<JoinedApproval>, origi
     ['inventories.0.projectionName', original.inventories[0]!.projectionName.toUpperCase()],
     ['inventories.0.generation', original.inventories[0]!.generation.toUpperCase()],
     ['inventories.0.linkNamespace', original.inventories[0]!.linkNamespace.toUpperCase()],
-    ['inventories.0.documentNamespace', oversized], ['inventories.0.format', ['set-v1']], ['inventories', {}], ['inventories', []]
+    ['inventories.0.documentNamespace', oversized], ['inventories.0.format', ['set-v1']], ['inventories', {}], ['inventories', []],
+    ['inventories.0.expectedSets', [{}]], ['inventories.0.knownEmpty', false],
+    ['inventories.0.maxLinkRows', 1], ['inventories.0.maxEdges', 1], ['inventories.0.maxTargetBytes', 1]
   ] as const;
   for (const [field, value] of invalid) {
     await approvals.updateOne(key, { $set: { [field]: value } });

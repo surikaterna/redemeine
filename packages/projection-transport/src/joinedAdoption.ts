@@ -37,13 +37,15 @@ function approvalIdentity(resources: Resources, adoption: ProjectionTransportJoi
     registryGeneration, approvalNamespace, transportNamespace, digest: approvalDigest, scopes };
 }
 
-function identityStrings(values: Record<string, string | null>, path: string): Document {
-  return Object.fromEntries(Object.entries(values).map(([field, value]) => {
-    const actual = `${path}${field}`;
-    // Never return unexpected types or large malformed fields from an approval document.
-    return [field, { $cond: [{ $eq: [{ $type: actual }, 'string'] },
-      { $cond: [{ $eq: [{ $strLenBytes: actual }, Buffer.byteLength(value ?? '')] }, actual, null] }, null] }];
-  }));
+function identityValues(values: Record<string, string | null>, path: string): Document {
+  const fields = Object.keys(values).map((field) => `${path}${field}`);
+  const lengths = Object.values(values).map((value) => Buffer.byteLength(value ?? ''));
+  // Share the guard across the tuple: malformed values never escape as unbounded BSON.
+  return { $map: { input: { $zip: { inputs: [fields, lengths] } }, as: 'pair',
+    in: { $let: { vars: { value: { $arrayElemAt: ['$$pair', 0] } }, in: {
+      $cond: [{ $eq: [{ $type: '$$value' }, 'string'] },
+        { $cond: [{ $eq: [{ $strLenBytes: '$$value' }, { $arrayElemAt: ['$$pair', 1] }] }, '$$value', null] }, null]
+    } } } } };
 }
 
 function nativeEmptyApproval(): Document {
@@ -53,17 +55,23 @@ function nativeEmptyApproval(): Document {
   ] };
 }
 
-function identityProjection({ scopes, ...header }: ReturnType<typeof approvalIdentity>): Document {
-  const scopeValues = scopes.map(({ formatType: _formatType, nativeEmpty, ...values }, index) => ({
-    $let: { vars: { scope: { $arrayElemAt: ['$inventories', index] } },
-      in: { ...identityStrings(values, '$$scope.'), formatType: { $type: '$$scope.format' },
-        ...(nativeEmpty ? { nativeEmpty: nativeEmptyApproval() } : {}) } }
-  }));
-  return { ...identityStrings(header, '$'), scopes: { $cond: [
-    { $isArray: '$inventories' },
-    { $cond: [{ $eq: [{ $size: '$inventories' }, scopes.length] }, scopeValues, null] },
-    null
-  ] } };
+function encodeApprovalIdentity({ scopes, ...header }: ReturnType<typeof approvalIdentity>) {
+  const scopeValues = scopes.map(({ formatType, nativeEmpty, ...values }, index) => {
+    const tuple = [{ $type: '$$scope.format' }, identityValues(values, '$$scope.')];
+    return {
+      expected: [formatType, Object.values(values)],
+      expression: { $let: { vars: { scope: { $arrayElemAt: ['$inventories', index] } },
+        in: nativeEmpty ? { $cond: [nativeEmptyApproval(), tuple, null] } : tuple } }
+    };
+  });
+  return {
+    expected: { identity: [Object.values(header), scopeValues.map(({ expected }) => expected)] },
+    projection: { _id: 0, identity: [identityValues(header, '$'), { $cond: [
+      { $isArray: '$inventories' },
+      { $cond: [{ $eq: [{ $size: '$inventories' }, scopes.length] }, scopeValues.map(({ expression }) => expression), null] },
+      null
+    ] }] }
+  };
 }
 
 async function adopt(resources: Resources, approval: JoinedApproval, expected: ProjectionTransportJoinedAdoptionDocument): Promise<void> {
@@ -111,8 +119,9 @@ export async function verifyJoinedAdoption(resources: Resources, verifySetCollat
     assertAdopted(prior, expected);
     const identity = approvalIdentity(resources, expected, approvalNamespace);
     // Use the collection's collation for its _id index, never for identity equality. The operator-owned seed stays immutable.
-    const match = await joinedApprovals.findOne({ _id: identity._id }, { ...majority, projection: identityProjection(identity) });
-    if (!isDeepStrictEqual(match, identity)) throw new Error('Joined approval identity differs from durable adoption.');
+    const { expected: expectedIdentity, projection } = encodeApprovalIdentity(identity);
+    const match = await joinedApprovals.findOne({ _id: identity._id }, { ...majority, projection });
+    if (!isDeepStrictEqual(match, expectedIdentity)) throw new Error('Joined approval identity differs from durable adoption.');
     await verifySetCollations();
     return;
   }

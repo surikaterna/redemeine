@@ -89,7 +89,9 @@ export async function runLargeCutoverIdentity(db: Db, client: MongoClient) {
     assert.deepEqual(restart, steady);
     await joinedApprovals.updateOne({ _id: approval._id }, { $set: { 'inventories.0.expectedSets': importPayload } });
     const rejected = await monitor.measure(() => assert.rejects(admit, /approval identity/));
-    assert.deepEqual(rejected, steady, 'A large malformed inventory must not widen the wire read');
+    assert.equal(rejected.approvals?.commands, 1);
+    assert.equal(rejected.approvals.docs, 1);
+    assert(rejected.approvals.bsonBytes <= steady.approvals.bsonBytes, 'A large malformed inventory must not widen the wire read');
     await joinedApprovals.replaceOne({ _id: approval._id }, approval);
     await assertRejectsChangedIdentity(setup, db, source, approval);
     console.log(JSON.stringify({ scenario: 'native-cutover-identity', approvalBsonBytes, first, steady, restart, rejected }));
