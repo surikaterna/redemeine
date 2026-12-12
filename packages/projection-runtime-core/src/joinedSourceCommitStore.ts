@@ -6,16 +6,12 @@ import type {
   LoadProjectionSourceCommitSnapshotRequest,
   CommitProjectionSourceCommitRequest,
   CommitProjectionSourceCommitResult,
+  JoinedSourceCommitScope,
   ProjectionSourceCommitSnapshot,
   ProjectionSourceCommitStorePort
 } from './contracts/sourceCommitStore';
 
-/** One store owns one set-v1 projection generation. */
-export interface JoinedSourceCommitScope {
-  readonly projectionName: string;
-  readonly projectionGeneration: string;
-  readonly joinSeedVersion?: 1;
-}
+export type { JoinedSourceCommitScope } from './contracts/sourceCommitStore';
 
 function validTurnEnvelope(request: CommitProjectionSourceCommitRequest, seedVersion?: 1): boolean {
   const { progress } = request;
@@ -37,6 +33,7 @@ function validTurnEnvelope(request: CommitProjectionSourceCommitRequest, seedVer
 }
 
 export interface JoinedSourceCommitStorePort<TState = unknown> extends ProjectionSourceCommitStorePort<TState> {
+  readonly joinedSourceCommitScope: JoinedSourceCommitScope;
   readonly joinMembershipCapability: 'set-v1';
   commitProjectionSourceCommit(
     request: WitnessedJoinedSourceCommitRequest<TState>, original: ProjectionSourceCommitSnapshot<TState>
@@ -67,6 +64,7 @@ export function bindJoinedSourceCommitStore<TState>(
     && request.projectionGeneration === projectionGeneration
     && (request.joinSeedVersion === undefined || request.joinSeedVersion === joinSeedVersion);
   const port: JoinedSourceCommitStorePort<TState> = {
+    joinedSourceCommitScope: Object.freeze({ projectionName, projectionGeneration, ...(joinSeedVersion ? { joinSeedVersion } : {}) }),
     projectionChangesCapability: engine.projectionChangesCapability,
     sourceCommitSnapshotCapability: engine.sourceCommitSnapshotCapability,
     joinedSourceCommitSnapshotCapability: engine.joinedSourceCommitSnapshotCapability,
@@ -92,5 +90,6 @@ export function bindJoinedSourceCommitStore<TState>(
       return engine.commitProjectionSourceCommit(request, snapshot);
     }
   };
+  Object.defineProperty(port, 'joinedSourceCommitScope', { writable: false, configurable: false });
   return Object.preventExtensions(port);
 }

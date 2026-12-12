@@ -7,7 +7,7 @@ import {
   validateProjectionQueueRegistryManifest,
   validateProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
-import type { ProjectionDispatchBindingProof, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
+import type { ProjectionDispatchBindingProof, ProjectionSourceCommit, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type {
   ProjectionCommitCoordinator,
   ProjectionCommitCoordinatorInput,
@@ -18,7 +18,7 @@ import type {
 } from './commitCoordinatorContracts';
 import { executeProjectionDefinition } from './projectionDefinitionExecutor';
 import { createProjectionLaneScheduler, type ProjectionLaneScheduler } from './targetLaneScheduler';
-import { assertJoinSeedConfiguration } from './joinSeedReaders';
+import { resolveCoordinatorStores } from './commitCoordinatorStores';
 
 const DEFAULT_MAX_GAP_PAGES = 1_000;
 const DEFAULT_MAX_CONFLICT_RETRIES = 3;
@@ -59,12 +59,6 @@ function assertOptions<TState>(options: ProjectionCommitCoordinatorInput<TState>
       .some((stream) => 'candidateSelectors' in stream)) {
       throw new Error('Candidate selectors require joinMembership: set-v1.');
     }
-    if (manifest.joinMembership && (options.store.joinMembershipCapability !== manifest.joinMembership
-      || entry.definition.deduplication.strategy === 'in_document')) {
-      throw new Error('Join membership sets require a capable store and own_record or none.');
-    }
-    assertJoinSeedConfiguration(entry.definition, entry.joinSeedReaders ?? [], manifest.joinSeeds,
-      options.store.joinSeedCapability === 'atomic-join-seed-v1');
   }
 }
 
@@ -112,7 +106,7 @@ function freezeDefinition<TState>(definition: ProjectionCommitDefinitionInput<TS
 
 interface CoordinatorRuntime<TState> {
   options: ProjectionCommitCoordinatorInput<TState>;
-  definitions: readonly ProjectionCommitRegistryInput<TState>[];
+  definitions: readonly (ProjectionCommitRegistryInput<TState> & { readonly store: ProjectionSourceCommitStorePort<TState> })[];
   dispatchProof: ProjectionDispatchBindingProof;
   sourceStartAnchors: Readonly<Record<string, number>>;
   sourceLanes: ProjectionLaneScheduler;
@@ -145,7 +139,7 @@ async function dispatch<TState>(runtime: CoordinatorRuntime<TState>, commit: Pro
       continue;
     }
     const outcome = await executeProjectionDefinition({
-      definition: entry.definition, generation: entry.generation, store: runtime.options.store,
+      definition: entry.definition, generation: entry.generation, store: entry.store,
       lanes: runtime.targetLanes, maxConflictRetries: runtime.maxConflictRetries,
       stableSingleTarget: scope.strategyScope?.[index]?.stableSingleTarget === true && entry.definition.deduplication.strategy === 'in_document',
       alreadyCovered: scope.alreadyCovered === true,
@@ -297,9 +291,11 @@ async function processInSourceLane<TState>(
   return processCandidates(runtime, commit, [...recovered.commits, commit], coverage, startAnchor, admission.strategyScope);
 }
 
-function createRuntime<TState>(options: ProjectionCommitCoordinatorInput<TState>): CoordinatorRuntime<TState> {
-  const definitions = options.definitions.map((entry) => Object.freeze({
+function createRuntime<TState>(options: ProjectionCommitCoordinatorInput<TState>,
+  stores: readonly ProjectionSourceCommitStorePort<TState>[]): CoordinatorRuntime<TState> {
+  const definitions = options.definitions.map((entry, index) => Object.freeze({
     generation: entry.generation,
+    store: stores[index]!,
     definition: freezeDefinition(entry.definition),
     ...(entry.joinSeedReaders ? { joinSeedReaders: Object.freeze([...entry.joinSeedReaders]) } : {}),
     ...(entry.projectionChanges !== undefined ? { projectionChanges: entry.projectionChanges } : {})
@@ -320,7 +316,7 @@ export function createProjectionCommitCoordinator<TState = unknown>(
   options: ProjectionCommitCoordinatorInput<TState>
 ): ProjectionCommitCoordinator {
   assertOptions(options);
-  const runtime = createRuntime(options);
+  const runtime = createRuntime(options, resolveCoordinatorStores(options));
   return {
     process(commit) {
       if (arguments.length !== 1) return Promise.resolve(failureOutcome('Unsupported coordinator process arguments.', [], [], true));

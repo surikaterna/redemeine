@@ -40,6 +40,7 @@ export type {
   ProjectionCommitDefinitionInput,
   ProjectionCommitRegistryDefinition,
   ProjectionCommitRegistryInput,
+  ProjectionCommitStoreBinding,
   ProjectionDefinitionCommitOutcome,
   ProjectionDefinitionCommitResult
 } from './commitCoordinatorContracts';

@@ -66,6 +66,13 @@ if (trustedSeed?.name !== 'rabbit-trusted-seeded-attach' || trustedSeed.covered 
   || trustedSeed.brokerRedelivered !== true || trustedSeed.replayDidNotReseed !== true) {
   throw new Error('Trusted Rabbit seeded attach and redelivery evidence is missing.');
 }
+const multi = initialization.multiDefinitionRabbit as Record<string, unknown>[];
+const multiNames = ['rabbit-two-joined-definition-bindings', 'rabbit-mixed-definition-bindings'];
+if (!Array.isArray(multi) || multi.length !== multiNames.length || multi.some((row, i) =>
+  row.name !== multiNames[i] || row.covered !== 1 || row.prefixDeduplicated !== true || row.ackAfterAll !== true
+  || row.brokerRedelivered !== true || row.nativeDelta !== true || row.portsReadyBeforeAdmission !== true)) {
+  throw new Error('Multi-definition Rabbit binding, retry or coverage evidence is missing.');
+}
 if (!Array.isArray(old.crashes) || old.crashes.length !== 4 || !poison || unknown?.rejected !== true || old.gap === undefined
   || old.reducedRegistryRejected !== true || accepted.gapStatus !== 'incomplete'
   || accepted.missingRejected !== true || accepted.incompatibleRejected !== true
@@ -83,7 +90,7 @@ if (!Array.isArray(old.crashes) || old.crashes.length !== 4 || !poison || unknow
   throw new Error('One of the original or accepted-baseline scenarios is missing.');
 }
 const membershipScenarios = [set.name];
-const initializationScenarios = [seed.name, trustedSeed.name];
+const initializationScenarios = [seed.name, trustedSeed.name, ...multiNames];
 await writeFile(required('REDEMEINE_EVIDENCE_PATH'), JSON.stringify({ gitSha: sha,
   oldScenarios, acceptedScenarios, membershipScenarios, initializationScenarios,
   scenarioCount: oldScenarios.length + acceptedScenarios.length + membershipScenarios.length + initializationScenarios.length,

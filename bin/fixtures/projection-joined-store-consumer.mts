@@ -5,6 +5,7 @@ import type { CommitProjectionSourceCommitRequest, ProjectionSourceCommitSnapsho
 import { createInMemoryJoinedSourceCommitStore } from '@redemeine/projection-runtime-store-inmemory';
 import { createMongoJoinedSourceCommitStore, MongoProjectionStore, type MongoJoinedSourceCommitStoreOptions } from '@redemeine/projection-runtime-store-mongodb';
 import type { ApprovedJoinedSetInventory } from '@redemeine/projection-transport';
+import { createProjectionCommitCoordinator, type ProjectionCommitCoordinatorOptions } from '@redemeine/projection-worker-core';
 
 type View = { count: number };
 declare const mongoOptions: MongoJoinedSourceCommitStoreOptions<View>;
@@ -48,3 +49,12 @@ mongo.commitProjectionSourceCommit(raw, original);
 // @ts-expect-error The joined port requires the original observation.
 memory.commitProjectionSourceCommit(turn);
 void memory.commitProjectionSourceCommit(turn, original);
+
+declare const coordinatorOptions: ProjectionCommitCoordinatorOptions<View>;
+const { store: _legacyDefault, ...config } = coordinatorOptions;
+const storeBindings = [{ ...mongo.joinedSourceCommitScope, store: mongo }];
+createProjectionCommitCoordinator({ ...config, storeBindings });
+// @ts-expect-error Select one store binding form, not both.
+createProjectionCommitCoordinator({ ...coordinatorOptions, storeBindings });
+// @ts-expect-error A binding must identify the exact projection generation.
+createProjectionCommitCoordinator({ ...config, storeBindings: [{ projectionName: 'boards', store: mongo }] });

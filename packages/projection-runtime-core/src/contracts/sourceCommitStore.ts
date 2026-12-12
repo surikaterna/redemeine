@@ -121,7 +121,16 @@ export type CommitProjectionSourceCommitResult =
   | CommitProjectionSourceCommitCommitted
   | CommitProjectionSourceCommitRejected;
 
+/** One store owns one set-v1 projection generation. */
+export interface JoinedSourceCommitScope {
+  readonly projectionName: string;
+  readonly projectionGeneration: string;
+  readonly joinSeedVersion?: 1;
+}
+
 export interface ProjectionSourceCommitStorePort<TState = unknown> {
+  /** Closed set-v1 ports identify their registration without disclosing any owned resources. */
+  readonly joinedSourceCommitScope?: JoinedSourceCommitScope | undefined;
   /** Explicit opt-in; adapters must preserve receipt checks and atomic writes, including empty turns. */
   readonly projectionChangesCapability?: 'atomic-turn-receipts-v1' | undefined;
   /** Native loaders may defer fresh receipt checks to the commit CAS. */

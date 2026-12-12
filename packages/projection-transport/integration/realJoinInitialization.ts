@@ -20,6 +20,7 @@ import { negativeTargetFence, pausedCrossStream, scaleReadSet, staleUnchangedTar
 import { adoptedForwardOnly } from './joinSeedCutover';
 import { caughtBinding, rerouteFailedSeed, staleProvider, staleReceiptSize } from './joinSeedStaleFailures';
 import { runJoinSeedRabbit, runTrustedJoinSeedRabbit } from './realJoinSeedRabbit';
+import { runMultiDefinitionRabbit } from './realMultiDefinitionRabbit';
 import { plannedSeedReadLimit } from './joinSeedReadLimit';
 import { staleSeedExpansion } from './joinSeedExpansionLimit';
 import { reattachSeededEdge } from './joinSeedReattach';
@@ -203,6 +204,7 @@ async function main() {
   let mongoVersion: string | undefined;
   let rabbit: Awaited<ReturnType<typeof runJoinSeedRabbit>> | undefined;
   let trustedRabbit: Awaited<ReturnType<typeof runTrustedJoinSeedRabbit>> | undefined;
+  const multiDefinitionRabbit: Awaited<ReturnType<typeof runMultiDefinitionRabbit>>[] = [];
   function db() {
     const temporary = client.db(`cdyb_${randomUUID().replaceAll('-', '')}`);
     databases.push(temporary);
@@ -221,6 +223,7 @@ async function main() {
     if (rabbitUri) {
       rabbit = await runJoinSeedRabbit(db(), client, rabbitUri);
       trustedRabbit = await runTrustedJoinSeedRabbit(db(), client, rabbitUri);
+      for (const mixed of [false, true]) multiDefinitionRabbit.push(await runMultiDefinitionRabbit(db(), client, rabbitUri, mixed));
     }
     const corruptDb = db();
     await recoverSeedReceipt(mongo(corruptDb, client), true, async () => {
@@ -234,7 +237,7 @@ async function main() {
   }
   const output = process.env.REDEMEINE_JOIN_INITIALIZATION_EVIDENCE_PATH;
   if (output) await writeFile(output, JSON.stringify({ gitSha: process.env.REDEMEINE_GIT_SHA, mongo: mongoVersion,
-    memoryAndMongoInitialization: 'passed', rabbit, trustedRabbit, logicalCleanupVerified: true }), { flag: 'wx' });
+    memoryAndMongoInitialization: 'passed', rabbit, trustedRabbit, multiDefinitionRabbit, logicalCleanupVerified: true }), { flag: 'wx' });
 }
 
 void main().catch((error: unknown) => {

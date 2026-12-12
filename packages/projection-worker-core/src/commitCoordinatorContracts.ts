@@ -65,9 +65,18 @@ export interface ProjectionCommitCoordinatorOptions<TState = unknown> {
   readonly stateValidation?: ProjectionStateValidation;
 }
 
-export type ProjectionCommitCoordinatorInput<TState = unknown> = Omit<ProjectionCommitCoordinatorOptions<TState>, 'definitions'> & {
+export interface ProjectionCommitStoreBinding<TState = unknown> {
+  readonly projectionName: string;
+  readonly projectionGeneration: string;
+  readonly store: ProjectionSourceCommitStorePort<TState>;
+}
+
+export type ProjectionCommitCoordinatorInput<TState = unknown> = Omit<ProjectionCommitCoordinatorOptions<TState>, 'definitions' | 'store'> & {
   readonly definitions: readonly ProjectionCommitRegistryInput<TState>[];
-};
+} & (
+  | { readonly store: ProjectionSourceCommitStorePort<TState>; readonly storeBindings?: never }
+  | { readonly store?: never; readonly storeBindings: readonly ProjectionCommitStoreBinding<TState>[] }
+);
 
 export interface ProjectionCommitCoordinator {
   process(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
