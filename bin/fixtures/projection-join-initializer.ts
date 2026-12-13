@@ -154,8 +154,8 @@ const initializeCoordinator = () => createProjectionCommitCoordinator({ ...prior
 const weakened: ProjectionCommitRegistryDefinition<Booking> = {
   generation: 'bad',
   definition: {
-    // @ts-expect-error The legacy exported registry type must require the full core aggregate.
     ...coreProjection,
+    // @ts-expect-error The legacy exported registry type must require the full core aggregate.
     fromStream: { ...coreProjection.fromStream, aggregate: { aggregateType: 'Sailing' } }
   }
 };
@@ -172,9 +172,9 @@ bindJoinSeedReader(coreSnapshot, {
 createCore('async', target).onJoinInitialize(publicView, async () => {});
 // @ts-expect-error The removed third-argument form is not public API.
 const old = (ctx: import('@redemeine/projection').ProjectionContext) => ctx.subscribeTo(Order, 'id', { initialize: publicView });
-// @ts-expect-error A lookalike without the binding's type evidence is not valid.
 const fake = (ctx: import('@redemeine/projection').ProjectionContext) =>
   ctx.subscribeTo(
+    // @ts-expect-error A lookalike without the binding's type evidence is not valid.
     {
       kind: 'join-seed-v1',
       sourceAggregateType: 'Order',

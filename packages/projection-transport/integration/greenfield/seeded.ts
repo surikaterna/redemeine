@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { type JoinSeedPosition, type JoinSeedProvenance, type ProjectionJsonObject } from '@redemeine/projection-runtime-core';
-import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
 import type { MongoClient } from 'mongodb';
+import { openGreenfieldProjectionService } from '../../src/greenfield';
 import { failCommand } from './brokerFaults';
 import { awaitEvidence, type Fixture, majority, marker, members, type Mode, ORDER, ORDER_SOURCE, type Row, wire } from './fixture';
 import { seedRegistration } from './seedRegistration';
