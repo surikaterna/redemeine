@@ -5,7 +5,6 @@
 '@redemeine/projection-runtime-store-mongodb': minor
 '@redemeine/projection-worker-core': minor
 '@redemeine/projection-transport': minor
-'@redemeine/projection-runtime': patch
 '@redemeine/testing': patch
 ---
 

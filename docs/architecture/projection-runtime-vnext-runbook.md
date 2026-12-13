@@ -271,9 +271,7 @@ Operator rollback steps:
 
 `@redemeine/projection` is definition-only and **must not depend on runtime packages**.
 
-Legacy v1 package status:
-
-- `@redemeine/projection-runtime` is deprecated for production paths and must not be imported by active runtime/package `src/**` code.
+- The private `@redemeine/projection-runtime` v1 workspace has been removed. The boundary check prevents reintroducing the package, its dependencies, or imports in source and tests.
 - Production/runtime consumers must import v3 package entrypoints directly:
   - `@redemeine/projection-router-core`
   - `@redemeine/projection-worker-core`
@@ -358,7 +356,7 @@ Evidence to capture:
 
 - Exit status `0`.
 - Output indicating no projection -> runtime dependency violations.
-- Output indicating no deprecated `@redemeine/projection-runtime` usage in production `src/**` paths.
+- Output confirming package boundaries, including no reintroduction of the retired v1 workspace or its usage.
 
 ### Gate D: Principles lint
 
