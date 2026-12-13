@@ -1,11 +1,24 @@
 import {
-  type ProjectionGreenfieldCommitPlan, type ProjectionGreenfieldCommitStore, type ProjectionGreenfieldSnapshot,
-  ProjectionGreenfieldSnapshotError, type ProjectionGreenfieldSnapshotRequest, type ProjectionGreenfieldWriteOutcome
+  type ProjectionGreenfieldCommitPlan,
+  type ProjectionGreenfieldCommitStore,
+  type ProjectionGreenfieldSnapshot,
+  ProjectionGreenfieldSnapshotError,
+  type ProjectionGreenfieldSnapshotRequest,
+  type ProjectionGreenfieldWriteOutcome
 } from '@redemeine/projection-runtime-core';
 import type { ClientSession, FindOptions } from 'mongodb';
 import { type MongoGreenfieldProjectionStoreOptions, type Namespaces, registerNamespaces } from './greenfield/namespaces';
 import { SnapshotRead } from './greenfield/snapshot';
-import { type Acknowledgement, acknowledgeTransaction, majority, message, rejectedBody, stageTransaction, type Unresolved, VersionConflict } from './greenfield/transactions';
+import {
+  type Acknowledgement,
+  acknowledgeTransaction,
+  majority,
+  message,
+  rejectedBody,
+  stageTransaction,
+  type Unresolved,
+  VersionConflict
+} from './greenfield/transactions';
 import { ViewCapacityProofs } from './greenfield/viewCapacity';
 import { prepareWrites, writeTransaction } from './greenfield/writes';
 
@@ -16,6 +29,7 @@ export type MongoGreenfieldCommitResolution = Acknowledgement | { readonly statu
  * fail-stop across client/process loss; constructing a new store does not resolve an old write.
  */
 export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommitStore {
+  readonly joinSeedCapability = 'atomic-v1';
   private readonly namespace: ReturnType<typeof registerNamespaces>;
   private readonly session: ClientSession;
   private readonly timeoutMS: number;
@@ -34,8 +48,10 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
     this.session = options.client.startSession({ causalConsistency: true });
   }
 
-  async loadProjectionSourceCommitSnapshot<T>(request: ProjectionGreenfieldSnapshotRequest,
-    callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>): Promise<T> {
+  async loadProjectionSourceCommitSnapshot<T>(
+    request: ProjectionGreenfieldSnapshotRequest,
+    callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>
+  ): Promise<T> {
     if (this.pending) throw new ProjectionGreenfieldSnapshotError(this.pending.failure.reason);
     this.enter();
     try {
@@ -130,7 +146,11 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
     const { filter, update, ...options } = prepared.updateOne;
     try {
       const result = await views.updateOne(filter, update, {
-        ...options, session: this.session, readPreference: 'primary', writeConcern: majority, timeoutMS: this.timeoutMS
+        ...options,
+        session: this.session,
+        readPreference: 'primary',
+        writeConcern: majority,
+        timeoutMS: this.timeoutMS
       });
       if (result.acknowledged && result.upsertedCount === 0) {
         if (result.matchedCount === 1) return { status: 'committed' } as const;

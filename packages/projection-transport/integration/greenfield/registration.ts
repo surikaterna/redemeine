@@ -36,36 +36,40 @@ export async function unsupportedRegistrations(f: Fixture) {
   // A missing child path also proves rejection precedes the attempt to acquire an owner.
   const options = { ...f.options, ownerDirectory: join(f.options.ownerDirectory, 'not-provisioned') };
   const registration = { generation: 'v1', viewCollection: 'views' };
-  const unsupported = /do not support join seed initializers or reader registrations/;
+  const missingOrExtra = /exactly one reader per binding/;
   for (const definition of seeded) {
-    await assert.rejects(openGreenfieldProjectionService({ ...options, definitions: [{ ...registration, definition }] }), unsupported);
+    await assert.rejects(openGreenfieldProjectionService({ ...options, definitions: [{ ...registration, definition }] }), missingOrExtra);
   }
-  const reader = bindJoinSeedReader(snapshot, {
+  const readerOptions = {
     seedGeneration: 'snapshot-v1',
-    policy: 'bestEffort',
+    policy: 'bestEffort' as const,
     async readOne() {
       assert.fail('Greenfield read a seed');
     }
-  });
-  await assert.rejects(
-    openGreenfieldProjectionService({
-      ...options,
-      definitions: [
-        // @ts-expect-error Indexed reader options are also rejected at runtime for JavaScript hosts.
-        { ...registration, definition: make().build(), joinSeedReaders: [reader] }
-      ]
-    }),
-    unsupported
-  );
-  const mixed = make().joinRight(order, {}).join(port, {}).build();
-  await assert.rejects(
-    openGreenfieldProjectionService({ ...options, definitions: [{ ...registration, definition: mixed }] }),
-    /Ambiguous greenfield set-v1 join/
-  );
+  };
+  const reader = bindJoinSeedReader(snapshot, readerOptions);
+  const wrongTokenReader = bindJoinSeedReader(joinInitializer(order, { from: 'snapshot' }), readerOptions);
+  for (const [definition, joinSeedReaders, error] of [
+    [make().build(), [reader], missingOrExtra],
+    [seeded[0]!, [reader, reader], missingOrExtra],
+    [seeded[0]!, [{ ...reader }], /authentic reader/],
+    [seeded[0]!, [wrongTokenReader], /authentic reader/],
+    [make().joinRight(order, {}).join(port, {}).build(), [], /Ambiguous greenfield set-v1 join/],
+    [
+      make()
+        .join(port, {})
+        .onJoinInitialize(snapshot, () => undefined)
+        .build(),
+      [reader],
+      /Ambiguous greenfield set-v1 join/
+    ]
+  ] as const) {
+    await assert.rejects(openGreenfieldProjectionService({ ...options, definitions: [{ ...registration, definition, joinSeedReaders }] }), error);
+  }
   assert.equal(f.trace.commands.size, 0);
   assert.equal(f.trace.settled.length, 0);
   assert.equal(f.measured?.rabbit.connections, 0);
   assert.equal(f.measured?.mongo.connections, 0);
   await f.mark(false);
-  console.log('Greenfield service rejected both seed declarations, an indexed reader and ambiguous mixed joins before owner or network admission.');
+  console.log('Greenfield service rejected missing/extraneous seed readers and ambiguous mixed joins before owner or network admission.');
 }

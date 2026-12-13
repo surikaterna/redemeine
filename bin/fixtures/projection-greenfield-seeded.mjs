@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createProjection, joinInitializer } from '@redemeine/projection';
+import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
+import { bindJoinSeedReader } from '@redemeine/projection-worker-core';
+import { connect } from 'amqplib';
+import { MongoClient } from 'mongodb';
+
+const aggregate = (aggregateType) => ({ aggregateType, initialState: { lower: { total: 0 } }, pure: { eventProjectors: {} } });
+const primary = aggregate('Board');
+const order = Object.assign(() => undefined, aggregate('Order'));
+const binding = joinInitializer(order, { from: 'snapshot' });
+const definition = createProjection('views', () => ({ value: 0 }))
+  .from(primary, {
+    attach(draft, event, context) {
+      draft.value++;
+      context.subscribeTo(binding, event.payload.order);
+    }
+  })
+  .identity(() => 'A')
+  .join(order, {})
+  .deduplication({ strategy: 'in_document' })
+  .onJoinInitialize(binding, (draft, seed) => {
+    draft.value += seed.lower.total;
+  })
+  .build();
+const database = `packed_seed_${randomUUID().replaceAll('-', '')}`;
+const ownerDirectory = await mkdtemp(join(tmpdir(), 'packed-projection-owner-'));
+const { REDEMEINE_MONGO_URI: mongoUri, REDEMEINE_RABBIT_URI: rabbitUrl } = process.env;
+let reads = 0;
+const seed = bindJoinSeedReader(binding, {
+  policy: 'bestEffort',
+  seedGeneration: 'snapshot-1',
+  async readOne(aggregateId) {
+    reads++;
+    return {
+      state: { lower: { total: 41 } },
+      provenance: {
+        aggregateType: 'Order',
+        aggregateId,
+        documentId: aggregateId,
+        from: 'snapshot',
+        seedName: 'Order',
+        seedGeneration: 'snapshot-1',
+        position: { kind: 'unknown' }
+      }
+    };
+  }
+});
+const options = {
+  ownerDirectory,
+  database,
+  mongoUri: mongoUri ?? 'mongodb://127.0.0.1:1',
+  rabbitUrl: rabbitUrl ?? 'amqp://127.0.0.1:1',
+  queue: database,
+  partitionId: 'boards',
+  maxMessageBytes: 16_384,
+  deadLetterExchange: `${database}.dlx`,
+  deadLetterRoutingKey: `${database}.dead`,
+  definitions: [{ generation: 'v1', viewCollection: 'views', projectionChanges: 'changes', definition, joinSeedReaders: [seed] }]
+};
+
+async function dispatch() {
+  let settle;
+  const settled = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const service = await openGreenfieldProjectionService({ ...options, observeSettlement: settle });
+  const mongo = new MongoClient(mongoUri);
+  const rabbit = await connect(rabbitUrl);
+  const admin = await rabbit.createConfirmChannel();
+  const db = mongo.db(database);
+  let timer;
+  try {
+    await service.start();
+    const id = randomUUID();
+    admin.sendToQueue(
+      options.queue,
+      Buffer.from(
+        JSON.stringify({
+          id,
+          partitionId: 'boards',
+          streamId: randomUUID(),
+          commitSequence: 0,
+          events: [
+            {
+              id: randomUUID(),
+              aggregateType: 'Board',
+              aggregateId: 'A',
+              version: 1,
+              type: 'attach',
+              payload: { order: 'order-1' },
+              timestamp: '2026-12-02T00:00:00Z'
+            }
+          ]
+        })
+      ),
+      { messageId: id, persistent: true }
+    );
+    await admin.waitForConfirms();
+    const outcome = await Promise.race([
+      settled,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Packed hosted delivery did not settle.')), 5000);
+      })
+    ]);
+    assert.equal(outcome.kind, 'ack');
+    assert.equal(reads, 1);
+    assert.deepEqual((await db.collection('views').findOne({ _id: 'A' }))?.state, { value: 42 });
+    assert.equal((await db.collection('engine').findOne({ kind: 'members' }))?.seeds[0].provenance.seedName, 'Order');
+    assert.equal((await db.collection('changes').findOne())?.targets[0].transitions[0].joinSeeds[0].seedName, 'Order');
+  } finally {
+    clearTimeout(timer);
+    await service.shutdown();
+    await admin.deleteQueue(options.queue);
+    await admin.deleteExchange(options.deadLetterExchange);
+    await db.dropDatabase();
+    await Promise.all([mongo.close(), rabbit.close()]);
+  }
+}
+
+try {
+  if (mongoUri && rabbitUrl) await dispatch();
+  else {
+    await assert.rejects(openGreenfieldProjectionService({ ...options, ownerDirectory: join(ownerDirectory, 'absent') }), { code: 'ENOENT' });
+    assert.equal(reads, 0);
+  }
+} finally {
+  await rm(ownerDirectory, { recursive: true, force: true });
+}

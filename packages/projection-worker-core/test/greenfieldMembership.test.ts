@@ -235,9 +235,9 @@ describe.each(['public', 'runtime-core'] as const)('%s DSL registration', (build
 });
 
 test.each([
-  [joinInitializer({ ...Order, initialState: { count: 0 } }, { from: 'snapshot' }), 'join seed tokens are not supported'],
-  [null, 'requires an aggregate with an aggregateType'],
-  [{ aggregateType: 1 }, 'requires an aggregate with an aggregateType']
+  [joinInitializer({ ...Order, initialState: { count: 0 } }, { from: 'snapshot' }), 'requires a registered native join initializer'],
+  [null, 'Invalid projection membership aggregate'],
+  [{ aggregateType: 1 }, 'Invalid projection membership aggregate']
 ] as const)('rejects invalid subscription input %p without committing staged changes', async (source, reason) => {
   const registration = register('in_document', true, [{ aggregate: Order, handlers: {} }]);
   registration.definition.fromStream.handlers.bump = (draft, _event, context) => {

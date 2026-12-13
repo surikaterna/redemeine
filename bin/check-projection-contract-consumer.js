@@ -437,6 +437,12 @@ await client.close();
     { cwd: temporaryDirectory }
   );
   run(process.execPath, [join(temporaryDirectory, 'runtime.mjs')]);
+  const hostedSeed = 'projection-greenfield-seeded.mjs';
+  copyFileSync(join(repoRoot, 'bin/fixtures', hostedSeed), join(temporaryDirectory, hostedSeed));
+  run(process.execPath, [join(temporaryDirectory, hostedSeed)]);
+  if (process.env.REDEMEINE_MONGO_URI && process.env.REDEMEINE_RABBIT_URI) {
+    console.log('✅ Hosted first attach through installed transport and externally bound reader passed on Rabbit and Mongo.');
+  }
   console.log('✅ Installed projection ESM/CJS contracts and authored native set dispatch passed.');
 } finally {
   rmSync(temporaryDirectory, { recursive: true, force: true });

@@ -13,6 +13,8 @@ REDEMEINE_MONGO_MAJOR=6 GREENFIELD_RECEIPT=/tmp/greenfield-6.json pnpm run test:
 GREENFIELD_MEASURED=6 GREENFIELD_RECEIPT=/tmp/greenfield-smoke.json pnpm run test:projection-greenfield
 ```
 
+For the installed-package seed test, add `GREENFIELD_PACKED=1`. The consumer gate installs tarballs into a temporary project and processes a real Rabbit delivery through the hosted entry point with a reader bound by the independently imported worker package. Without live service URLs, the consumer gate validates admission and stops before owner acquisition.
+
 Default: ten warmups and 100 measured turns **per scenario and mode**; smoke: ten warmups and six measured. The receipt is written only on pass, to a new path. It contains exact ordered DB-qualified command signatures, logical roles, per-item writes, byte totals by physical command, one-way Rabbit body/ACK bytes and descriptive nearest-rank p50/p95/p99 in milliseconds. There is no latency threshold.
 
 The hosted Mongo qualification workflow runs the real smoke on both Mongo majors, with a 12-minute step limit and 30-minute matrix-job limit. A missing or empty greenfield receipt fails that matrix job. Successful cells retain `projection-greenfield-mongo-{6,8}-receipt` separately from the legacy artifacts for 14 days. The hosted run is a smoke gate, not a 100-sample timing run.

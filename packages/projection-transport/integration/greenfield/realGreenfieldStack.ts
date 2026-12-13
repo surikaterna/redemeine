@@ -11,6 +11,7 @@ import { mongoWire } from './mongoWire';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
 import { unsupportedRegistrations } from './registration';
+import { seededRollback, seededTurns } from './seeded';
 
 async function main() {
   const measured = Number(required('GREENFIELD_MEASURED'));
@@ -64,6 +65,9 @@ async function main() {
       await run(`lostack_${index}`, (f) => lostAck(f, mode));
       await run(`recover_${index}`, (f) => exceptionalRecovery(f, mode));
       await run(`late_${index}`, (f) => latePublication(f, mongo, mode));
+      await run(`snapshot_${index}`, (f) => seededTurns(f, mode, 'snapshot'));
+      await run(`named_${index}`, (f) => seededTurns(f, mode, 'projection'));
+      await run(`seed_rollback_${index}`, (f) => seededRollback(f, mode, mongo));
       console.log(`Command, lost ACK, recovery and late publication gates passed: ${mode.join('/')}`);
     }
     await run('partial', (f) => partialDefinitions(f, mongo));
@@ -92,6 +96,8 @@ async function main() {
             'exceptionalRecovery',
             'cleanPausedRecovery',
             'latePublication',
+            'seededTurns',
+            'seededRollback',
             'partialDefinitions',
             'drainOwnership',
             'processDeathAfterMajority',

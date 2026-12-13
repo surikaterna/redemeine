@@ -1,14 +1,23 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
+  type JoinSeedEdge,
+  type JoinSeedProvenance,
   type ProjectionGreenfieldMemberBinding,
+  type ProjectionGreenfieldMembers,
   type ProjectionGreenfieldMemberWrite,
   type ProjectionGreenfieldSnapshot,
   type ProjectionGreenfieldSnapshotRequest,
   isProjectionGreenfieldIdentifier,
+  freezeJoinSeedEdges,
+  JoinTurnBudget,
   ProjectionGreenfieldSnapshotError,
   projectionGreenfieldMemberKey,
-  validateJoinTargetSet
+  validateJoinTargetSet,
+  validateJoinMembershipSeeds
 } from '@redemeine/projection-runtime-core';
 import type { GreenfieldCardinality } from './greenfieldRouting';
+import type { JoinSeedReader } from './joinSeedReaders';
+import { assertJoinSeedDeployment, replaceJoinSeedProof, type JoinSeedEdges } from './joinSeedReduction';
 
 export interface GreenfieldMembershipEdit extends ProjectionGreenfieldMemberBinding {
   readonly targetDocumentId: string;
@@ -20,18 +29,25 @@ class MembershipRow {
   readonly original: ReadonlySet<string>;
   readonly current: Set<string>;
   readonly attachedAt = new Map<string, number>();
+  private readonly originalProofs: readonly JoinSeedEdge[];
+  private proofs: readonly JoinSeedEdge[];
 
   constructor(
     readonly binding: ProjectionGreenfieldMemberBinding,
     readonly cardinality: GreenfieldCardinality,
-    saved: readonly string[]
+    saved: ProjectionGreenfieldMembers,
+    readers: ReadonlyMap<string, JoinSeedReader> | undefined
   ) {
-    if (!Array.isArray(saved)) throw new ProjectionGreenfieldSnapshotError('Invalid persisted membership list.');
-    if (cardinality === 'single' && saved.length > 1) throw new ProjectionGreenfieldSnapshotError('Persisted single membership contains multiple targets.');
-    if (saved.some((id) => !isProjectionGreenfieldIdentifier(id))) throw new ProjectionGreenfieldSnapshotError('Invalid persisted membership target ID.');
-    this.original = new Set(saved);
-    this.current = new Set(saved);
-    if (this.original.size !== saved.length) throw new ProjectionGreenfieldSnapshotError('Persisted membership contains duplicate targets.');
+    const { targetDocumentIds, seeds } = saved;
+    validateJoinTargetSet(targetDocumentIds);
+    if (cardinality === 'single' && targetDocumentIds.length > 1) {
+      throw new ProjectionGreenfieldSnapshotError('Persisted single membership contains multiple targets.');
+    }
+    validateJoinMembershipSeeds({ ...binding, ...saved });
+    for (const { provenance } of seeds ?? []) assertJoinSeedDeployment(provenance, readers?.get(binding.aggregateType));
+    this.original = new Set(targetDocumentIds);
+    this.current = new Set(targetDocumentIds);
+    this.originalProofs = this.proofs = seeds ? freezeJoinSeedEdges(seeds) : [];
   }
 
   edit({ targetDocumentId, attach, eventIndex }: GreenfieldMembershipEdit): void {
@@ -46,34 +62,72 @@ class MembershipRow {
     } else {
       this.current.delete(targetDocumentId);
       this.attachedAt.delete(targetDocumentId);
+      if (this.proofs.length) this.writeProof(targetDocumentId, undefined);
     }
   }
 
+  observe(target: string) {
+    const proof = this.proofs.find((edge) => edge.targetDocumentId === target)?.provenance;
+    return { present: this.current.has(target), ...(proof && { proof }) };
+  }
+
+  writeProof(target: string, proof: JoinSeedProvenance | undefined): void {
+    this.proofs = replaceJoinSeedProof(this.proofs, target, proof);
+  }
+
   write(): ProjectionGreenfieldMemberWrite | undefined {
-    if (this.current.size === this.original.size && [...this.current].every((id) => this.original.has(id))) return undefined;
+    if (
+      this.current.size === this.original.size &&
+      [...this.current].every((id) => this.original.has(id)) &&
+      isDeepStrictEqual(this.proofs, this.originalProofs)
+    )
+      return undefined;
     const targetDocumentIds = [...this.current].sort();
     validateJoinTargetSet(targetDocumentIds);
-    return { ...this.binding, targetDocumentIds };
+    const write = { ...this.binding, targetDocumentIds, ...(this.proofs.length ? { seeds: this.proofs } : {}) };
+    validateJoinMembershipSeeds(write);
+    return write;
   }
 }
 
 export class GreenfieldMembership {
   private readonly rows = new Map<string, MembershipRow>();
   private readonly unread = new Map<string, { binding: ProjectionGreenfieldMemberBinding; edits: GreenfieldMembershipEdit[] }>();
+  private readonly editBudget = new JoinTurnBudget();
 
   constructor(
     private readonly request: ProjectionGreenfieldSnapshotRequest,
     private readonly snapshot: ProjectionGreenfieldSnapshot,
-    private readonly bindings: ReadonlyMap<string, GreenfieldCardinality>
+    private readonly bindings: ReadonlyMap<string, GreenfieldCardinality>,
+    private readonly readers?: ReadonlyMap<string, JoinSeedReader>,
+    edited?: ReadonlyMap<string, { binding: ProjectionGreenfieldMemberBinding; saved: ProjectionGreenfieldMembers }>
   ) {
     for (const binding of request.routedMemberships) {
       const key = projectionGreenfieldMemberKey(request, binding);
-      const row = this.open(binding, snapshot.memberships.get(key) ?? []);
+      const row = this.open(binding, snapshot.memberships.get(key));
       for (const id of row.original) {
         if (!snapshot.targets.get(id)) throw new Error(`Persisted membership references missing view ${id}.`);
       }
       this.rows.set(key, row);
     }
+    for (const [key, { binding, saved }] of edited ?? []) this.rows.set(key, this.open(binding, saved));
+  }
+
+  seedEdges(target: string, stageProof: (binding: ProjectionGreenfieldMemberBinding, proof: JoinSeedProvenance | undefined) => void): JoinSeedEdges {
+    return {
+      observe: (binding) => this.rows.get(projectionGreenfieldMemberKey(this.request, binding))?.observe(target),
+      writeProof: stageProof
+    };
+  }
+
+  chargeEdit(binding: ProjectionGreenfieldMemberBinding): void {
+    this.editBudget.add(projectionGreenfieldMemberKey(this.request, binding));
+  }
+
+  writeProof(binding: ProjectionGreenfieldMemberBinding, target: string, proof: JoinSeedProvenance | undefined): void {
+    const row = this.rows.get(projectionGreenfieldMemberKey(this.request, binding));
+    if (!row) throw new Error('Cannot stage join seed proof for an unread row.');
+    row.writeProof(target, proof);
   }
 
   targets(key: string): ReadonlySet<string> {
@@ -100,7 +154,12 @@ export class GreenfieldMembership {
     if (!this.unread.size) return;
     const saved = await this.snapshot.loadMemberships([...this.unread.values()].map(({ binding }) => binding));
     for (const [key, { binding, edits }] of this.unread) {
-      const row = this.open(binding, saved.get(key) ?? []);
+      let row: MembershipRow;
+      try {
+        row = this.open(binding, saved.get(key));
+      } catch (error) {
+        throw new ProjectionGreenfieldSnapshotError(error instanceof Error ? error.message : 'Invalid persisted edited membership.', { cause: error });
+      }
       for (const edit of edits) row.edit(edit);
       this.rows.set(key, row);
     }
@@ -119,9 +178,12 @@ export class GreenfieldMembership {
     return { writes, attachedAt };
   }
 
-  private open(binding: ProjectionGreenfieldMemberBinding, saved: readonly string[]): MembershipRow {
+  private open(binding: ProjectionGreenfieldMemberBinding, saved: ProjectionGreenfieldMembers = { targetDocumentIds: [] }): MembershipRow {
     const cardinality = this.bindings.get(binding.aggregateType);
     if (!cardinality) throw new Error(`Unregistered greenfield join: ${binding.aggregateType}.`);
-    return new MembershipRow(binding, cardinality, saved);
+    if (saved.targetDocumentIds.some((id) => !isProjectionGreenfieldIdentifier(id))) {
+      throw new ProjectionGreenfieldSnapshotError('Invalid persisted membership target ID.');
+    }
+    return new MembershipRow(binding, cardinality, saved, this.readers);
   }
 }

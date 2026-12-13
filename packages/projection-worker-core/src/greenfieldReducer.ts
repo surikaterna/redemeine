@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
   type ProjectionChangeTransition,
-  type ProjectionContext,
   type ProjectionGreenfieldCommitPlan,
   type ProjectionGreenfieldSnapshot,
   type ProjectionGreenfieldSnapshotRequest,
@@ -11,7 +10,6 @@ import {
   type ProjectionSourceCommit,
   captureProjectionSourceEvent,
   equalProjectionChangeJson,
-  isJoinSeedBinding,
   isProjectionGreenfieldIdentifier,
   isProjectionGreenfieldSequence,
   isPortableProjectionChangeJson,
@@ -21,7 +19,8 @@ import {
 } from '@redemeine/projection-runtime-core';
 import { GreenfieldMembership, type GreenfieldMembershipEdit } from './greenfieldMembership';
 import type { GreenfieldDefinition, GreenfieldRoute } from './greenfieldRouting';
-import { requireSynchronousResult } from './projectionCommitCallbacks';
+import { JoinSeedEvent, NeedsJoinSeedMemberships, NeedsJoinSeeds, type JoinSeedInputs } from './joinSeedReduction';
+import { projectionVisitContext, runProjectionVisit } from './projectionVisit';
 
 type Capture = { state: ProjectionJsonValue; transition: ProjectionChangeTransition };
 type ReducedView = {
@@ -46,74 +45,78 @@ function startView<T>(definition: GreenfieldDefinition<T>, id: string, original:
   };
 }
 
-function stageContext<T>(definition: GreenfieldDefinition<T>, id: string, eventIndex: number) {
-  let open = true;
-  let error: Error | undefined;
+function visitContext<T>(
+  definition: GreenfieldDefinition<T>,
+  id: string,
+  route: GreenfieldRoute<T>,
+  members: GreenfieldMembership,
+  commit: ProjectionSourceCommit,
+  seeds?: JoinSeedInputs
+) {
   const edits: GreenfieldMembershipEdit[] = [];
-  function edit(aggregateType: string, aggregateId: string, attach: boolean): void {
-    if (!open) throw new Error('Projection handler context is closed.');
+  const proofs: (() => void)[] = [];
+  const seedEvent =
+    seeds &&
+    new JoinSeedEvent(
+      {
+        event: route.source,
+        commit,
+        target: id,
+        seeds,
+        initializers: definition.definition.joinInitializers ?? [],
+        edges: members.seedEdges(id, (binding, proof) => proofs.push(() => members.writeProof(binding, id, proof)))
+      },
+      route.memberKey !== undefined
+    );
+  const context = projectionVisitContext((aggregateType, aggregateId, attach, binding) => {
     if (!definition.bindings.has(aggregateType) || !isProjectionGreenfieldIdentifier(aggregateId)) {
-      error ??= new Error(`Invalid greenfield membership edit for ${aggregateType}.`);
-      return;
+      throw new Error(`Invalid greenfield membership edit for ${aggregateType}.`);
     }
-    edits.push({ targetDocumentId: id, aggregateType, aggregateId, attach, eventIndex });
-  }
-  const context: ProjectionContext = {
-    subscribeTo(aggregate, id) {
-      if (isJoinSeedBinding(aggregate)) {
-        error ??= new Error('Greenfield subscribeTo join seed tokens are not supported.');
-        return;
-      }
-      const aggregateType = aggregate?.aggregateType;
-      if (typeof aggregateType !== 'string') {
-        error ??= new Error('Greenfield subscribeTo requires an aggregate with an aggregateType.');
-        return;
-      }
-      edit(aggregateType, id, true);
-    },
-    unsubscribeFrom: (aggregate, id) => edit(aggregate.aggregateType, id, false)
-  };
+    if (seeds) members.chargeEdit({ aggregateType, aggregateId });
+    const stage = seedEvent?.prepareStage(aggregateType, aggregateId, attach, binding);
+    edits.push({ targetDocumentId: id, aggregateType, aggregateId, attach, eventIndex: route.source.eventIndex });
+    stage?.();
+  }, seedEvent);
   return {
     context,
-    close() {
-      open = false;
-    },
-    getEdits() {
-      if (error) throw error;
-      return edits;
+    seedEvent,
+    publish() {
+      for (const edit of edits) members.stage(edit);
+      for (const proof of proofs) proof();
     }
   };
 }
 
-function applyVisit<T>(definition: GreenfieldDefinition<T>, route: GreenfieldRoute<T>, id: string, view: ReducedView, members: GreenfieldMembership): void {
+function applyVisit<T>(
+  definition: GreenfieldDefinition<T>,
+  route: GreenfieldRoute<T>,
+  id: string,
+  view: ReducedView,
+  members: GreenfieldMembership,
+  commit: ProjectionSourceCommit,
+  seeds?: JoinSeedInputs
+): void {
   const { eventIndex } = route.source;
-  const staged = stageContext(definition, id, eventIndex);
-  const { event } = route;
+  const { context, seedEvent, publish } = visitContext(definition, id, route, members, commit, seeds);
   const before = view.state;
-  let capture: ReturnType<typeof captureProjectionSourceEvent<T>>;
-  try {
-    capture = captureProjectionSourceEvent(
-      before as T,
-      route.source,
-      (draft) => {
-        requireSynchronousResult(route.handler(draft, event, staged.context), 'handler');
-        requireSynchronousResult(definition.definition.hooks?.afterEach?.(draft, event), 'afterEach');
-      },
-      false
-    );
-  } finally {
-    staged.close();
-  }
+  const capture = captureProjectionSourceEvent(
+    before as T,
+    route.source,
+    (draft) => runProjectionVisit(draft, route.event, route.handler, context, seedEvent, definition.definition.hooks?.afterEach),
+    false,
+    undefined,
+    seedEvent && view.captures ? { seedProvenance: () => seedEvent.applied } : undefined
+  );
   const state = portable(capture.state);
   const changed = !equalProjectionChangeJson(before, state);
   view.state = changed ? state : before;
-  if (!view.original && (changed || route.memberKey === undefined)) view.materializedAt ??= eventIndex;
+  if (!view.original && (changed || route.memberKey === undefined || seedEvent?.applied.length)) view.materializedAt ??= eventIndex;
   if (!capture.transition) throw new Error('Could not capture projection state transition.');
   view.captures?.push({
     state: view.state,
-    transition: changed ? capture.transition : { eventId: route.source.eventId, eventIndex, changeType: 'noop', patch: [] }
+    transition: changed || capture.transition.changeType === 'noop' ? capture.transition : { ...capture.transition, changeType: 'noop', patch: [] }
   });
-  for (const edit of staged.getEdits()) members.stage(edit);
+  publish();
 }
 
 function getTarget(snapshot: ProjectionGreenfieldSnapshot, id: string): ProjectionGreenfieldTarget | null {
@@ -150,16 +153,17 @@ function reduceViewVisits<T>(
   definition: GreenfieldDefinition<T>,
   routes: readonly GreenfieldRoute<T>[],
   snapshot: ProjectionGreenfieldSnapshot,
-  commitSequence: number,
-  members: GreenfieldMembership
+  commit: ProjectionSourceCommit,
+  members: GreenfieldMembership,
+  seeds?: JoinSeedInputs
 ): Map<string, ReducedView> {
   const views = new Map<string, ReducedView>();
   for (const route of routes) {
     const targets =
       route.memberKey === undefined ? [...new Set(route.candidates)].sort() : mergeJoinTargets([...members.targets(route.memberKey)], route.candidates);
     for (const id of targets) {
-      const view = resolveView(definition, id, commitSequence, snapshot, views);
-      if (view) applyVisit(definition, route, id, view, members);
+      const view = resolveView(definition, id, commit.commitSequence, snapshot, views);
+      if (view) applyVisit(definition, route, id, view, members, commit, seeds);
     }
   }
   return views;
@@ -240,6 +244,7 @@ function planning<T>(callback: () => T): T {
   try {
     return callback();
   } catch (error) {
+    if (error instanceof NeedsJoinSeeds || error instanceof NeedsJoinSeedMemberships) throw error;
     throw new GreenfieldProcessingError(error instanceof Error ? error.message : 'Projection planning failed.', { cause: error });
   }
 }
@@ -249,10 +254,12 @@ export async function reduceGreenfieldCommit<T>(
   commit: ProjectionSourceCommit,
   request: ProjectionGreenfieldSnapshotRequest,
   routes: readonly GreenfieldRoute<T>[],
-  snapshot: ProjectionGreenfieldSnapshot
+  snapshot: ProjectionGreenfieldSnapshot,
+  seeds?: JoinSeedInputs,
+  edited?: ConstructorParameters<typeof GreenfieldMembership>[4]
 ): Promise<ProjectionGreenfieldCommitPlan | undefined> {
-  const members = planning(() => new GreenfieldMembership(request, snapshot, definition.bindings));
-  const views = planning(() => reduceViewVisits(definition, routes, snapshot, commit.commitSequence, members));
+  const members = planning(() => new GreenfieldMembership(request, snapshot, definition.bindings, seeds?.readers, edited));
+  const views = planning(() => reduceViewVisits(definition, routes, snapshot, commit, members, seeds));
   await members.loadEditedRows();
   return planning(() => buildPlan(definition, commit, request, views, members));
 }

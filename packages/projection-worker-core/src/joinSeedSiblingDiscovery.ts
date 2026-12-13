@@ -4,7 +4,6 @@ import type { JoinMembershipStaging } from './joinMembershipReduction';
 import type { JoinSeedEvent } from './joinSeedReduction';
 import type { RoutedEvent } from './projectionCommitRouting';
 import { createReductionContext, type ReductionLinks } from './projectionReductionLinks';
-import { requireSynchronousResult } from './projectionCommitCallbacks';
 
 const handlerCompleted = Symbol('discovery handler completed');
 
@@ -42,7 +41,7 @@ export function discoverSiblingKeys<T>(
       if (!isPortableProjectionChangeJson(state)) break;
       const ctx = createReductionContext(local, id, undefined, seedEventFor(id));
       produce<T>(state, (draft) => {
-        requireSynchronousResult(routed.handler(draft, event, ctx), 'handler');
+        ctx.run(draft, event, routed.handler);
         // Revoke the draft without finalizing any speculative edits.
         throw handlerCompleted;
       });

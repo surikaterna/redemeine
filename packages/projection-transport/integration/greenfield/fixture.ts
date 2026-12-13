@@ -117,7 +117,7 @@ export function definition(mode: Mode, kind: 'direct' | 'single' | 'many', name 
   };
 }
 
-export function keys(registration: GreenfieldProjectionRegistration<State>) {
+export function keys<T>(registration: GreenfieldProjectionRegistration<T>) {
   const scope = { projectionName: registration.definition.name, projectionGeneration: registration.generation };
   return {
     member: projectionGreenfieldMemberKey(scope, ORDER),
@@ -137,14 +137,14 @@ export function viewRows(db: Db, registration: GreenfieldProjectionRegistration<
   );
 }
 
-export async function marker(db: Db, registration: GreenfieldProjectionRegistration<State>, _id: string) {
+export async function marker<T>(db: Db, registration: GreenfieldProjectionRegistration<T>, _id: string) {
   if (registration.definition.deduplication.strategy === 'in_document') {
     return (await db.collection<Row>(registration.viewCollection).findOne({ _id }, majority))?.sourceProgress?.[projectionUuidToBase64Url22(ORDER_SOURCE)];
   }
   return (await db.collection<Row>('engine').findOne({ _id: keys(registration).cursor(_id) }, majority))?.sequence;
 }
 
-export async function members(db: Db, registration: GreenfieldProjectionRegistration<State>) {
+export async function members<T>(db: Db, registration: GreenfieldProjectionRegistration<T>) {
   return (await db.collection<Row>('engine').findOne({ _id: keys(registration).member }, majority))?.targetDocumentIds ?? [];
 }
 

@@ -27,8 +27,8 @@ import {
 import { produce, type Draft } from 'immer';
 import { linksByKey, routeEvent, type RoutedEvent, type SetRoutingEntry } from './projectionCommitRouting';
 import { JoinMembershipStaging, membershipFences, routeStagedSetEvent } from './joinMembershipReduction';
-import { requireSynchronousResult } from './projectionCommitCallbacks';
-import { createReductionContext, type ReductionLinks } from './projectionReductionLinks';
+import { createReductionContext, indexedJoinSeedEdges, type ReductionLinks } from './projectionReductionLinks';
+import { runProjectionVisit } from './projectionVisit';
 import { JoinSeedEvent, NeedsJoinSeedMemberships, NeedsJoinSeeds, type JoinSeedInput, type JoinSeedInputs } from './joinSeedReduction';
 import { discoverSiblingKeys } from './joinSeedSiblingDiscovery';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
@@ -178,7 +178,14 @@ function seedEventFor<TState>(
 ): JoinSeedEvent<TState> | undefined {
   if (!reduction.seeds || !reduction.memberships || !definition.joinInitializers) return undefined;
   return new JoinSeedEvent(
-    { event, commit: reduction.commit, target, memberships: reduction.memberships.rows, initializers: definition.joinInitializers, seeds: reduction.seeds },
+    {
+      event,
+      commit: reduction.commit,
+      target,
+      edges: indexedJoinSeedEdges(reduction.memberships.rows, target),
+      initializers: definition.joinInitializers,
+      seeds: reduction.seeds
+    },
     routed.savedMembers !== undefined
   );
 }
@@ -194,11 +201,15 @@ function applyHandler<TState>(
   attached?: Set<string>
 ): ProjectionChangeTransition | undefined {
   const seedEvent = seedEventFor(definition, reduction, routed, targetId, sourceEvent);
-  const recipe = (draft: Draft<TState>): void => {
-    requireSynchronousResult(routed.handler(draft, routed.event, createReductionContext(reduction, targetId, attached, seedEvent)), 'handler');
-    seedEvent?.finish(draft);
-    requireSynchronousResult(definition.hooks?.afterEach?.(draft, routed.event), 'afterEach');
-  };
+  const recipe = (draft: Draft<TState>): void =>
+    runProjectionVisit(
+      draft,
+      routed.event,
+      routed.handler,
+      createReductionContext(reduction, targetId, attached, seedEvent),
+      seedEvent,
+      definition.hooks?.afterEach
+    );
   if (document.patchFallback) {
     document.state = produce(document.state, recipe);
     return undefined;
@@ -209,7 +220,7 @@ function applyHandler<TState>(
     recipe,
     creating,
     reduction.nativeSnapshot ? { snapshot: reduction.nativeSnapshot, targetId } : undefined,
-    seedEvent ? () => seedEvent.applied : undefined
+    seedEvent ? { seedProvenance: () => seedEvent.applied } : undefined
   );
   document.state = captured.state;
   return captured.transition;
