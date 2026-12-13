@@ -5,7 +5,7 @@ import { requireSynchronousResult } from './projectionCommitCallbacks';
 
 type Stage = (type: string, id: string, attach: boolean, binding?: JoinSeedKey) => void;
 
-export function projectionVisitContext<T>(stage: Stage, seeds?: JoinSeedEvent<T>) {
+export function projectionVisitContext<T>(stage: Stage, seeds?: JoinSeedEvent<T>, options?: { readonly failOnCaughtEdit?: boolean }) {
   let open = true;
   let failure: { error: unknown } | undefined;
   function edit(input: unknown, id: string, attach: boolean): void {
@@ -20,7 +20,7 @@ export function projectionVisitContext<T>(stage: Stage, seeds?: JoinSeedEvent<T>
       if (typeof type !== 'string') throw new Error('Invalid projection membership aggregate.');
       stage(type, id, attach);
     } catch (error) {
-      failure ??= { error };
+      if (options?.failOnCaughtEdit) failure ??= { error };
       throw error;
     }
   }

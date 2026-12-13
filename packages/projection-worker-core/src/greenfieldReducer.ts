@@ -68,15 +68,19 @@ function visitContext<T>(
       },
       route.memberKey !== undefined
     );
-  const context = projectionVisitContext((aggregateType, aggregateId, attach, binding) => {
-    if (!definition.bindings.has(aggregateType) || !isProjectionGreenfieldIdentifier(aggregateId)) {
-      throw new Error(`Invalid greenfield membership edit for ${aggregateType}.`);
-    }
-    if (seeds) members.chargeEdit({ aggregateType, aggregateId });
-    const stage = seedEvent?.prepareStage(aggregateType, aggregateId, attach, binding);
-    edits.push({ targetDocumentId: id, aggregateType, aggregateId, attach, eventIndex: route.source.eventIndex });
-    stage?.();
-  }, seedEvent);
+  const context = projectionVisitContext(
+    (aggregateType, aggregateId, attach, binding) => {
+      if (!definition.bindings.has(aggregateType) || !isProjectionGreenfieldIdentifier(aggregateId)) {
+        throw new Error(`Invalid greenfield membership edit for ${aggregateType}.`);
+      }
+      if (seeds) members.chargeEdit({ aggregateType, aggregateId });
+      const stage = seedEvent?.prepareStage(aggregateType, aggregateId, attach, binding);
+      edits.push({ targetDocumentId: id, aggregateType, aggregateId, attach, eventIndex: route.source.eventIndex });
+      stage?.();
+    },
+    seedEvent,
+    { failOnCaughtEdit: true }
+  );
   return {
     context,
     seedEvent,
