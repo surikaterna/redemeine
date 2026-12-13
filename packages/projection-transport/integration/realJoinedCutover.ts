@@ -54,7 +54,8 @@ async function rabbitGate(channel: ConfirmChannel, queueId: string, transport: M
   const adapted = adaptChannel(channel);
   const checkQueue = adapted.checkQueue;
   adapted.checkQueue = async (queue) => { queueChecks += 1; return checkQueue(queue); };
-  const tail = { verifyCutover: () => transport.verifyJoinedCutover(queueId, sourceId),
+  const tail = { assertRabbitQueue: (queue: string) => assert(queue === queueId && queue === transport.queueId, 'Queue scope mismatch'),
+    verifyCutover: () => transport.verifyJoinedCutover(queueId, sourceId),
     bootstrap: async () => { bootstrapCount += 1; }, start: () => undefined, stop: async () => undefined,
     isHealthy: () => true, resolveNotification: async (commit: unknown) => ({ status: 'authoritative', commit }) } as unknown as
     SourceTailPoller;

@@ -7,19 +7,20 @@ import {
 } from '@redemeine/projection-runtime-core';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import {
-  decodeMongoProjectionChangesReceipt, MongoProjectionStore, type MongoProjectionChangesRecord,
+  decodeMongoProjectionChangesReceipt, createMongoJoinedSourceCommitStore, MongoProjectionStore, type MongoProjectionChangesRecord,
   type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
 import { MongoClient, type Db } from 'mongodb';
-import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
 import { manifest, orderId } from './joinMembershipFixture';
 import { conflict, crossSourceMismatch, failures, order, proven, providerRace, sourceOnlyMetadata, unknown } from './joinSeedScenarios';
-import { evidence, fixtureRuntime, OrderProjection, read, type Backend, type State, viewFixture } from './joinSeedFixture';
+import { evidence, fixtureRuntime, generation, OrderProjection, read, type Backend, type State, viewFixture } from './joinSeedFixture';
 import { providerReceiptRace, recoverSeedReceipt } from './joinSeedReceiptRace';
 import { negativeTargetFence, pausedCrossStream, scaleReadSet, staleUnchangedTarget } from './joinSeedReadSet';
 import { adoptedForwardOnly } from './joinSeedCutover';
 import { caughtBinding, rerouteFailedSeed, staleProvider, staleReceiptSize } from './joinSeedStaleFailures';
-import { runJoinSeedRabbit } from './realJoinSeedRabbit';
+import { runJoinSeedRabbit, runTrustedJoinSeedRabbit } from './realJoinSeedRabbit';
+import { runMultiDefinitionRabbit } from './realMultiDefinitionRabbit';
 import { plannedSeedReadLimit } from './joinSeedReadLimit';
 import { staleSeedExpansion } from './joinSeedExpansionLimit';
 import { reattachSeededEdge } from './joinSeedReattach';
@@ -31,19 +32,22 @@ import {
   inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership, seedWriteMetadataBoundary, writeEnvelopeRouting
 } from './joinSeedReviewBoundaries';
 
+const seedScope = { projectionName: 'boards', projectionGeneration: generation, joinSeedVersion: 1 } as const;
+
 function memory<TState = State>(): Backend<TState> {
-  const store = new InMemoryProjectionStore<TState>();
-  return { store: () => store, history: async () => store.getProjectionChanges() };
+  const { store, readChanges } = createInMemoryJoinedSourceCommitStore<TState>(seedScope);
+  return { store: () => store, history: async () => readChanges() };
 }
 
 function mongo<TState = State>(db: Db, client: MongoClient): Backend<TState> {
   const changes = db.collection<MongoProjectionChangesRecord>('changes');
-  const store = () => new MongoProjectionStore({
+  const store = () => createMongoJoinedSourceCommitStore({
+    scope: seedScope,
     collection: db.collection<ProjectionDocumentRecord<TState>>('boards'),
     joinMembershipCollection: db.collection<ProjectionJoinMembershipRecord>('memberships'),
     linkCollection: db.collection('legacy_scalar'), dedupeCollection: db.collection('progress'),
     changeCollection: changes, mongoClient: client
-  });
+  }).store;
   return { store, history: async () => (await changes.find({ kind: 'projection_changes' }).toArray())
     .map(decodeMongoProjectionChangesReceipt)
     .filter((entry) => entry.kind === 'projection_changes') };
@@ -199,6 +203,8 @@ async function main() {
   const databases: Db[] = [];
   let mongoVersion: string | undefined;
   let rabbit: Awaited<ReturnType<typeof runJoinSeedRabbit>> | undefined;
+  let trustedRabbit: Awaited<ReturnType<typeof runTrustedJoinSeedRabbit>> | undefined;
+  const multiDefinitionRabbit: Awaited<ReturnType<typeof runMultiDefinitionRabbit>>[] = [];
   function db() {
     const temporary = client.db(`cdyb_${randomUUID().replaceAll('-', '')}`);
     databases.push(temporary);
@@ -214,7 +220,11 @@ async function main() {
     const cutover = db();
     await adoptedForwardOnly(cutover, client, mongo(cutover, client));
     const rabbitUri = process.env.REDEMEINE_RABBIT_URI;
-    if (rabbitUri) rabbit = await runJoinSeedRabbit(db(), client, rabbitUri);
+    if (rabbitUri) {
+      rabbit = await runJoinSeedRabbit(db(), client, rabbitUri);
+      trustedRabbit = await runTrustedJoinSeedRabbit(db(), client, rabbitUri);
+      for (const mixed of [false, true]) multiDefinitionRabbit.push(await runMultiDefinitionRabbit(db(), client, rabbitUri, mixed));
+    }
     const corruptDb = db();
     await recoverSeedReceipt(mongo(corruptDb, client), true, async () => {
       const result = await corruptDb.collection('memberships').updateOne({}, { $set: { seeds: [null] } });
@@ -227,7 +237,7 @@ async function main() {
   }
   const output = process.env.REDEMEINE_JOIN_INITIALIZATION_EVIDENCE_PATH;
   if (output) await writeFile(output, JSON.stringify({ gitSha: process.env.REDEMEINE_GIT_SHA, mongo: mongoVersion,
-    memoryAndMongoInitialization: 'passed', rabbit, logicalCleanupVerified: true }), { flag: 'wx' });
+    memoryAndMongoInitialization: 'passed', rabbit, trustedRabbit, multiDefinitionRabbit, logicalCleanupVerified: true }), { flag: 'wx' });
 }
 
 void main().catch((error: unknown) => {

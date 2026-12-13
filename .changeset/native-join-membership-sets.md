@@ -17,9 +17,9 @@ Source-order ports now require an authoritative, versioned dispatch binding proo
 
 Matching durable receipts take precedence over capacity errors from a stale membership snapshot. Final staged sets are validated at event boundaries; idempotent edge operations do not rebuild the set. Scalar manifest field order is preserved on disk for compatibility with older binders.
 
-Public authored join definitions register with the native coordinator without a cast. Raw selector output is bounded before deduplication. After cutover adoption, workers check durable approval identity without loading seed inventories again. Initial target presence checks allow explicit JSON null and do not return state bodies.
+Public authored join definitions register with the native coordinator without a cast. Raw selector output is bounded before deduplication. After native admission, workers check durable approval identity without reading the view or membership collections.
 
-Native set cutover verifies exact target IDs and requires simple collation for its document and membership collections. Aggregate final membership fence budgets match the snapshot read budgets in both stores.
+Native set startup verifies empty document and membership collections with simple collation. Aggregate final membership fence budgets match the snapshot read budgets in both stores.
 
 Native workers replan from the original event keys and candidates after a write conflict. They also retry an over-capacity discovery once from the original keys when accumulated discovery keys may be stale, even with change recording disabled. A stored JSON `null` is not reinitialized as a missing document.
 

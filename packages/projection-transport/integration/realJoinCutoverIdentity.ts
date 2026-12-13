@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { BSON, type CommandStartedEvent, type CommandSucceededEvent, type Db, type MongoClient } from 'mongodb';
 import { createProjectionDispatchBindingProof } from '@redemeine/projection-runtime-core';
-import { approvalDigest, joinedMembershipSeedRow, type ApprovedJoinedSetInventory, type JoinedApproval } from '../src';
-import { orderId, path, turn } from './joinMembershipFixture';
+import { approvalDigest, type JoinedApproval } from '../src';
+import { coordinator, orderId, path, routed, turn } from './joinMembershipFixture';
+import { completed } from './joinMembershipScenarios';
+import { nativeJoinedInventory } from './nativeJoinedApprovalFixture';
 import { joinBindingConfiguration, seedJoinBinding } from './realJoinBinding';
 import { seedCutover } from './realJoinMembershipCutover';
 
@@ -39,30 +41,13 @@ export function observeReads(client: MongoClient, db: Db, collections: readonly 
   } };
 }
 
-function largeInventory(setup: Awaited<ReturnType<typeof seedCutover>>) {
-  const targetDocumentIds = Array.from({ length: 960 }, (_, index) => String(index).padStart(4, '0').padEnd(980, 'x'));
-  const expectedSets = Array.from({ length: 16 }, (_, index) => ({ ...path, aggregateId: `order-${index}`, targetDocumentIds }));
-  const inventory: ApprovedJoinedSetInventory = { ...setup.scope, format: 'set-v1', linkNamespace: setup.members.namespace,
-    documentNamespace: setup.docs.namespace, maxLinkRows: expectedSets.length, maxEdges: expectedSets.length * targetDocumentIds.length,
-    maxTargetBytes: 32 * 1024 * 1024, expectedSets };
+function nativeApproval(setup: Awaited<ReturnType<typeof seedCutover>>): JoinedApproval {
+  const inventory = nativeJoinedInventory({ ...setup.scope, links: setup.members, documents: setup.docs });
   const { queueId, manifestId, registryGeneration } = setup.registry;
   const template = { _id: `joined_approval:${queueId}`, kind: 'joined_approval' as const, queueBindingId: queueId, manifestId,
     registryGeneration, approvalNamespace: setup.joinedApprovals.namespace, transportNamespace: setup.collection.namespace,
     approvedBy: 'integration-operator', approvedAt: new Date().toISOString(), inventories: [inventory] };
-  const approval: JoinedApproval = { ...template, digest: approvalDigest(template) };
-  return { targetDocumentIds, inventory, approval };
-}
-
-async function checkApprovalBsonLimit(db: Db, approval: JoinedApproval, inventory: ApprovedJoinedSetInventory) {
-  const body = { ...approval, inventories: [{ ...inventory, maxLinkRows: 18, maxEdges: 18 * 960,
-    expectedSets: [...inventory.expectedSets, ...inventory.expectedSets.slice(0, 2).map((row) =>
-      ({ ...row, aggregateId: `${row.aggregateId}-extra` }))] }] };
-  const oversized = { ...body, digest: approvalDigest(body) };
-  const oversizedBsonBytes = BSON.calculateObjectSize(oversized);
-  assert(oversizedBsonBytes > 16 * 1024 * 1024);
-  await assert.rejects(db.collection<JoinedApproval>('oversized').insertOne(oversized), /BSON|document.*(size|large)/i);
-  assert.equal(await db.collection('oversized').countDocuments(), 0);
-  return oversizedBsonBytes;
+  return { ...template, digest: approvalDigest(template) };
 }
 
 async function assertRejectsChangedIdentity(setup: Awaited<ReturnType<typeof seedCutover>>, db: Db, source: string, approval: JoinedApproval) {
@@ -81,41 +66,44 @@ async function assertRejectsChangedIdentity(setup: Awaited<ReturnType<typeof see
 export async function runLargeCutoverIdentity(db: Db, client: MongoClient) {
   const source = randomUUID();
   const setup = await seedCutover(db, client, source);
-  const { registry, transport, makeTransport, members, docs, joinedApprovals } = setup;
-  const { approval, inventory, targetDocumentIds } = largeInventory(setup);
+  const { registry, transport, makeTransport, joinedApprovals } = setup;
+  const approval = nativeApproval(setup);
   const approvalBsonBytes = BSON.calculateObjectSize(approval);
-  assert(approvalBsonBytes > 14 * 1024 * 1024 && approvalBsonBytes < 16 * 1024 * 1024);
-  const oversizedBsonBytes = await checkApprovalBsonLimit(db, approval, inventory);
+  const importPayload = [{ ...path, targetDocumentIds: Array.from({ length: 15 }, (_, i) => `${i}${'x'.repeat(1 << 20)}`) }];
   await joinedApprovals.insertOne(approval);
-  await docs.insertMany(targetDocumentIds.map((_id) => ({ _id, state: null })));
-  await members.insertMany(inventory.expectedSets.map((row) => joinedMembershipSeedRow(setup.scope, row)));
-  const input = turn(source, 1, orderId, [['ordinary']]);
+  const input = turn(source, 1, orderId, [[routed, { targets: 'A', to: 'A' }]]);
   const proof = createProjectionDispatchBindingProof(registry);
   const admit = (store = transport) => store.admitForDispatch(input, registry.queueId, proof);
   const monitor = observeReads(client, db, ['approvals', 'memberships', 'views']);
   try {
     const first = await monitor.measure(admit);
     assert.deepEqual(first.approvals, { commands: 2, docs: 2, bsonBytes: approvalBsonBytes * 2 });
-    assert(first.memberships?.docs === inventory.expectedSets.length);
+    assert.deepEqual(first.memberships, { commands: 1, docs: 0, bsonBytes: 0 });
+    assert.deepEqual(first.views, { commands: 1, docs: 0, bsonBytes: 0 });
     const steady = await monitor.measure(admit);
     assert.deepEqual(Object.keys(steady), ['approvals']);
     assert.equal(steady.approvals?.commands, 1);
     assert(steady.approvals.bsonBytes < 1024);
-    // A live revision cannot satisfy the seed verifier; restart must use its durable adoption.
-    await members.updateOne({}, { $set: { revision: 1 } });
+    await completed(coordinator({ ...setup.fixture, queueBindingId: registry.queueId, manifest: registry, sourceOrder: transport }), input);
     const restart = await monitor.measure(() => admit(makeTransport()));
     assert.deepEqual(restart, steady);
+    await joinedApprovals.updateOne({ _id: approval._id }, { $set: { 'inventories.0.expectedSets': importPayload } });
+    const rejected = await monitor.measure(() => assert.rejects(admit, /approval identity/));
+    assert.equal(rejected.approvals?.commands, 1);
+    assert.equal(rejected.approvals.docs, 1);
+    assert(rejected.approvals.bsonBytes <= steady.approvals.bsonBytes, 'A large malformed inventory must not widen the wire read');
+    await joinedApprovals.replaceOne({ _id: approval._id }, approval);
     await assertRejectsChangedIdentity(setup, db, source, approval);
-    console.log(JSON.stringify({ scenario: 'large-cutover-identity', approvalBsonBytes, oversizedBsonBytes, first, steady, restart }));
+    console.log(JSON.stringify({ scenario: 'native-cutover-identity', approvalBsonBytes, first, steady, restart, rejected }));
   } finally {
     monitor.close();
   }
 }
 
-export async function runCutoverTargetPresence(db: Db, client: MongoClient, set: boolean) {
+export async function runScalarCutoverTargetPresence(db: Db, client: MongoClient) {
   const source = randomUUID();
-  const { manifest } = joinBindingConfiguration(set, true, source);
-  const { docs, sourceOrder, collection } = await seedJoinBinding(db, client, set, manifest, source, false, true);
+  const { manifest } = joinBindingConfiguration(false, true, source);
+  const { docs, sourceOrder, collection } = await seedJoinBinding(db, client, false, manifest, source, false, true);
   const verify = () => sourceOrder.verifyJoinedCutover(manifest.queueId, source);
   const adoption = () => collection.findOne({ _id: `joined_adoption:${manifest.queueId}` });
   await docs.updateOne({ _id: 'A' }, { $unset: { state: '' } });
@@ -132,9 +120,9 @@ export async function runCutoverTargetPresence(db: Db, client: MongoClient, set:
   try {
     const reads = await monitor.measure(verify);
     assert(await adoption());
-    assert.equal(reads.views?.docs, set ? 2 : 1);
+    assert.equal(reads.views?.docs, 1);
     assert(reads.views.bsonBytes < 128);
-    console.log(JSON.stringify({ scenario: 'cutover-target-presence', set, referencedLargeBodyBytes: set ? bodyBytes : 0, reads }));
+    console.log(JSON.stringify({ scenario: 'scalar-cutover-target-presence', reads }));
   } finally {
     monitor.close();
   }

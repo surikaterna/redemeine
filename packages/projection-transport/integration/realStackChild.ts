@@ -151,6 +151,8 @@ function createWorker(mongo: MongoClient, channel: ConfirmChannel, finish: () =>
   const baseline = acceptedBaseline(manifest);
   const sourceTail = new SourceTailPoller({ queueId: queue, sourceIds: [SOURCE_ID],
     reader: rangeReader, transport, coordinator, maxCommits: 100, maxBytes: 1_048_576,
+    // The durable-retry scenario intentionally publishes an unpersisted commit to test indexed verification.
+    ...(scenario === 'retry' ? { rabbitPayloadTrust: 'indexed' } as const : {}),
     maxPages: 10, intervalMs: 200, onFailure: (error) => process.stderr.write(`source tail: ${error.message}\n`) });
   return new ProjectionRabbitWorker({
     queue, deadLetterExchange: `${queue}.dlx`, deadLetterRoutingKey: 'failed',

@@ -1,5 +1,6 @@
 import type { ClientSession } from 'mongodb';
-import type { MongoProjectionStoreOptions } from '../types';
+import type { MongoSourceCommitOptions as MongoProjectionStoreOptions } from '../types';
+import { probeJoinedDocumentFence, type JoinedDocumentFence } from './sourceCommitCandidateFence';
 import type { TransactionExecutor } from './transactionExecutor';
 
 export const OWN_PROGRESS_INDEX = 'projection_generation_source_unique';
@@ -24,8 +25,10 @@ const probeTransaction = async <TState>(
 
 export const ensureSourceCommitStoreReady = async <TState>(
   options: MongoProjectionStoreOptions<TState>,
-  execute: TransactionExecutor
+  execute: TransactionExecutor,
+  documentFence?: JoinedDocumentFence
 ): Promise<void> => {
+  if (options.joinMembershipCollection && !documentFence) throw new Error('Joined document presence fencing is not configured.');
   await options.dedupeCollection.createIndex(
     { projectionName: 1, projectionGeneration: 1, sourceId: 1 },
     {
@@ -43,4 +46,5 @@ export const ensureSourceCommitStoreReady = async <TState>(
     throw new Error('projection source commit own-record unique non-TTL index is not ready');
   }
   await probeTransaction(options, execute);
+  if (documentFence) await probeJoinedDocumentFence(documentFence, execute);
 };

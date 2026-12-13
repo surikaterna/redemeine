@@ -1,5 +1,6 @@
 import type { ClientSession, MongoServerError, TransactionOptions } from 'mongodb';
 import { ProjectionStoreAtomicManyError, createStoreFailure } from '../storeFailures';
+import type { MongoSourceCommitOptions } from '../types';
 
 const TRANSACTION_NOT_SUPPORTED_CODES = new Set<number>([20, 303, 263]);
 
@@ -58,6 +59,11 @@ const runWithTransaction = async <T>(
 };
 
 export type TransactionExecutor = <T>(work: (session: ClientSession) => Promise<T>) => Promise<T>;
+
+export const mongoProjectionTransactions = ({ mongoClient, transactionOptions }: Pick<MongoSourceCommitOptions, 'mongoClient' | 'transactionOptions'>) =>
+  createTransactionExecutor(() => mongoClient.startSession(), {
+    ...transactionOptions, readConcern: 'snapshot', writeConcern: { w: 'majority' }
+  });
 
 export const createTransactionExecutor = (
   startSession: () => ClientSession,

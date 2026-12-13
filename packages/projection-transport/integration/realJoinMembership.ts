@@ -4,10 +4,10 @@ import { performance } from 'node:perf_hooks';
 import { writeFile } from 'node:fs/promises';
 import { BSON, MongoClient, type CommandStartedEvent, type Db, type Document } from 'mongodb';
 import {
-  MongoProjectionStore, type MongoProjectionChangesRecord, type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord
+  createMongoJoinedSourceCommitStore, type MongoProjectionChangesRecord, type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
-import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import { coordinator, fixtureCoverage, fixtureOptions, orderId, routed, snapshot, type State, turn } from './joinMembershipFixture';
+import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
+import { coordinator, fixtureCoverage, fixtureOptions, joinedFixtureScope, orderId, routed, snapshot, type State, turn } from './joinMembershipFixture';
 import { completed, runDisjointAttach, runFirstCandidateWrite, runNone, runRace, runRouting, runStoredNull } from './joinMembershipScenarios';
 import { runJoinMembershipCutover } from './realJoinMembershipCutover';
 import { runJoinBinding } from './realJoinBinding';
@@ -19,30 +19,32 @@ import { runCapacityRace, runEventLocalCapacity } from './joinMembershipCapacity
 import { runScalarBindingOrder } from './realScalarBindingOrder';
 import { runJoinRabbit } from './realJoinRabbit';
 import { runJoinSelectorRawBudget } from './joinSelectorRawBudget';
-import { runCutoverTargetPresence, runLargeCutoverIdentity } from './realJoinCutoverIdentity';
+import { runScalarCutoverTargetPresence, runLargeCutoverIdentity } from './realJoinCutoverIdentity';
 import { runJoinApprovalCollation } from './realJoinApprovalCollation';
 import { runFenceWriteBudget } from './joinFenceWriteBudget';
 import { runSetCollationCutover } from './realJoinResourceCollation';
 import { runFenceCapacityRace, runFenceRereadRace } from './joinFenceCapacityRace';
 import { runExpansionCapacityMatrix } from './joinExpansionCapacity';
+import { runJoinedIncarnationRace } from './joinIncarnationRace';
 
 function mongoResources(db: Db, client: MongoClient) {
   const collection = db.collection<ProjectionDocumentRecord<State>>('views');
   const joinMembershipCollection = db.collection<ProjectionJoinMembershipRecord>('memberships');
   const changeCollection = db.collection<MongoProjectionChangesRecord>('changes');
-  const makeStore = (views = collection) => new MongoProjectionStore({
+  const bootstrap = (views = collection) => createMongoJoinedSourceCommitStore({
+    scope: joinedFixtureScope,
     collection: views, joinMembershipCollection, changeCollection, mongoClient: client,
     linkCollection: db.collection('scalar'), dedupeCollection: db.collection('progress')
   });
-  return { makeStore, collection, joinMembershipCollection, changeCollection };
+  return { makeStore: (views = collection) => bootstrap(views).store, bootstrap, collection, joinMembershipCollection, changeCollection };
 }
 
 async function runRollback(db: Db, client: MongoClient, commands: CommandStartedEvent[]) {
-  const { makeStore, collection, joinMembershipCollection, changeCollection } = mongoResources(db, client);
+  const { bootstrap, collection, joinMembershipCollection, changeCollection } = mongoResources(db, client);
   await db.createCollection('changes', { validator: { _id: '__reject_source_turn__' } });
   await db.createCollection('memberships');
-  const store = makeStore();
-  await store.initializeProjectionSourceCommitStore();
+  const { store, initialize } = bootstrap();
+  await initialize();
   const options = fixtureOptions(store);
   const runtime = coordinator(options);
   const source = randomUUID();
@@ -64,9 +66,9 @@ async function runRollback(db: Db, client: MongoClient, commands: CommandStarted
 }
 
 async function runScale(db: Db, client: MongoClient, commands: CommandStartedEvent[], count: number) {
-  const { makeStore, collection, joinMembershipCollection, changeCollection } = mongoResources(db, client);
-  const store = makeStore();
-  await store.initializeProjectionSourceCommitStore();
+  const { bootstrap, collection, joinMembershipCollection, changeCollection } = mongoResources(db, client);
+  const { store, initialize } = bootstrap();
+  await initialize();
   const runtime = coordinator(fixtureOptions(store));
   const targets = Array.from({ length: count }, (_, index) => `target-${String(index).padStart(4, '0')}`);
   await completed(runtime, turn(randomUUID(), 0, targets[0]!, [['attach', { order: 'other-order' }]], 'Board'));
@@ -128,7 +130,7 @@ async function main() {
     return value;
   };
   try {
-    const memory = () => { const store = new InMemoryProjectionStore<State>(); return () => store; };
+    const memory = () => { const { store } = createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope); return () => store; };
     const mongo = () => mongoResources(db(), client).makeStore;
     for (const suite of [memory, mongo]) {
       await runRouting(suite());
@@ -178,16 +180,21 @@ async function main() {
     }
     await runLargeCutoverIdentity(db(), client);
     for (const insensitive of [false, true]) await runJoinApprovalCollation(db(), client, commands, insensitive);
+    await runScalarCutoverTargetPresence(db(), client);
     for (const boundSet of [true, false]) {
-      await runCutoverTargetPresence(db(), client, boundSet);
       for (const recording of [true, false]) await runJoinBinding(db(), client, boundSet, recording);
     }
     await runJoinInvalidRows(db(), client);
     await runJoinReceiptRaces(db(), client);
+    for (const recording of [false, true]) {
+      await runJoinedIncarnationRace(db(), client, false, recording);
+      await runJoinedIncarnationRace(db(), client, true, recording);
+      await runJoinedIncarnationRace(db(), client, true, recording, true);
+    }
     for (const fallback of [false, true]) {
       const database = db();
-      const store = mongoResources(database, client).makeStore();
-      await store.initializeProjectionSourceCommitStore();
+      const { store, initialize } = mongoResources(database, client).bootstrap();
+      await initialize();
       await runMultiEventBatch(store, database.databaseName, commands, fallback);
       for (const concurrent of [false, true]) {
         const { collection, makeStore } = mongoResources(db(), client);

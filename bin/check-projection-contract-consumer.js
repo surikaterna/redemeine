@@ -50,7 +50,8 @@ try {
   const runtimeDirectory = join(repoRoot, 'packages/projection-runtime-core');
   pack(projectionDirectory);
   pack(runtimeDirectory);
-  for (const name of ['projection-router-core', 'projection-worker-core', 'projection-runtime-store-inmemory']) {
+  for (const name of ['projection-router-core', 'projection-worker-core', 'projection-runtime-store-inmemory',
+    'projection-runtime-store-mongodb', 'projection-transport']) {
     pack(join(repoRoot, 'packages', name));
   }
 
@@ -58,9 +59,10 @@ try {
     .filter((name) => name.endsWith('.tgz'))
     .map((name) => join(temporaryDirectory, name));
   const immerDirectory = realpathSync(join(runtimeDirectory, 'node_modules/immer'));
+  const nodeTypesDirectory = realpathSync(join(repoRoot, 'node_modules/@types/node'));
   run('npm', [
     'install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false',
-    ...tarballs, immerDirectory
+    ...tarballs, immerDirectory, nodeTypesDirectory, '@types/bluebird@3.5.42'
   ], { cwd: temporaryDirectory });
 
   writeFileSync(join(temporaryDirectory, 'package.json'), JSON.stringify({ type: 'module' }));
@@ -301,14 +303,37 @@ if (!issues.includes('definitions[0].sourceSelectors[0].normalized')
   checkTypes(tsc, 'join-initializer.cts', 'index.d.cts');
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd: temporaryDirectory });
   run(process.execPath, [join(temporaryDirectory, 'join-initializer.cjs')]);
+  const joinedStore = 'projection-joined-store-consumer.mts';
+  copyFileSync(join(repoRoot, 'bin/fixtures', joinedStore), join(temporaryDirectory, joinedStore));
+  checkTypes(tsc, joinedStore, 'index.d.ts');
   const authored = 'projection-authored-consumer.mts';
   copyFileSync(join(repoRoot, 'bin/fixtures', authored), join(temporaryDirectory, authored));
   checkTypes(tsc, authored, 'index.d.ts');
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false', '--outDir', 'compiled'], { cwd: temporaryDirectory });
   run(process.execPath, ['--input-type=module', '--eval', `
-import { InMemoryProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+import assert from 'node:assert/strict';
+import { createInMemoryJoinedSourceCommitStore } from '@redemeine/projection-runtime-store-inmemory';
+import { MongoClient } from 'mongodb';
+import { createMongoJoinedSourceCommitStore, MongoProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
+import * as transport from '@redemeine/projection-transport';
 import { verifyAuthoredDispatch } from './compiled/projection-authored-consumer.mjs';
-await verifyAuthoredDispatch(new InMemoryProjectionStore());
+const scope = { projectionName: 'boards', projectionGeneration: 'v1' };
+const { store: memory } = createInMemoryJoinedSourceCommitStore(scope);
+await verifyAuthoredDispatch(memory);
+const client = new MongoClient('mongodb://127.0.0.1:1');
+const db = client.db('packed_joined');
+const obsolete = { collection: db.collection('views'), joinMembershipCollection: db.collection('members'),
+  linkCollection: db.collection('scalar'), dedupeCollection: db.collection('progress'), mongoClient: client };
+assert.throws(() => new MongoProjectionStore(obsolete), /createMongoJoinedSourceCommitStore/);
+const { store: mongo } = createMongoJoinedSourceCommitStore({ scope, ...obsolete });
+for (const store of [memory, mongo]) {
+  for (const method of ['save', 'delete', 'commitAtomic', 'commitAtomicMany', 'getCheckpoint', 'getDedupeCheckpoint',
+    'initializeProjectionSourceCommitStore', 'options', 'collection', 'mongoClient', 'session', 'resolveTarget']) {
+    assert(!(method in store), method);
+  }
+}
+assert(!('joinedMembershipSeedRow' in transport));
+await client.close();
 `], { cwd: temporaryDirectory });
   run(process.execPath, [join(temporaryDirectory, 'runtime.mjs')]);
   console.log('✅ Installed projection ESM/CJS contracts and authored native set dispatch passed.');

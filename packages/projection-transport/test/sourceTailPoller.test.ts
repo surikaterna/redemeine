@@ -1,6 +1,6 @@
 import type { ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
-import { SourceTailPoller } from '../src/sourceTailPoller';
+import { SourceTailPoller, type SourceTailPollerOptions } from '../src/sourceTailPoller';
 import type { MongoProjectionTransportStore } from '../src/mongoTransportStore';
 import type { TapewormMongoRangeReader } from '../src/tapewormMongoRangeReader';
 import type { AcceptedBaseline } from '../src/acceptedBaseline';
@@ -67,22 +67,25 @@ test('rejects unknown source and indexed retention failure rather than pretendin
     onFailure: () => undefined })).toThrow('finite explicit UUIDs');
 });
 
-test('Rabbit notification must match complete indexed source commit, even on covered redelivery', async () => {
+test('explicit indexed mode verifies the complete Rabbit payload, even on covered redelivery after bootstrap', async () => {
   const expected = commit(0);
   const failures: string[] = [];
   let available = true;
   const record = { lastAcceptedSequence: -1, manifestId: 'manifest', queueBindingId: 'orders', sourceId } as AcceptedBaseline;
-  const transport = { probeRegisteredSource: async () => ({ record, highWatermark: 0 }) } as MongoProjectionTransportStore;
-  const reader = { readCompleteRange: async (request: { afterSequence: number | null }) => available
+  const transport = { initialize: async () => undefined, probeRegisteredSource: async () => ({ record, highWatermark: 0 }),
+    readQueueBinding: async () => ({ queueId: 'orders', manifestId: 'manifest' }),
+    loadCoveredThrough: async () => 0, verifyJoinedCutover: async () => undefined } as unknown as MongoProjectionTransportStore;
+  const reader = { initialize: async () => undefined, readCompleteRange: async (request: { afterSequence: number | null }) => available
     ? { status: 'complete' as const, commits: [{ commit: expected, encodedByteLength: 100 }],
       encodedByteLength: 100, continuationAfterSequence: 0, hasMore: false }
     : { status: 'incomplete' as const, reason: 'history_unavailable', details: 'missing',
       continuationAfterSequence: request.afterSequence } } as TapewormMongoRangeReader;
   const poller = new SourceTailPoller({ queueId: 'orders', sourceIds: [sourceId], transport, reader,
     coordinator: {} as ProjectionCommitCoordinator, intervalMs: 10, maxBytes: 1000, maxCommits: 1, maxPages: 1,
-    onFailure: (error) => failures.push(error.message) });
+    rabbitPayloadTrust: 'indexed', onFailure: (error) => failures.push(error.message) });
+  await poller.bootstrap();
   expect(await poller.resolveNotification(expected)).toEqual({ status: 'authoritative', commit: expected });
-  await expect(poller.resolveNotification({ ...expected, commitId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }))
+  await expect(poller.resolveNotification({ ...expected, events: [{ ...expected.events[0]!, payload: { changed: true } }] }))
     .rejects.toThrow('does not match');
   available = false;
   await expect(poller.resolveNotification(expected)).rejects.toThrow('does not match');
@@ -122,6 +125,46 @@ test.each([0, 4])('B=%s none dispatches only retained validated old commits', as
   available = false;
   await expect(poller.resolveNotification(old)).rejects.toThrow('historical_commit_unavailable');
   expect(failures).toEqual(['historical_commit_unavailable']);
+});
+
+test.each(['omitted', 'persisted-complete'] as const)('%s only trusts configured post-B payloads in the current healthy bootstrap', async (mode) => {
+  const record = { lastAcceptedSequence: 0, manifestId: 'manifest', queueBindingId: 'orders', sourceId,
+    strategyScope: [{ strategy: 'none' }] } as AcceptedBaseline;
+  const probeRegisteredSource = jest.fn(async () => ({ record, highWatermark: 0 }));
+  const transport = { initialize: async () => undefined, probeRegisteredSource,
+    readQueueBinding: async () => ({ queueId: 'orders', manifestId: 'manifest' }),
+    loadCoveredThrough: async () => null, verifyJoinedCutover: async () => undefined } as unknown as MongoProjectionTransportStore;
+  const readCompleteRange = jest.fn(async () => ({ status: 'complete' as const,
+    commits: [{ commit: commit(0), encodedByteLength: 100 }], encodedByteLength: 100, continuationAfterSequence: 0, hasMore: false }));
+  const reader = { initialize: async () => undefined, readCompleteRange } as unknown as TapewormMongoRangeReader;
+  const poller = new SourceTailPoller({ queueId: 'orders', sourceIds: [sourceId], transport, reader,
+    coordinator: {} as ProjectionCommitCoordinator, intervalMs: 10, maxBytes: 1000, maxCommits: 1, maxPages: 1,
+    ...(mode === 'omitted' ? {} : { rabbitPayloadTrust: mode }), onFailure: () => undefined });
+  await expect(poller.resolveNotification(commit(1))).rejects.toThrow('beyond the indexed');
+  await poller.bootstrap();
+  probeRegisteredSource.mockClear();
+  const authorized = await poller.resolveNotification(commit(1));
+  expect(await authorized.dispatchTrusted?.(async () => 'processed')).toBe('processed');
+  expect(probeRegisteredSource).not.toHaveBeenCalled();
+  expect(readCompleteRange).not.toHaveBeenCalled();
+  const old = await poller.resolveNotification(commit(0));
+  expect(old.dispatchTrusted).toBeUndefined();
+  expect(readCompleteRange).toHaveBeenCalledTimes(1);
+  await expect(poller.resolveNotification({ ...commit(1), streamId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }))
+    .rejects.toThrow('Unconfigured Rabbit source');
+  expect(() => authorized.dispatchTrusted?.(async () => null)).toThrow('tail is unavailable');
+  await poller.stop();
+  await poller.bootstrap();
+  expect(() => authorized.dispatchTrusted?.(async () => null)).toThrow('tail is unavailable');
+  await poller.stop();
+});
+
+test.each([undefined, null, '', 'index', false, {}])('rejects invalid Rabbit payload trust option: %p', (value) => {
+  const options = { queueId: 'orders', sourceIds: [sourceId], rabbitPayloadTrust: value,
+    transport: {} as MongoProjectionTransportStore, reader: {} as TapewormMongoRangeReader,
+    coordinator: {} as ProjectionCommitCoordinator, intervalMs: 10, maxBytes: 1000, maxCommits: 1, maxPages: 1,
+    onFailure: () => undefined };
+  expect(() => new SourceTailPoller(options as SourceTailPollerOptions)).toThrow('rabbitPayloadTrust must be indexed or persisted-complete');
 });
 
 test.each(['bootstrap', 'page'] as const)('stop joins in-flight %s without dispatch or alert', async (phase) => {

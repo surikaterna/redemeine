@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import type { Db, Document, MongoClient } from 'mongodb';
 import {
-  approvalDigest, joinedMembershipSeedRow, MongoProjectionTransportStore, type AcceptedBaseline, type ApprovedJoinedSetInventory,
+  approvalDigest, MongoProjectionTransportStore, type AcceptedBaseline,
   type JoinedApproval, type ProjectionTransportDocument, type TapewormMongoRangeReader
 } from '../src';
-import { fixtureRuntime, generation, path, read, type Backend, viewFixture } from './joinSeedFixture';
+import { fixtureRuntime, generation, read, type Backend, viewFixture } from './joinSeedFixture';
 import { complete, order } from './joinSeedScenarios';
+import { turn } from './joinMembershipFixture';
+import { nativeJoinedInventory } from './nativeJoinedApprovalFixture';
 
 export async function adoptedForwardOnly(db: Db, client: MongoClient, backend: Backend) {
   const source = randomUUID();
@@ -18,8 +20,8 @@ export async function adoptedForwardOnly(db: Db, client: MongoClient, backend: B
   const scope = { projectionName: 'boards', generation };
   const collection = db.collection<ProjectionTransportDocument>('cutover');
   const approvals = db.collection<JoinedApproval>('approvals');
-  const links = db.collection<Document & { _id: string }>('memberships');
-  const documents = db.collection<Document & { _id: string }>('boards');
+  const links = await db.createCollection<Document & { _id: string }>('memberships');
+  const documents = await db.createCollection<Document & { _id: string }>('boards');
   const reader: TapewormMongoRangeReader = { ...options.rangeReader, initialize: async () => {}, probeSource: async () => 1,
     getIndexName: () => 'synthetic-source-index',
     getQueryObservation: () => ({ cursorMethod: 'find.sort.hint.limit.batchSize.asyncIterator', maxReturnedBytes: 0,
@@ -32,21 +34,18 @@ export async function adoptedForwardOnly(db: Db, client: MongoClient, backend: B
     queueTailReadinessReference: 'synthetic fixture',
     strategyScope: [{ ...scope, strategy: 'own_record', stableSingleTarget: false }] };
   await transport.installAcceptedBaseline(accepted);
-  const expected = { ...path, targetDocumentIds: ['A'] };
-  const inventory: ApprovedJoinedSetInventory = { ...scope, format: 'set-v1', linkNamespace: links.namespace,
-    documentNamespace: documents.namespace, expectedSets: [expected], maxLinkRows: 1, maxEdges: 1, maxTargetBytes: 2048 };
+  const inventory = nativeJoinedInventory({ ...scope, links, documents });
   const approval = { _id: `joined_approval:${queueId}`, kind: 'joined_approval' as const, queueBindingId: queueId,
     manifestId, registryGeneration, approvalNamespace: approvals.namespace, transportNamespace: collection.namespace,
     approvedBy: 'operator', approvedAt: new Date().toISOString(), inventories: [inventory] };
   await approvals.insertOne({ ...approval, digest: approvalDigest(approval) });
-  await links.insertOne(joinedMembershipSeedRow(scope, expected));
-  await documents.insertOne({ _id: 'A', state: { total: 40, effects: [] }, updatedAt: new Date().toISOString() });
   await transport.verifyJoinedCutover(queueId, source);
-  await complete(createProjectionCommitCoordinator({ ...options, manifest, store: backend.store(), sourceOrder: transport }),
-    order(source, 1, [['delta', { amount: 3 }]]));
-  assert.equal(await transport.loadCoveredThrough(queueId, source), 1);
+  const coordinator = createProjectionCommitCoordinator({ ...options, manifest, store: backend.store(), sourceOrder: transport });
+  await complete(coordinator, turn(source, 1, 'A', [['attach', { total: 40 }]], 'Board'));
+  await complete(coordinator, order(source, 2, [['delta', { amount: 3 }]]));
+  assert.equal(await transport.loadCoveredThrough(queueId, source), 2);
   const actual = await read(backend, source, 'A');
-  assert.deepEqual(actual.states[0], { total: 43, effects: ['delta:unseeded'] });
+  assert.deepEqual(actual.states[0], { total: 43, effects: ['attach', 'delta:unseeded'] });
   assert.deepEqual(actual.row.targetDocumentIds, ['A']);
   assert.equal(actual.row.seeds, undefined);
   assert.equal(reads, 0);

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { CommandStartedEvent } from 'mongodb';
 import type { ProjectionSourceCommit, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import { coordinator, fixtureCoverage, fixtureOptions, fixtureRecording, orderId, path, routed, snapshot, type State, turn } from './joinMembershipFixture';
+import { applyFixtureTurn } from './witnessFixtureTurn';
 
 export async function completed(runtime: ReturnType<typeof coordinator>, commit: ProjectionSourceCommit) {
   const result = await runtime.process(commit);
@@ -12,7 +13,7 @@ export async function completed(runtime: ReturnType<typeof coordinator>, commit:
 
 export async function runStoredNull(store: ProjectionSourceCommitStorePort<State>, recording: boolean, commands?: CommandStartedEvent[]) {
   const seed = turn(randomUUID(), 0, orderId, [['ordinary']]);
-  assert.equal((await store.commitProjectionSourceCommit({
+  assert.equal((await applyFixtureTurn(store, {
     version: 1, mode: 'atomic-all', projectionName: 'boards', projectionGeneration: 'set-generation',
     commit: seed, progress: { strategy: 'none' }, stagedLinks: [],
     // Seed a legal stored JSON primitive independently of this projection's object initializer.
@@ -116,7 +117,7 @@ export async function runRace(makeStore: () => ProjectionSourceCommitStorePort<S
     if (base === 'aba') {
       for (const targetDocumentIds of [[], ['A']]) {
         const before = (await snapshot(otherStore, source)).joinMemberships![0]!;
-        const result = await otherStore.commitProjectionSourceCommit({
+        const result = await applyFixtureTurn(otherStore, {
           version: 1, mode: 'atomic-all', projectionName: 'boards', projectionGeneration: 'set-generation',
           commit: turn(randomUUID(), 0, orderId, [['ordinary']]), progress: { strategy: 'none' },
           finalDocuments: [], stagedLinks: [], joinMembershipFences: [{ ...path, expectedRevision: before.revision, targetDocumentIds }]

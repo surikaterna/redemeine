@@ -4,7 +4,7 @@ import {
   type CommitProjectionSourceCommitRequest, type LoadProjectionSourceCommitSnapshotRequest, type ProjectionJoinSource
 } from '@redemeine/projection-runtime-core';
 import type { AnyBulkWriteOperation, ClientSession, FindOptions } from 'mongodb';
-import type { MongoProjectionStoreOptions, ProjectionJoinMembershipRecord } from '../types';
+import type { MongoSourceCommitOptions as MongoProjectionStoreOptions, ProjectionJoinMembershipRecord } from '../types';
 
 type Scope = Pick<LoadProjectionSourceCommitSnapshotRequest, 'projectionName' | 'projectionGeneration'>;
 export const setIdentityCollation = { locale: 'simple' } as const;
@@ -27,7 +27,7 @@ export function checkedSourceCommitIds<T>(items: readonly T[], idOf: (item: T) =
 
 function measurePersistedTargets(row: ProjectionJoinMembershipRecord, source: ProjectionJoinSource | undefined, seedVersion?: 1): number {
   if (!source || row.format !== JOIN_MEMBERSHIP_FORMAT || row.aggregateType !== source.aggregateType
-    || row.aggregateId !== source.aggregateId || row.revision === null || Object.keys(row).length !== (row.seeds ? 7 : 6)
+    || row.aggregateId !== source.aggregateId || !(row.revision > 0) || Object.keys(row).length !== (row.seeds ? 7 : 6)
     || (row.seeds && seedVersion !== 1)) {
     throw new ProjectionPersistedJoinMembershipError('Invalid joined membership row.');
   }

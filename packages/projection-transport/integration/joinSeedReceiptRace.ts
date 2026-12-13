@@ -31,7 +31,8 @@ export async function recoverSeedReceipt(backend: Backend, compatibility: boolea
     loadProjectionSourceCommitSnapshot: underlying.loadProjectionSourceCommitSnapshot.bind(underlying),
     async commitProjectionSourceCommit(request, snapshot) {
       assert.equal(++attempts, 1);
-      assert.equal(snapshot === undefined, compatibility);
+      assert.equal(snapshot?.joinedCommitEvidenceCapability, 'read-bound-original-v2');
+      assert.equal(request.joinedCommitReadId, snapshot?.joinedCommitReadId);
       assert.deepEqual(request.finalDocuments.map(({ targetDocumentId }) => targetDocumentId), ['A']);
       await complete(fixture.start(), root('B', false));
       const result = await winner.process(commit);

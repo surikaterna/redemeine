@@ -65,7 +65,7 @@ function observedStore(store: ProjectionSourceCommitStorePort<State>, compatibil
 async function provisionMemberships(store: ProjectionSourceCommitStorePort<State>, routes: Routes) {
   for (const group of [routes.old, routes.next]) {
     const commit = turn(randomUUID(), 0, 'ignored', [['attach']], 'Board');
-    const result = await store.commitProjectionSourceCommit({
+    const result = await applyFixtureTurn(store, {
       version: 1, mode: 'atomic-all', projectionName: 'boards', projectionGeneration: generation, commit,
       finalDocuments: [], stagedLinks: [], joinMembershipFences: group.map((aggregateId, index) =>
         ({ aggregateType: 'Order', aggregateId, expectedRevision: null, targetDocumentIds: [members[index]!] })),
@@ -126,3 +126,4 @@ export async function staleSeedExpansion(backend: Backend, compatibility: boolea
   assert.deepEqual(rows.joinMemberships?.map((row) => row.revision), genuine ? [null, baseline, baseline] : [1, baseline, (baseline ?? 0) + 1]);
   assert.equal((await backend.history()).filter(({ commitId }) => commitId === commit.commitId).length, recording && !genuine ? 1 : 0);
 }
+import { applyFixtureTurn } from './witnessFixtureTurn';

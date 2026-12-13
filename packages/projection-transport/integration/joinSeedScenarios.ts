@@ -222,10 +222,10 @@ export async function conflict(backend: Backend, fallback: boolean) {
     async commitProjectionSourceCommit(req, snapshot) {
       commits += 1;
       if (commits === 1) {
-        const competing = await backend.store().commitProjectionSourceCommit({
+        const competing = await applyFixtureTurn(backend.store(), {
           version: 1, mode: 'atomic-all', projectionName: 'boards', projectionGeneration: generation, commit: winner,
           finalDocuments: [{ targetDocumentId: 'a', expectedRevision: null, finalDocument: { total: 99, effects: ['winner'] } }],
-          stagedLinks: [], progress: { strategy: 'none' }
+          stagedLinks: [], joinMembershipFences: [], progress: { strategy: 'none' }
         });
         assert.equal(competing.status, 'committed', JSON.stringify(competing));
       }
@@ -252,3 +252,4 @@ export async function conflict(backend: Backend, fallback: boolean) {
   assert.equal((await backend.history()).length, 1);
   console.log(JSON.stringify({ scenario: 'actual-seed-occ', fallback, commits, conflicts: 1, reads, retained: states[0]?.total, progress }));
 }
+import { applyFixtureTurn } from './witnessFixtureTurn';

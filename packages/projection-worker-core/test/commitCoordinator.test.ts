@@ -22,7 +22,7 @@ import {
 } from '../src';
 import type { ProjectionCommitCoordinatorOptions } from '../src';
 import { executeProjectionDefinition } from '../src/projectionDefinitionExecutor';
-import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { createInMemoryJoinedSourceCommitStore, InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
 
 const SOURCE_A = '00000000-0000-4000-8000-000000000001';
 const SOURCE_B = '00000000-0000-4000-8000-000000000002';
@@ -595,7 +595,8 @@ test.each([
   { setMode: true, candidate: false },
   { setMode: true, candidate: true }
 ])('candidate maps require explicit set mode (set: $setMode, candidate B: $candidate)', async ({ setMode, candidate }) => {
-  const store = new InMemoryProjectionStore<State>();
+  const legacy = new InMemoryProjectionStore<State>();
+  const store = setMode ? createInMemoryJoinedSourceCommitStore<State>({ projectionName: 'boards', projectionGeneration: 'g1' }).store : legacy;
   const order = { aggregateType: 'Order' };
   const board = { aggregateType: 'Board', pure: { eventProjectors: {} } };
   const selectB = jest.fn(() => 'B');
@@ -629,15 +630,18 @@ test.each([
     expect(() => createProjectionCommitCoordinator({ ...configured, definitions: [{ generation: 'g1', definition: malformed }] }))
       .toThrow(/Candidate selectors require joinMembership: set-v1/);
     expect(selectB).not.toHaveBeenCalled();
-    expect(await store.load('A')).toEqual({ count: 0, seen: ['attached'] });
-    expect(await store.load('B')).toBeNull();
+    expect(await legacy.load('A')).toEqual({ count: 0, seen: ['attached'] });
+    expect(await legacy.load('B')).toBeNull();
     return;
   }
 
   expect(membership.joinMemberships?.[0]?.targetDocumentIds).toEqual(['A']);
   expect(await runtime.process(commit(0))).toMatchObject({ status: 'completed' });
-  expect(await store.load('A')).toEqual({ count: 1, seen: ['attached'] });
-  expect(await store.load('B')).toEqual(candidate ? { count: 1, seen: [] } : null);
+  const { targets } = await store.loadProjectionSourceCommitSnapshot({
+    projectionName: 'boards', projectionGeneration: 'g1', targetDocumentIds: ['A', 'B'], links: [],
+    progressStrategy: 'none', joinMembership: 'set-v1'
+  });
+  expect(targets.map(({ state }) => state)).toEqual([{ count: 1, seen: ['attached'] }, candidate ? { count: 1, seen: [] } : null]);
 });
 
 function changeCoordinator(

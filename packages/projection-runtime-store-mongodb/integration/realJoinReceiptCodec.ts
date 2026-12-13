@@ -2,25 +2,27 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   joinMembershipKey, type CommitProjectionSourceCommitRequest, type JoinSeedProvenance,
-  type LoadProjectionSourceCommitSnapshotRequest
+  type JoinedSourceCommitStorePort, type LoadProjectionSourceCommitSnapshotRequest
 } from '@redemeine/projection-runtime-core';
 import { BSON, type CommandStartedEvent, type Db, type MongoClient } from 'mongodb';
-import { decodeMongoProjectionChangesReceipt, MongoProjectionStore, type MongoProjectionChangesRecord,
+import { decodeMongoProjectionChangesReceipt, createMongoJoinedSourceCommitStore, type MongoProjectionChangesRecord,
   type ProjectionDedupeRecord, type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord } from '../src';
 import { injectUnknown } from './realJoinUnknownCommit';
+import { witnessJoinedTurn } from './witnessJoinedTurn';
 
 type State = { note: string };
 const limit = 16 * 1024 * 1024;
 
-function fixture(db: Db, client: MongoClient, name: string) {
+function fixture(db: Db, client: MongoClient, name: string, projectionName = name) {
   const views = db.collection<ProjectionDocumentRecord<State>>(`${name}_views`);
   const sets = db.collection<ProjectionJoinMembershipRecord>(`${name}_sets`);
   const progress = db.collection<ProjectionDedupeRecord>(`${name}_progress`);
   const changes = db.collection<MongoProjectionChangesRecord>(`${name}_changes`);
   const { mongoClient, arm } = injectUnknown(client);
-  const store = new MongoProjectionStore({ collection: views, joinMembershipCollection: sets,
+  const bootstrap = createMongoJoinedSourceCommitStore({ scope: { projectionName, projectionGeneration: 'g1', joinSeedVersion: 1 },
+    collection: views, joinMembershipCollection: sets,
     linkCollection: db.collection(`${name}_links`), dedupeCollection: progress, changeCollection: changes, mongoClient });
-  return { store, views, sets, progress, changes, arm };
+  return { ...bootstrap, views, sets, progress, changes, arm };
 }
 
 function plan(name: string, note: string): CommitProjectionSourceCommitRequest<State> {
@@ -56,7 +58,7 @@ async function checkCodec(db: Db, client: MongoClient, legacy: boolean) {
   const name = legacy ? 'legacy_seed_codec' : 'interned_seed_codec';
   const { store, changes, arm, views } = fixture(db, client, name);
   const request = plan(name, 'sample');
-  await store.initializeProjectionSourceCommitStore();
+  const apply = await witnessJoinedTurn(store, request);
   arm({ abort: false, after: async () => {
     const row = await changes.findOne();
     assert(row?.kind === 'projection_changes');
@@ -68,19 +70,19 @@ async function checkCodec(db: Db, client: MongoClient, legacy: boolean) {
       await changes.replaceOne({ _id }, { ...decodeMongoProjectionChangesReceipt(row), outcome });
     }
   } });
-  const initial = await store.commitProjectionSourceCommit(request);
+  const initial = await apply();
   assert(initial.status === 'committed' && !initial.replayed);
   assert.deepEqual(initial.additionalWrites?.[0]?.targets[0]?.transitions, request.additionalWrites![0].targets[0]!.transitions);
   assert.deepEqual(initial.linkRevisions, { [joinMembershipKey('Order', 'order')]: 1 });
-  const replay = await store.commitProjectionSourceCommit(request);
+  const replay = await apply();
   assert.deepEqual(replay, { ...initial, replayed: true });
   assert.equal((await store.loadProjectionSourceCommitSnapshot(lookup(request))).changeReceipt, 'committed');
   assert.equal((await views.findOne())?.v2Revision, 1);
-  if (!legacy) await checkMalformedReceipt(store, request, changes);
+  if (!legacy) await checkMalformedReceipt(store, request, changes, apply);
 }
 
-async function checkMalformedReceipt(store: MongoProjectionStore<State>, request: CommitProjectionSourceCommitRequest<State>,
-  changes: ReturnType<typeof fixture>['changes']) {
+async function checkMalformedReceipt(store: JoinedSourceCommitStorePort<State>, request: CommitProjectionSourceCommitRequest<State>,
+  changes: ReturnType<typeof fixture>['changes'], apply: Awaited<ReturnType<typeof witnessJoinedTurn<State>>>) {
   const original = await changes.findOne();
   assert(original?.kind === 'projection_changes');
   for (const [field, bad] of [
@@ -90,32 +92,31 @@ async function checkMalformedReceipt(store: MongoProjectionStore<State>, request
   ] as const) {
     await changes.updateOne({ _id: original._id }, { $set: { [field]: bad } });
     await assert.rejects(store.loadProjectionSourceCommitSnapshot(lookup(request)), /Malformed.*seed encoding/);
-    await assert.rejects(store.commitProjectionSourceCommit(request), /Malformed.*seed encoding/);
+    await assert.rejects(apply(), /Malformed.*seed encoding/);
     await changes.replaceOne({ _id: original._id }, original);
   }
 }
 
 async function checkBsonLimit(db: Db, client: MongoClient) {
   const name = 'receipt_bson_limit';
-  const baseline = fixture(db, client, 'receipt_baseline');
-  assert.equal((await baseline.store.commitProjectionSourceCommit(plan(name, ''))).status, 'committed');
+  const baseline = fixture(db, client, 'receipt_baseline', name);
+  assert.equal((await (await witnessJoinedTurn(baseline.store, plan(name, '')))()).status, 'committed');
   const row = await baseline.changes.findOne();
   assert(row);
   const payload = limit - BSON.serialize(row).length;
-  const boundary = fixture(db, client, 'receipt_boundary');
-  assert.equal((await boundary.store.commitProjectionSourceCommit(plan(name, 'x'.repeat(payload)))).status, 'committed');
+  const boundary = fixture(db, client, 'receipt_boundary', name);
+  assert.equal((await (await witnessJoinedTurn(boundary.store, plan(name, 'x'.repeat(payload))))()).status, 'committed');
   const sized = await boundary.changes.aggregate([{ $project: { length: { $bsonSize: '$$ROOT' } } }]).next();
   assert.equal(sized?.length, limit);
-  const oversized = fixture(db, client, 'receipt_oversized');
-  await oversized.store.initializeProjectionSourceCommitStore();
+  const oversized = fixture(db, client, 'receipt_oversized', name);
+  const apply = await witnessJoinedTurn(oversized.store, plan(name, 'x'.repeat(payload + 1)));
   const mutations: string[] = [];
   const monitor = ({ commandName }: CommandStartedEvent) => {
     if (['insert', 'update', 'delete', 'findAndModify', 'bulkWrite'].includes(commandName)) mutations.push(commandName);
   };
-  const excess = plan(name, 'x'.repeat(payload + 1));
   client.on('commandStarted', monitor);
   try {
-    const rejected = await oversized.store.commitProjectionSourceCommit(excess);
+    const rejected = await apply();
     assert(rejected.status === 'rejected' && !rejected.retryable);
     assert.match(rejected.reason, /16 MiB physical BSON/);
   } finally { client.off('commandStarted', monitor); }
