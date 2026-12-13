@@ -12,7 +12,7 @@ export async function unsupportedRegistrations(f: Fixture) {
   const make = () =>
     createProjection('views', () => ({ count: 0 }))
       .from(primary, {})
-      .deduplication({ strategy: 'in_document' })
+      .deduplication({ strategy: 'own_record' })
       .join(order, {});
   const snapshot = joinInitializer(order, { from: 'snapshot' });
   const named = joinInitializer(order, {
