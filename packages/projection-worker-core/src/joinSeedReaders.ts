@@ -50,6 +50,8 @@ export function joinSeedDeployments(readers: readonly JoinSeedReader[]): readonl
   return readers.map((reader) => reader.deployment).sort((a, b) => (a.aggregateType < b.aggregateType ? -1 : a.aggregateType === b.aggregateType ? 0 : 1));
 }
 
+const manifestMismatch = 'Join seed bindings and readers must match the immutable manifest for this generation.';
+
 export function assertJoinSeedConfiguration<T>(
   definition: ProjectionCommitDefinitionInput<T>,
   readers: readonly JoinSeedReader[],
@@ -58,13 +60,19 @@ export function assertJoinSeedConfiguration<T>(
 ): void {
   const initializers = definition.joinInitializers ?? [];
   if (!initializers.length && !readers.length && declared === undefined) return;
-  assertJoinSeedBindings(definition, readers, capable && definition.deduplication.strategy === 'own_record');
-  if (!isDeepStrictEqual(joinSeedDeployments(readers), declared)) {
-    throw new Error('Join seed bindings and readers must match the immutable manifest for this generation.');
+  if (definition.deduplication.strategy !== 'own_record') throw new Error('Indexed join initialization requires own_record deduplication.');
+  assertJoinSeedBindings(definition, readers, capable, manifestMismatch);
+  if (!initializers.length || !isDeepStrictEqual(joinSeedDeployments(readers), declared)) {
+    throw new Error(manifestMismatch);
   }
 }
 
-export function assertJoinSeedBindings<T>(definition: ProjectionCommitDefinitionInput<T>, readers: readonly JoinSeedReader[], capable: boolean): void {
+export function assertJoinSeedBindings<T>(
+  definition: ProjectionCommitDefinitionInput<T>,
+  readers: readonly JoinSeedReader[],
+  capable: boolean,
+  mismatchMessage = 'Join seed bindings require exactly one authentic reader bound to each registered token.'
+): void {
   const initializers = definition.joinInitializers ?? [];
   if (!initializers.length && !readers.length) return;
   validateJoinInitializers(initializers, definition.fromStream.aggregate.aggregateType, definition.joinStreams ?? [], definition.deduplication);
@@ -82,7 +90,7 @@ export function assertJoinSeedBindings<T>(definition: ProjectionCommitDefinition
         readers.filter((reader) => reader.binding === init.binding).length !== 1
     )
   ) {
-    throw new Error('Join seed bindings require exactly one authentic reader bound to each registered token.');
+    throw new Error(mismatchMessage);
   }
 }
 
