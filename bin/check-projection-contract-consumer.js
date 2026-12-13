@@ -123,7 +123,6 @@ import {
   type ProjectionCommitCoordinatorOutcome, type ProjectionDefinitionCommitOutcome
 } from '@redemeine/projection-worker-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
-import type { GreenfieldProjectionServiceOptions } from '@redemeine/projection-transport/greenfield';
 
 const aggregate = { aggregateType: 'sample', pure: { eventProjectors: { changed: () => undefined } } };
 type ReadonlyView = { readonly metadata: { readonly timestamps: readonly string[] } };
@@ -162,10 +161,6 @@ const greenfieldDispatch: ProjectionCommitDispatch = createGreenfieldProjectionC
   store: greenfieldStore, definitions: [{ generation: 'v1', definition }, { generation: 'v1', definition: greenfieldDefinition }]
 });
 void greenfieldDispatch;
-const serviceRegistration: GreenfieldProjectionServiceOptions<[{ visits: number }]>['definitions'][0] = {
-  generation: 'v1', viewCollection: 'greenfield', definition: greenfieldDefinition
-};
-void serviceRegistration;
 // Keep the legacy exhaustive status contract additive. The lean Rabbit seam needs only status and reason.
 type OldCoordinatorStatus = 'completed' | 'retryable' | 'terminal';
 type OldDefinitionStatus = 'committed' | 'deduplicated' | 'conflict' | 'transient' | 'ambiguous' | 'terminal';

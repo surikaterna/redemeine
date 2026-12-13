@@ -1,13 +1,33 @@
 /// <reference types="node" />
 import { createProjection } from '@redemeine/projection';
-import type { CommitProjectionSourceCommitRequest, ProjectionSourceCommitSnapshot, ProjectionSourceCommitStorePort,
-  WitnessedJoinedSourceCommitRequest } from '@redemeine/projection-runtime-core';
+import type {
+  CommitProjectionSourceCommitRequest,
+  ProjectionSourceCommitSnapshot,
+  ProjectionSourceCommitStorePort,
+  WitnessedJoinedSourceCommitRequest
+} from '@redemeine/projection-runtime-core';
 import { createInMemoryJoinedSourceCommitStore } from '@redemeine/projection-runtime-store-inmemory';
-import { createMongoJoinedSourceCommitStore, MongoProjectionStore, type MongoJoinedSourceCommitStoreOptions } from '@redemeine/projection-runtime-store-mongodb';
+import {
+  createMongoJoinedSourceCommitStore,
+  MongoProjectionStore,
+  type MongoJoinedSourceCommitStoreOptions
+} from '@redemeine/projection-runtime-store-mongodb';
 import type { ApprovedJoinedSetInventory } from '@redemeine/projection-transport';
+import type { GreenfieldProjectionServiceOptions } from '@redemeine/projection-transport/greenfield';
 import { createProjectionCommitCoordinator, type ProjectionCommitCoordinatorOptions } from '@redemeine/projection-worker-core';
 
 type View = { count: number };
+const greenfieldDefinition = createProjection('greenfield-views', () => ({ count: 0 }))
+  .from({ aggregateType: 'source', pure: { eventProjectors: {} } }, {})
+  .deduplication({ strategy: 'in_document' })
+  .build();
+const serviceRegistration: GreenfieldProjectionServiceOptions<[View]>['definitions'][0] = {
+  generation: 'v1',
+  viewCollection: 'greenfield',
+  definition: greenfieldDefinition
+};
+void serviceRegistration;
+
 declare const mongoOptions: MongoJoinedSourceCommitStoreOptions<View>;
 declare const base: Omit<MongoJoinedSourceCommitStoreOptions<View>, 'scope' | 'joinMembershipCollection'>;
 const { store: mongo, initialize } = createMongoJoinedSourceCommitStore(mongoOptions);
