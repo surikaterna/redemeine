@@ -60,11 +60,16 @@ function stageContext<T>(definition: GreenfieldDefinition<T>, id: string, eventI
   }
   const context: ProjectionContext = {
     subscribeTo(aggregate, id) {
-      if (!aggregate || typeof aggregate !== 'object' || !('aggregateType' in aggregate) || isJoinSeedBinding(aggregate)) {
-        error ??= new Error('Greenfield subscribeTo requires an aggregate; join seed tokens are not supported.');
+      if (isJoinSeedBinding(aggregate)) {
+        error ??= new Error('Greenfield subscribeTo join seed tokens are not supported.');
         return;
       }
-      edit(aggregate.aggregateType, id, true);
+      const aggregateType = aggregate?.aggregateType;
+      if (typeof aggregateType !== 'string') {
+        error ??= new Error('Greenfield subscribeTo requires an aggregate with an aggregateType.');
+        return;
+      }
+      edit(aggregateType, id, true);
     },
     unsubscribeFrom: (aggregate, id) => edit(aggregate.aggregateType, id, false)
   };

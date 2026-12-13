@@ -185,6 +185,28 @@ describe.each(['public', 'runtime-core'] as const)('%s DSL registration', (build
     const store = fixture('in_document', register('in_document', false)).store;
     return createGreenfieldProjectionCommitCoordinator({ store, definitions: [{ generation: 'v1', definition }] });
   };
+  test.each(['callable', 'object'] as const)('commits an ordinary %s aggregate attachment and routes its joined event', async (shape) => {
+    const source = shape === 'callable' ? Object.assign(() => undefined, order) : order;
+    const definition = make()
+      .identity(() => 'A')
+      .join(source, {
+        amended: (draft) => {
+          draft.count++;
+        }
+      })
+      .joinRight(source, { amended: () => [] })
+      .build();
+    definition.fromStream.handlers.edited = (draft, _event, context) => {
+      draft.count++;
+      context.subscribeTo(source, orderBinding.aggregateId);
+    };
+    const f = fixture('in_document', register('in_document', false));
+    const coordinator = createGreenfieldProjectionCommitCoordinator({ store: f.store, definitions: [{ definition, generation: 'v1' }] });
+    expect(await coordinator.process(turn(sailingSource, 0, 'Sailing', 'Sailing1', ['edited']))).toMatchObject({ status: 'completed' });
+    expect(f.members()).toEqual(['A']);
+    expect(await coordinator.process(turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['amended']))).toMatchObject({ status: 'completed' });
+    expect(f.target('A')).toMatchObject({ state: { count: 2 }, sequence: 0 });
+  });
   test('rejects ambiguous DSL mixtures but admits all-plain and all-set joins', () => {
     const join = () => make().join(order, { amended: () => undefined });
     expect(registration(join().join(port, {}).build())).toHaveProperty('process');
@@ -212,18 +234,24 @@ describe.each(['public', 'runtime-core'] as const)('%s DSL registration', (build
   });
 });
 
-test('a dynamic seed token without a declaration does not become an ordinary attach', async () => {
-  const token = joinInitializer({ ...Order, initialState: { count: 0 } }, { from: 'snapshot' });
+test.each([
+  [joinInitializer({ ...Order, initialState: { count: 0 } }, { from: 'snapshot' }), 'join seed tokens are not supported'],
+  [null, 'requires an aggregate with an aggregateType'],
+  [{ aggregateType: 1 }, 'requires an aggregate with an aggregateType']
+] as const)('rejects invalid subscription input %p without committing staged changes', async (source, reason) => {
   const registration = register('in_document', true, [{ aggregate: Order, handlers: {} }]);
   registration.definition.fromStream.handlers.bump = (draft, _event, context) => {
     if (draft) draft.count++;
-    context.subscribeTo(token, orderBinding.aggregateId);
+    // @ts-expect-error Exercise malformed inputs from untyped hosts as well as a genuine seed token.
+    context.subscribeTo(source, orderBinding.aggregateId);
   };
   const f = fixture('in_document', registration, { views: seed('A') });
   expect(await f.process(turn(sailingSource, 0, 'Sailing', 'Sailing1', ['bump', { target: 'A' }]))).toMatchObject({
     status: 'terminal',
-    reason: expect.stringContaining('join seed tokens are not supported')
+    reason: expect.stringContaining(reason)
   });
   expect(f.write).not.toHaveBeenCalled();
   expect(f.members()).toEqual([]);
+  expect(f.target('A', sailingSource)).not.toHaveProperty('sequence');
+  expect(f.store.inspectHistory()).toEqual([]);
 });
