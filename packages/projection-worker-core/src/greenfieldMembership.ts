@@ -43,8 +43,10 @@ class MembershipRow {
     if (cardinality === 'single' && targetDocumentIds.length > 1) {
       throw new ProjectionGreenfieldSnapshotError('Persisted single membership contains multiple targets.');
     }
-    validateJoinMembershipSeeds({ ...binding, ...saved });
-    for (const { provenance } of seeds ?? []) assertJoinSeedDeployment(provenance, readers?.get(binding.aggregateType));
+    if (seeds !== undefined) {
+      validateJoinMembershipSeeds({ ...binding, ...saved });
+      for (const { provenance } of seeds) assertJoinSeedDeployment(provenance, readers?.get(binding.aggregateType));
+    }
     this.original = new Set(targetDocumentIds);
     this.current = new Set(targetDocumentIds);
     this.originalProofs = this.proofs = seeds ? freezeJoinSeedEdges(seeds) : [];
@@ -79,7 +81,7 @@ class MembershipRow {
     if (
       this.current.size === this.original.size &&
       [...this.current].every((id) => this.original.has(id)) &&
-      isDeepStrictEqual(this.proofs, this.originalProofs)
+      (this.proofs === this.originalProofs || isDeepStrictEqual(this.proofs, this.originalProofs))
     )
       return undefined;
     const targetDocumentIds = [...this.current].sort();
@@ -93,7 +95,7 @@ class MembershipRow {
 export class GreenfieldMembership {
   private readonly rows = new Map<string, MembershipRow>();
   private readonly unread = new Map<string, { binding: ProjectionGreenfieldMemberBinding; edits: GreenfieldMembershipEdit[] }>();
-  private readonly editBudget = new JoinTurnBudget();
+  private editBudget?: JoinTurnBudget;
 
   constructor(
     private readonly request: ProjectionGreenfieldSnapshotRequest,
@@ -121,7 +123,7 @@ export class GreenfieldMembership {
   }
 
   chargeEdit(binding: ProjectionGreenfieldMemberBinding): void {
-    this.editBudget.add(projectionGreenfieldMemberKey(this.request, binding));
+    (this.editBudget ??= new JoinTurnBudget()).add(projectionGreenfieldMemberKey(this.request, binding));
   }
 
   writeProof(binding: ProjectionGreenfieldMemberBinding, target: string, proof: JoinSeedProvenance | undefined): void {

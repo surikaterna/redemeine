@@ -23,6 +23,7 @@ import { JoinSeedEvent, NeedsJoinSeedMemberships, NeedsJoinSeeds, type JoinSeedI
 import { projectionVisitContext, runProjectionVisit } from './projectionVisit';
 
 type Capture = { state: ProjectionJsonValue; transition: ProjectionChangeTransition };
+const strictMembershipEdits = { failOnCaughtEdit: true } as const;
 type ReducedView = {
   original: ProjectionGreenfieldTarget | null;
   state: ProjectionJsonValue;
@@ -54,9 +55,10 @@ function visitContext<T>(
   seeds?: JoinSeedInputs
 ) {
   const edits: GreenfieldMembershipEdit[] = [];
-  const proofs: (() => void)[] = [];
+  const proofs: (() => void)[] | undefined = seeds ? [] : undefined;
   const seedEvent =
     seeds &&
+    proofs &&
     new JoinSeedEvent(
       {
         event: route.source,
@@ -64,7 +66,8 @@ function visitContext<T>(
         target: id,
         seeds,
         initializers: definition.definition.joinInitializers ?? [],
-        edges: members.seedEdges(id, (binding, proof) => proofs.push(() => members.writeProof(binding, id, proof)))
+        edges: members.seedEdges(id, (binding, proof) => proofs.push(() => members.writeProof(binding, id, proof))),
+        order: 'surviving-attachment'
       },
       route.memberKey !== undefined
     );
@@ -79,14 +82,14 @@ function visitContext<T>(
       stage?.();
     },
     seedEvent,
-    { failOnCaughtEdit: true }
+    strictMembershipEdits
   );
   return {
     context,
     seedEvent,
     publish() {
       for (const edit of edits) members.stage(edit);
-      for (const proof of proofs) proof();
+      proofs?.forEach((publish) => publish());
     }
   };
 }

@@ -65,6 +65,44 @@ export async function seededTurns(f: Fixture, mode: Mode, kind: Kind) {
   }
 }
 
+export async function seededReattach(f: Fixture, mode: Mode, control: 'same-turn' | 'plain' | 'separate') {
+  const s = setup(f, mode, 'snapshot');
+  await s.install(50);
+  const service = await s.open();
+  await service.start();
+  try {
+    const first = wire(0, 'cross', { targets: ['A'] }, true);
+    const next = { targets: ['A'], reattach: true, plain: control === 'plain' };
+    if (control === 'separate') {
+      await ack(f, first);
+      await s.install(60);
+      await ack(f, wire(1, 'cross', next, true));
+    } else {
+      const commit = JSON.parse(first.body.toString());
+      commit.events.push({ ...commit.events[0], id: randomUUID(), version: 1, payload: next });
+      await ack(f, { ...first, body: Buffer.from(JSON.stringify(commit)) });
+    }
+    const typed = control !== 'plain';
+    const proof = (await s.proofs())?.[0];
+    assert.deepEqual(await s.targets(), ['A']);
+    assert.deepEqual(proof?.provenance.position, typed ? { kind: 'throughCommit', streamId: ORDER_SOURCE, commitSequence: 1 } : undefined);
+    assert.equal(proof?.targetDocumentId, typed ? 'A' : undefined);
+    const history = (await s.history()).sort((a, b) => a.commitSequence - b.commitSequence);
+    assert.deepEqual(
+      history.flatMap(({ targets }) => targets[0].transitions.map((event: Row) => event.joinSeeds?.length ?? 0)),
+      mode[1] ? [1, Number(typed)] : []
+    );
+    await ack(f, wire(1, 'delta')); // Next source event is at the durable proof's inclusive boundary.
+    const state = (await s.view('A'))?.state;
+    assert.equal(state.count, control === 'separate' ? 60 : typed ? 50 : 51);
+    assert.deepEqual(state.steps.slice(-2), [typed ? 'covered' : 'plain', 'hook']);
+    assert.equal(await s.sequence('A'), 1);
+    assert.equal(s.reads(), control === 'separate' ? 2 : 1);
+  } finally {
+    await service.shutdown();
+  }
+}
+
 async function firstAttach(f: Fixture, s: ReturnType<typeof setup>, kind: Kind) {
   const message = attachAndDelta(['A', 'B']);
   await ack(f, message);

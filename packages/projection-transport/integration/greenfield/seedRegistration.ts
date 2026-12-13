@@ -20,9 +20,12 @@ export function seedRegistration(mode: Mode, kind: 'snapshot' | 'projection', re
   const builder = createProjection('views', (id): State => ({ id, count: 0, steps: [] }))
     .from(primary, {
       noop: (_draft, _event, context) => context.subscribeTo(binding, ORDER.aggregateId),
-      cross: (draft, _event, context) => {
+      cross: (draft, event, context) => {
+        const payload = event.payload as { reattach?: boolean; plain?: boolean };
         draft.steps = ['handler'];
-        context.subscribeTo(binding, ORDER.aggregateId);
+        if (payload.reattach) context.unsubscribeFrom(aggregateSource, ORDER.aggregateId);
+        if (payload.plain) context.subscribeTo(aggregateSource, ORDER.aggregateId);
+        else context.subscribeTo(binding, ORDER.aggregateId);
       },
       plain: (_draft, _event, context) => context.subscribeTo(aggregateSource, ORDER.aggregateId)
     })

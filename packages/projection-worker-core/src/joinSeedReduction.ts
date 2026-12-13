@@ -99,6 +99,7 @@ export class JoinSeedEvent<T> {
       edges: JoinSeedEdges;
       initializers: readonly JoinSeedRegistration<T>[];
       seeds: JoinSeedInputs;
+      order?: 'surviving-attachment';
     },
     joined: boolean
   ) {
@@ -147,7 +148,7 @@ export class JoinSeedEvent<T> {
   }
 
   finish(draft: Draft<T>): void {
-    const { seeds, event, commit, target, edges } = this.settings;
+    const { seeds, event, commit, target, edges, order } = this.settings;
     const changes = [...this.changes.values()];
     const effective = changes.flatMap((change) => (change.requested ? [{ change, request: change.requested }] : []));
     const unread = effective.filter(({ change }) => !change.observed).map(({ change }) => change.binding);
@@ -158,15 +159,18 @@ export class JoinSeedEvent<T> {
       if (!seeds.loaded.has(request.input.key)) missing.push(request.input);
     }
     if (missing.length) throw new NeedsJoinSeeds(missing);
-    for (const { change, request } of effective.sort((a, b) => a.request.order - b.request.order)) {
+    // Indexed visits retain the first mention of each edge, including a canceled attempt.
+    if (order === 'surviving-attachment') effective.sort((a, b) => a.request.order - b.request.order);
+    for (const { change, request } of effective) {
       const seed = seeds.loaded.get(request.input.key)!;
       const coverage = coverageFor(seed.provenance, event, commit);
       runInitializer(request.initializer, draft, seed, target, sourceEventToProjectionEvent(event), coverage);
       this.applied.push(seed.provenance);
       change.retainedProof = seed.provenance;
     }
-    for (const { binding, initial, retainedProof } of changes) {
-      if (initial !== retainedProof) edges.writeProof(binding, retainedProof);
+    for (const { binding, initial, retainedProof, requested } of changes) {
+      // Reattaching replaces the edge even when a cached input supplies the same proof.
+      if (requested || initial !== retainedProof) edges.writeProof(binding, retainedProof);
     }
   }
 }

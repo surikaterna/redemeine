@@ -33,7 +33,8 @@ function authored(strategy: (typeof placements)[number][0]) {
           context.unsubscribeFrom(order, orderBinding.aggregateId);
           context.subscribeTo(named, portBinding.aggregateId);
         }
-        context.subscribeTo(snapshot, orderBinding.aggregateId);
+        if (event.payload.reattach) context.unsubscribeFrom(order, orderBinding.aggregateId);
+        context.subscribeTo(event.payload.plain ? order : snapshot, orderBinding.aggregateId);
       }
     })
     .identity(({ payload }) => payload.targets as string[])
@@ -114,6 +115,37 @@ test.each(placements)('no selector required and target-local replay with %s, his
   expect(delta.status).toBe('completed');
   expect(forSource(orderSource)).toMatchObject({ state: { count: 32 }, sequence: 4 });
   expect(store.inspectHistory()).toHaveLength(history ? 2 : 0);
+});
+
+test.each(placements)('cached typed reattach persists proof across visits with %s, history %s', async (progressPlacement, history) => {
+  const store = new InMemoryGreenfieldProjectionStore();
+  const read = jest.fn(async () => seedOf(proven));
+  const { process } = createGreenfieldProjectionCommitCoordinator({
+    store,
+    definitions: [
+      {
+        definition: authored(progressPlacement).build(),
+        generation: 'v1',
+        joinSeedReaders: [bind(read)],
+        ...(history && { projectionChanges: 'changes' })
+      }
+    ]
+  });
+  const applied = await process(turn(sailingSource, 0, 'Sailing', 'Sailing42', ['attach', { targets: ['A'] }], ['attach', { targets: ['A'], reattach: true }]));
+  expect(applied).toMatchObject({ status: 'completed' });
+  expect(store.inspectEngine().find((row) => row.kind === 'members')).toMatchObject({
+    targetDocumentIds: ['A'],
+    seeds: [{ targetDocumentId: 'A', provenance: { position: proven } }]
+  });
+  const recorded = store.inspectHistory()[0]?.targets[0]?.transitions.map((event) => event.joinSeeds?.length);
+  expect(recorded).toEqual(history ? [1, 1] : undefined);
+  const covered = await process(turn(orderSource, 4, 'Order', orderBinding.aggregateId, ['delta']));
+  expect(covered).toMatchObject({ status: 'completed' });
+  expect(store.inspectTarget({ ...scope, sourceId: orderSource, progressPlacement }, 'A')).toMatchObject({
+    sequence: 4,
+    state: { count: 64 }
+  });
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 test('both explicit set siblings share effective-attach order after cancellation', async () => {
