@@ -24,6 +24,7 @@
     "test:real-stack": "bash integration/run-real-stack.sh",
     "test:greenfield-stack": "bash integration/run-greenfield-stack.sh",
     "test:real-join-memberships": "tsx integration/realJoinMembership.ts",
+    "test:join-initialization": "tsx integration/realJoinInitialization.ts",
     "bench:source-progress": "bash integration/run-source-progress-benchmark.sh",
     "lint": "tsc --noEmit"
   },

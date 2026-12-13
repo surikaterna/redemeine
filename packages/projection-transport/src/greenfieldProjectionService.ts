@@ -1,6 +1,6 @@
 import type { ProjectionCompleteCommitRangeRequest } from '@redemeine/projection-runtime-core';
 import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
-import { createGreenfieldProjectionCommitCoordinator, type ProjectionCommitRegistryInput } from '@redemeine/projection-worker-core';
+import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitRegistration } from '@redemeine/projection-worker-core';
 import { type ChannelModel, connect } from 'amqplib';
 import { type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, MongoClient } from 'mongodb';
 import { adaptLeanRabbitChannel } from './leanAmqpChannel';
@@ -8,7 +8,7 @@ import { acquireGreenfieldOwner, isCleanGreenfieldPause } from './greenfieldOwne
 import type { LeanProjectionRabbitWorkerOptions } from './leanRabbitContracts';
 import { LeanProjectionRabbitWorker } from './leanRabbitWorker';
 
-export type GreenfieldProjectionRegistration<T> = ProjectionCommitRegistryInput<T> & { readonly viewCollection: string };
+export type GreenfieldProjectionRegistration<T> = GreenfieldProjectionCommitRegistration<T> & { readonly viewCollection: string };
 
 export interface GreenfieldMongoObservers {
   readonly started?: (event: CommandStartedEvent) => void;
@@ -16,8 +16,7 @@ export interface GreenfieldMongoObservers {
   readonly failed?: (event: CommandFailedEvent) => void;
 }
 
-export interface GreenfieldProjectionServiceOptions<TStates extends readonly unknown[]>
-  extends Omit<LeanProjectionRabbitWorkerOptions, 'coordinator'> {
+export interface GreenfieldProjectionServiceOptions<TStates extends readonly unknown[]> extends Omit<LeanProjectionRabbitWorkerOptions, 'coordinator'> {
   /** One pre-provisioned permanent local directory for these exclusive namespaces, not per process. */
   readonly ownerDirectory: string;
   readonly rabbitUrl: string;
@@ -64,7 +63,9 @@ class Service implements GreenfieldProjectionService {
     private readonly release: Awaited<ReturnType<typeof acquireGreenfieldOwner>>['release']
   ) {}
 
-  get paused() { return this.worker.paused; }
+  get paused() {
+    return this.worker.paused;
+  }
 
   start() {
     return this.control(async () => {
@@ -73,7 +74,9 @@ class Service implements GreenfieldProjectionService {
       const rabbit: RabbitConnection = { model, closed: false };
       this.rabbit = rabbit;
       model.on('error', ignorePeerError);
-      model.once('close', () => { rabbit.closed = true; });
+      model.once('close', () => {
+        rabbit.closed = true;
+      });
       try {
         const channel = await model.createChannel();
         channel.on('error', ignorePeerError);
@@ -86,7 +89,9 @@ class Service implements GreenfieldProjectionService {
     });
   }
 
-  stop() { return this.control(() => this.disconnect()); }
+  stop() {
+    return this.control(() => this.disconnect());
+  }
 
   resolvePendingCommit() {
     return this.control(async () => {
@@ -123,7 +128,7 @@ class Service implements GreenfieldProjectionService {
   }
 
   shutdown() {
-    return this.shuttingDown ??= Promise.resolve().then(async () => {
+    return (this.shuttingDown ??= Promise.resolve().then(async () => {
       const [drained] = await Promise.allSettled([this.worker.stop(), this.active]);
       if (drained.status === 'rejected') throw drained.reason;
       await this.disconnect();
@@ -133,9 +138,13 @@ class Service implements GreenfieldProjectionService {
         throw new Error('Greenfield owner remains held: the mutation outcome or ownership is uncertain.');
       }
       // The store independently refuses close if any original mutation is still pending.
-      try { await this.store.close(); } finally { await this.client.close(); }
+      try {
+        await this.store.close();
+      } finally {
+        await this.client.close();
+      }
       await this.release(kind);
-    });
+    }));
   }
 
   private requireOffline() {
@@ -146,7 +155,11 @@ class Service implements GreenfieldProjectionService {
     await this.worker.stop();
     const rabbit = this.rabbit;
     if (rabbit && !rabbit.closed) {
-      try { await rabbit.model.close(); } catch (error) { if (!rabbit.closed) throw error; }
+      try {
+        await rabbit.model.close();
+      } catch (error) {
+        if (!rabbit.closed) throw error;
+      }
     }
     delete this.rabbit;
   }
@@ -155,7 +168,11 @@ class Service implements GreenfieldProjectionService {
     if (this.active || this.shuttingDown) throw new Error('Greenfield projection owner is busy or shutting down.');
     const work = Promise.resolve().then(operation);
     this.active = work;
-    try { await work; } finally { delete this.active; }
+    try {
+      await work;
+    } finally {
+      delete this.active;
+    }
   }
 }
 
@@ -164,7 +181,11 @@ function ignorePeerError() {
 }
 
 function report<T>(observer: ((event: T) => void) | undefined, event: T) {
-  try { observer?.(event); } catch { /* Telemetry cannot change an operation's outcome. */ }
+  try {
+    observer?.(event);
+  } catch {
+    /* Telemetry cannot change an operation's outcome. */
+  }
 }
 
 function openMongo(uri: string, observers: GreenfieldMongoObservers | undefined) {
@@ -182,25 +203,30 @@ export async function openGreenfieldProjectionService<const TStates extends read
   options: GreenfieldProjectionServiceOptions<TStates>
 ): Promise<GreenfieldProjectionService> {
   const { ownerDirectory, rabbitUrl, mongoUri, database, engineCollection, timeoutMS, definitions, observeMongo, ...rabbit } = options;
-  const epoch = await acquireGreenfieldOwner(ownerDirectory);
-  let client: MongoClient | undefined;
+  const client = openMongo(mongoUri, observeMongo);
+  let epoch: Awaited<ReturnType<typeof acquireGreenfieldOwner>> | undefined;
   try {
-    client = openMongo(mongoUri, observeMongo);
     const store = new MongoGreenfieldProjectionStore({
-      client, database, ...(engineCollection !== undefined && { engineCollection }), ...(timeoutMS !== undefined && { timeoutMS }),
+      client,
+      database,
+      ...(engineCollection !== undefined && { engineCollection }),
+      ...(timeoutMS !== undefined && { timeoutMS }),
       projections: definitions.map(({ definition, generation, viewCollection, projectionChanges }) => ({
-        projectionName: definition.name, projectionGeneration: generation, viewCollection,
+        projectionName: definition.name,
+        projectionGeneration: generation,
+        viewCollection,
         directOnly: !definition.joinStreams?.length,
         ...(projectionChanges !== undefined && { changesCollection: projectionChanges })
       }))
     });
     const coordinator = createGreenfieldProjectionCommitCoordinator({ definitions, store });
     const worker = new LeanProjectionRabbitWorker({ ...rabbit, coordinator });
+    epoch = await acquireGreenfieldOwner(ownerDirectory);
     await worker.resume(async ({ kind }) => kind === 'ownership_unconfirmed', epoch.inheritedPause);
     return new Service(rabbitUrl, worker, store, client, epoch.release);
   } catch (error) {
-    await client?.close();
-    await epoch.release(epoch.inheritedPause); // No engine turn has been admitted; preserve an inherited pause.
+    await client.close();
+    await epoch?.release(epoch.inheritedPause); // No engine turn has been admitted; preserve an inherited pause.
     throw error;
   }
 }

@@ -11,8 +11,13 @@ import type { ProjectionCommitDispatch, ProjectionCommitDispatchOutcome, Project
 import { GreenfieldProcessingError, reduceGreenfieldCommit } from './greenfieldReducer';
 import { type GreenfieldDefinition, normalizeGreenfieldRegistry, planGreenfieldRouting } from './greenfieldRouting';
 
+/** Shared DSL definitions are checked at admission; indexed seed readers are not a greenfield option. */
+export type GreenfieldProjectionCommitRegistration<TState = unknown> = Omit<ProjectionCommitRegistryInput<TState>, 'joinSeedReaders'> & {
+  readonly joinSeedReaders?: never;
+};
+
 export interface GreenfieldProjectionCommitCoordinatorOptions<TStates extends readonly unknown[] = readonly unknown[]> {
-  readonly definitions: readonly [...{ [K in keyof TStates]: ProjectionCommitRegistryInput<TStates[K]> }];
+  readonly definitions: readonly [...{ [K in keyof TStates]: GreenfieldProjectionCommitRegistration<TStates[K]> }];
   readonly store: ProjectionGreenfieldCommitStore;
 }
 
@@ -30,8 +35,11 @@ async function applyPlan(store: ProjectionGreenfieldCommitStore, plan: Projectio
   }
 }
 
-async function executeDefinition<T>(definition: GreenfieldDefinition<T>, store: ProjectionGreenfieldCommitStore,
-  commit: ProjectionSourceCommit): Promise<DefinitionOutcome | undefined> {
+async function executeDefinition<T>(
+  definition: GreenfieldDefinition<T>,
+  store: ProjectionGreenfieldCommitStore,
+  commit: ProjectionSourceCommit
+): Promise<DefinitionOutcome | undefined> {
   let routing: ReturnType<typeof planGreenfieldRouting<T>>;
   try {
     routing = planGreenfieldRouting(definition, commit);
@@ -43,8 +51,7 @@ async function executeDefinition<T>(definition: GreenfieldDefinition<T>, store: 
   if (!request.targetDocumentIds.length && !request.routedMemberships.length) return { status: 'no_work' };
   let plan: ProjectionGreenfieldCommitPlan | undefined;
   try {
-    plan = await store.loadProjectionSourceCommitSnapshot(request,
-      (snapshot) => reduceGreenfieldCommit(definition, commit, request, routes, snapshot));
+    plan = await store.loadProjectionSourceCommitSnapshot(request, (snapshot) => reduceGreenfieldCommit(definition, commit, request, routes, snapshot));
   } catch (error) {
     const status = error instanceof GreenfieldProcessingError || error instanceof ProjectionGreenfieldSnapshotError ? 'terminal' : 'retryable';
     return { status, reason: reason(error, 'Projection snapshot unavailable.') };
@@ -56,15 +63,16 @@ function definitionResult<T>(entry: GreenfieldDefinition<T>, outcome: Definition
   const scope = { projectionName: entry.definition.name, projectionGeneration: entry.generation };
   if (!('reason' in outcome)) return { ...scope, outcome: { status: outcome.status, attempts: 1 } };
   const { status, reason } = outcome;
-  return { ...scope, outcome: status === 'retryable'
-    ? { status: 'transient', retryable: true, reason, attempts: 1 }
-    : { status, retryable: false, reason, attempts: 1 } };
+  return {
+    ...scope,
+    outcome: status === 'retryable' ? { status: 'transient', retryable: true, reason, attempts: 1 } : { status, retryable: false, reason, attempts: 1 }
+  };
 }
 
 /**
  * Dispatches one validated turn at a time in registration order. The caller owns serialized
  * admission; after unresolved, it must not dispatch again without definitive store resolution.
- * Identities, selectors, initializers, handlers and hooks must be synchronous, deterministic
+ * Identities, selectors, state factories, handlers and hooks must be synchronous, deterministic
  * and side-effect-free outside staged draft/context edits. A plan may never be published.
  * The event envelope, payload and metadata received by callbacks are immutable.
  */
@@ -77,8 +85,8 @@ export function createGreenfieldProjectionCommitCoordinator<const TStates extend
   return {
     async process(input): Promise<ProjectionCommitDispatchOutcome> {
       const validated = validateProjectionGreenfieldSourceCommit(input);
-      if (!validated.valid) return { status: 'terminal', reason: `Invalid source commit: ${validated.issues.join(', ')}`,
-        processedSequences: [], definitions: [] };
+      if (!validated.valid)
+        return { status: 'terminal', reason: `Invalid source commit: ${validated.issues.join(', ')}`, processedSequences: [], definitions: [] };
       const commit = validated.value;
       const definitions: ProjectionDispatchDefinitionResult[] = [];
       for (const entry of registry) {

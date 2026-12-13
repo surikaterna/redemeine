@@ -11,6 +11,7 @@ import {
   type ProjectionSourceCommit,
   captureProjectionSourceEvent,
   equalProjectionChangeJson,
+  isJoinSeedBinding,
   isProjectionGreenfieldIdentifier,
   isProjectionGreenfieldSequence,
   isPortableProjectionChangeJson,
@@ -58,12 +59,20 @@ function stageContext<T>(definition: GreenfieldDefinition<T>, id: string, eventI
     edits.push({ targetDocumentId: id, aggregateType, aggregateId, attach, eventIndex });
   }
   const context: ProjectionContext = {
-    subscribeTo: (aggregate, id) => edit(aggregate.aggregateType, id, true),
+    subscribeTo(aggregate, id) {
+      if (!aggregate || typeof aggregate !== 'object' || !('aggregateType' in aggregate) || isJoinSeedBinding(aggregate)) {
+        error ??= new Error('Greenfield subscribeTo requires an aggregate; join seed tokens are not supported.');
+        return;
+      }
+      edit(aggregate.aggregateType, id, true);
+    },
     unsubscribeFrom: (aggregate, id) => edit(aggregate.aggregateType, id, false)
   };
   return {
     context,
-    close() { open = false; },
+    close() {
+      open = false;
+    },
     getEdits() {
       if (error) throw error;
       return edits;
@@ -71,19 +80,22 @@ function stageContext<T>(definition: GreenfieldDefinition<T>, id: string, eventI
   };
 }
 
-function applyVisit<T>(
-  definition: GreenfieldDefinition<T>, route: GreenfieldRoute<T>, id: string, view: ReducedView, members: GreenfieldMembership
-): void {
+function applyVisit<T>(definition: GreenfieldDefinition<T>, route: GreenfieldRoute<T>, id: string, view: ReducedView, members: GreenfieldMembership): void {
   const { eventIndex } = route.source;
   const staged = stageContext(definition, id, eventIndex);
   const { event } = route;
   const before = view.state;
   let capture: ReturnType<typeof captureProjectionSourceEvent<T>>;
   try {
-    capture = captureProjectionSourceEvent(before as T, route.source, (draft) => {
-      requireSynchronousResult(route.handler(draft, event, staged.context), 'handler');
-      requireSynchronousResult(definition.definition.hooks?.afterEach?.(draft, event), 'afterEach');
-    }, false);
+    capture = captureProjectionSourceEvent(
+      before as T,
+      route.source,
+      (draft) => {
+        requireSynchronousResult(route.handler(draft, event, staged.context), 'handler');
+        requireSynchronousResult(definition.definition.hooks?.afterEach?.(draft, event), 'afterEach');
+      },
+      false
+    );
   } finally {
     staged.close();
   }
@@ -92,23 +104,32 @@ function applyVisit<T>(
   view.state = changed ? state : before;
   if (!view.original && (changed || route.memberKey === undefined)) view.materializedAt ??= eventIndex;
   if (!capture.transition) throw new Error('Could not capture projection state transition.');
-  view.captures?.push({ state: view.state, transition: changed ? capture.transition
-    : { eventId: route.source.eventId, eventIndex, changeType: 'noop', patch: [] } });
+  view.captures?.push({
+    state: view.state,
+    transition: changed ? capture.transition : { eventId: route.source.eventId, eventIndex, changeType: 'noop', patch: [] }
+  });
   for (const edit of staged.getEdits()) members.stage(edit);
 }
 
 function getTarget(snapshot: ProjectionGreenfieldSnapshot, id: string): ProjectionGreenfieldTarget | null {
   const view = snapshot.targets.get(id);
   if (view === undefined) throw new Error(`View ${id} was not observed.`);
-  if (view && (!isProjectionGreenfieldSequence(view.version.revision) || !isProjectionGreenfieldIdentifier(view.version.incarnation)
-    || (view.sequence !== undefined && !isProjectionGreenfieldSequence(view.sequence)))) {
+  if (
+    view &&
+    (!isProjectionGreenfieldSequence(view.version.revision) ||
+      !isProjectionGreenfieldIdentifier(view.version.incarnation) ||
+      (view.sequence !== undefined && !isProjectionGreenfieldSequence(view.sequence)))
+  ) {
     throw new Error(`Invalid persisted version or marker for view ${id}.`);
   }
   return view;
 }
 
 function resolveView<T>(
-  definition: GreenfieldDefinition<T>, id: string, commitSequence: number, snapshot: ProjectionGreenfieldSnapshot,
+  definition: GreenfieldDefinition<T>,
+  id: string,
+  commitSequence: number,
+  snapshot: ProjectionGreenfieldSnapshot,
   views: Map<string, ReducedView>
 ): ReducedView | undefined {
   const existing = views.get(id);
@@ -121,13 +142,16 @@ function resolveView<T>(
 }
 
 function reduceViewVisits<T>(
-  definition: GreenfieldDefinition<T>, routes: readonly GreenfieldRoute<T>[], snapshot: ProjectionGreenfieldSnapshot,
-  commitSequence: number, members: GreenfieldMembership
+  definition: GreenfieldDefinition<T>,
+  routes: readonly GreenfieldRoute<T>[],
+  snapshot: ProjectionGreenfieldSnapshot,
+  commitSequence: number,
+  members: GreenfieldMembership
 ): Map<string, ReducedView> {
   const views = new Map<string, ReducedView>();
   for (const route of routes) {
-    const targets = route.memberKey === undefined ? [...new Set(route.candidates)].sort()
-      : mergeJoinTargets([...members.targets(route.memberKey)], route.candidates);
+    const targets =
+      route.memberKey === undefined ? [...new Set(route.candidates)].sort() : mergeJoinTargets([...members.targets(route.memberKey)], route.candidates);
     for (const id of targets) {
       const view = resolveView(definition, id, commitSequence, snapshot, views);
       if (view) applyVisit(definition, route, id, view, members);
@@ -138,14 +162,17 @@ function reduceViewVisits<T>(
 
 function finalTransitions(view: ReducedView, createdAt: number): readonly ProjectionChangeTransition[] {
   const selected = (view.captures ?? []).filter(({ transition }) => transition.eventIndex >= createdAt);
-  return selected.map(({ state, transition }, index) => !view.original && index === 0
-    ? { ...transition, changeType: 'create', patch: [{ op: 'add', path: '', value: state }] }
-    : transition);
+  return selected.map(({ state, transition }, index) =>
+    !view.original && index === 0 ? { ...transition, changeType: 'create', patch: [{ op: 'add', path: '', value: state }] } : transition
+  );
 }
 
 function buildPlan(
-  definition: Pick<GreenfieldDefinition<unknown>, 'projectionChanges'>, commit: ProjectionSourceCommit,
-  request: ProjectionGreenfieldSnapshotRequest, views: ReadonlyMap<string, ReducedView>, members: GreenfieldMembership
+  definition: Pick<GreenfieldDefinition<unknown>, 'projectionChanges'>,
+  commit: ProjectionSourceCommit,
+  request: ProjectionGreenfieldSnapshotRequest,
+  views: ReadonlyMap<string, ReducedView>,
+  members: GreenfieldMembership
 ): ProjectionGreenfieldCommitPlan | undefined {
   const { writes, attachedAt } = members.finish();
   const { projectionName, projectionGeneration, sourceId, progressPlacement } = request;
@@ -160,22 +187,47 @@ function buildPlan(
     const expectedVersion = view.original?.version ?? null;
     const revision = (expectedVersion?.revision ?? 0) + 1;
     if (!Number.isSafeInteger(revision)) throw new Error('Projection view revision exhausted.');
-    viewWrites.push({ targetDocumentId: id, state: view.state, expectedVersion,
-      nextVersion: { revision, incarnation: expectedVersion?.incarnation ?? randomUUID() } });
-    if (definition.projectionChanges !== undefined) targets.push({
-      targetDocumentId: id, previousRevision: expectedVersion?.revision ?? null, revision,
-      transitions: finalTransitions(view, view.original ? 0 : createdAt)
+    viewWrites.push({
+      targetDocumentId: id,
+      state: view.state,
+      expectedVersion,
+      nextVersion: { revision, incarnation: expectedVersion?.incarnation ?? randomUUID() }
     });
+    if (definition.projectionChanges !== undefined)
+      targets.push({
+        targetDocumentId: id,
+        previousRevision: expectedVersion?.revision ?? null,
+        revision,
+        transitions: finalTransitions(view, view.original ? 0 : createdAt)
+      });
   }
   if (!viewWrites.length) return undefined;
   const applicationId = randomUUID();
   return {
-    ...scope, applicationId, sourceId, commitId, commitSequence, progressPlacement,
-    sourceProgressKey: projectionUuidToBase64Url22(sourceId), views: viewWrites, members: writes,
-    ...(definition.projectionChanges === undefined ? {} : { history: {
-      ...scope, kind: 'changes', collection: definition.projectionChanges, sourceId, commitId, commitSequence,
-      applicationId, _id: projectionGreenfieldHistoryKey(scope, sourceId, commitId, applicationId), targets
-    } })
+    ...scope,
+    applicationId,
+    sourceId,
+    commitId,
+    commitSequence,
+    progressPlacement,
+    sourceProgressKey: projectionUuidToBase64Url22(sourceId),
+    views: viewWrites,
+    members: writes,
+    ...(definition.projectionChanges === undefined
+      ? {}
+      : {
+          history: {
+            ...scope,
+            kind: 'changes',
+            collection: definition.projectionChanges,
+            sourceId,
+            commitId,
+            commitSequence,
+            applicationId,
+            _id: projectionGreenfieldHistoryKey(scope, sourceId, commitId, applicationId),
+            targets
+          }
+        })
   };
 }
 
@@ -188,8 +240,11 @@ function planning<T>(callback: () => T): T {
 }
 
 export async function reduceGreenfieldCommit<T>(
-  definition: GreenfieldDefinition<T>, commit: ProjectionSourceCommit, request: ProjectionGreenfieldSnapshotRequest,
-  routes: readonly GreenfieldRoute<T>[], snapshot: ProjectionGreenfieldSnapshot
+  definition: GreenfieldDefinition<T>,
+  commit: ProjectionSourceCommit,
+  request: ProjectionGreenfieldSnapshotRequest,
+  routes: readonly GreenfieldRoute<T>[],
+  snapshot: ProjectionGreenfieldSnapshot
 ): Promise<ProjectionGreenfieldCommitPlan | undefined> {
   const members = planning(() => new GreenfieldMembership(request, snapshot, definition.bindings));
   const views = planning(() => reduceViewVisits(definition, routes, snapshot, commit.commitSequence, members));

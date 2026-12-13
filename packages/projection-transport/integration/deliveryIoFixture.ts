@@ -1,20 +1,23 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProjection, type ProjectionQueueRegistryManifest, projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
+import { createProjection, type ProjectionQueueRegistryManifest, type ProjectionSourceCommitStorePort, projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
 import {
   type MongoProjectionChangesRecord,
+  createMongoJoinedSourceCommitStore,
   MongoProjectionStore,
   type ProjectionDedupeRecord,
   type ProjectionDocumentRecord,
-  type ProjectionJoinMembershipRecord
+  type ProjectionJoinMembershipRecord,
+  type ProjectionLinkRecord
 } from '@redemeine/projection-runtime-store-mongodb';
+import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import type { Db, Document, MongoClient } from 'mongodb';
 import {
   approvalDigest,
   createTapewormMongoCompleteCommitRangeReader,
   type JoinedApproval,
   type JoinedInventory,
-  joinedMembershipSeedRow,
+  decodeTapewormProjectionCommit,
   MongoProjectionTransportStore,
   normalizeProjectionRegistryDefinitions,
   type ProjectionTransportDocument,
@@ -24,6 +27,7 @@ import {
   projectionRuntimeConfigurationDigest,
   type TapewormProjectionCommit
 } from '../src';
+import { nativeJoinedInventory } from './nativeJoinedApprovalFixture';
 
 const orderId = 'Order42';
 const amended = 'order_line.amended';
@@ -36,7 +40,7 @@ const order = {
   pure: { eventProjectors: { amend(_state: unknown, _event: { payload: { targets: string[] } }) {} } },
   types: { events: { amend: amended } }
 };
-const sailing = { aggregateType: 'Sailing', pure: { eventProjectors: {} } };
+const sailing = { aggregateType: 'Sailing', pure: { eventProjectors: { opened() {} } } };
 type State = { id: string; amendments: number; attached: boolean };
 export type Scenario = { joined: boolean; recording: boolean };
 
@@ -56,7 +60,10 @@ function definition(joined: boolean) {
       .deduplication({ strategy: 'in_document' })
       .build();
   return createProjection('sailing_overview', initial)
-    .from(sailing, {})
+    .from(sailing, { opened(draft, _event, context) {
+      if (draft.id === 'A' || draft.id === 'B') context.subscribeTo(order, orderId);
+    } })
+    .identity(() => ['A', 'B', 'C', 'D'])
     .join(order, {
       amend(draft, event, context) {
         draft.amendments++;
@@ -70,7 +77,7 @@ function definition(joined: boolean) {
     .build();
 }
 
-function registry(queue: string, sourceId: string, { joined, recording }: Scenario) {
+function registry(queue: string, sourceId: string, { joined, recording }: Scenario, bootstrapSource: string) {
   const projection = definition(joined);
   const scope = { projectionName: projection.name, generation };
   const policy = recording ? { projectionChanges: 'changes' } : {};
@@ -90,7 +97,7 @@ function registry(queue: string, sourceId: string, { joined, recording }: Scenar
     queueId: queue,
     registryGeneration: generation,
     definitions: entries,
-    sourceStartAnchors: { [sourceId]: 1 },
+    sourceStartAnchors: { [sourceId]: 1, ...(joined ? { [bootstrapSource]: 0 } : {}) },
     identity: {
       version: 1,
       executableCodeArtifactDigest: artifact,
@@ -119,7 +126,8 @@ function joinedInventory(db: Db, scope: { projectionName: string; generation: st
 
 export async function prepareFixture(db: Db, client: MongoClient, queue: string, scenario: Scenario) {
   const sourceId = randomUUID();
-  const config = registry(queue, sourceId, scenario);
+  const bootstrapSource = randomUUID();
+  const config = registry(queue, sourceId, scenario, bootstrapSource);
   const { scope, manifest } = config;
   const collections = fixtureCollections(db);
   const { source, views, members, progress, changes, transportRows, approvals } = collections;
@@ -131,14 +139,16 @@ export async function prepareFixture(db: Db, client: MongoClient, queue: string,
     cutoverReadiness: { reader },
     ...(scenario.joined ? { joinedApprovals: approvals, joinedInventories: [joinedInventory(db, scope)] } : {})
   });
-  const store = new MongoProjectionStore({
+  const options = {
     collection: views,
     dedupeCollection: progress,
-    linkCollection: db.collection('scalar'),
-    joinMembershipCollection: members,
+    linkCollection: db.collection<ProjectionLinkRecord>('scalar'),
     changeCollection: changes,
     mongoClient: client
-  });
+  };
+  const { store, initialize } = scenario.joined ? createMongoJoinedSourceCommitStore({
+    ...options, scope: { projectionName: scope.projectionName, projectionGeneration: scope.generation }, joinMembershipCollection: members
+  }) : directStore(options);
   const makeCommit = (sequence: number, targets: string[]): TapewormProjectionCommit => ({
     id: randomUUID(),
     partitionId: queue,
@@ -148,12 +158,43 @@ export async function prepareFixture(db: Db, client: MongoClient, queue: string,
   });
   await source.createIndex({ streamId: 1, commitSequence: 1 }, { name: 'sourceRange', unique: true });
   await source.insertOne(makeCommit(0, scenario.joined ? ['A', 'B'] : []));
-  const viewIds = scenario.joined ? ['A', 'B', 'C', 'D'] : [orderId, 'D'];
-  // Seed the native format so the benchmark does not exercise legacy fencing.
-  await views.insertMany(viewIds.map((id) => ({ _id: id, state: initial(id), updatedAt: timestamp, v2Revision: 1, v2WriteId: randomUUID() })));
-  if (scenario.joined) await approveJoin(collections, manifest, scope);
+  if (!scenario.joined) {
+    await views.insertMany([orderId, 'D'].map((id) => ({ _id: id, state: initial(id), updatedAt: timestamp, v2Revision: 1, v2WriteId: randomUUID() })));
+  }
   await installBaseline(transport, manifest, sourceId, scope, scenario.joined);
-  return { ...config, ...collections, transport, sourceId, reader, store, makeCommit };
+  await initialize();
+  const fixture = { ...config, ...collections, transport, sourceId, reader, store: store as ProjectionSourceCommitStorePort<State>, makeCommit };
+  if (scenario.joined) {
+    await db.createCollection(views.collectionName);
+    await db.createCollection(members.collectionName);
+    await approveJoin(db, collections, manifest, scope);
+    await bootstrapJoined(fixture, bootstrapSource);
+  }
+  return fixture;
+}
+
+function directStore(options: ConstructorParameters<typeof MongoProjectionStore<State>>[0]) {
+  const store = new MongoProjectionStore(options);
+  return { store, initialize: () => store.initializeProjectionSourceCommitStore() };
+}
+
+async function bootstrapJoined(fixture: Fixture, bootstrapSource: string) {
+  const { manifest, transport, scope, source, reader, definitions, store } = fixture;
+  const queue = manifest.queueId;
+  const first: TapewormProjectionCommit = {
+    id: randomUUID(), partitionId: queue, streamId: bootstrapSource, commitSequence: 0,
+    events: [{ id: randomUUID(), aggregateType: 'Sailing', aggregateId: 'native-start',
+      version: 0, timestamp, type: 'opened', payload: {} }]
+  };
+  await source.insertOne(first);
+  await installBaseline(transport, manifest, bootstrapSource, scope, true, 0);
+  await transport.verifyJoinedCutover(queue, bootstrapSource);
+  const decoded = decodeTapewormProjectionCommit(first, first.id);
+  assert(decoded.status === 'valid');
+  const coordinator = createProjectionCommitCoordinator({ definitions, manifest, queueBindingId: queue,
+    sourceOrder: transport, rangeReader: reader, store, maxCommits: 1, maxBytes: 100_000 });
+  const applied = await coordinator.process(decoded.commit);
+  assert.equal(applied.status, 'completed', JSON.stringify(applied));
 }
 
 async function installBaseline(
@@ -161,7 +202,8 @@ async function installBaseline(
   manifest: ProjectionQueueRegistryManifest,
   sourceId: string,
   scope: { projectionName: string; generation: string },
-  joined: boolean
+  joined: boolean,
+  startAnchor = 1
 ) {
   await transport.installAcceptedBaseline({
     version: 2,
@@ -170,8 +212,8 @@ async function installBaseline(
     manifestId: manifest.manifestId,
     registryGeneration: generation,
     sourceId,
-    startAnchor: 1,
-    lastAcceptedSequence: 0,
+    startAnchor,
+    lastAcceptedSequence: startAnchor - 1,
     operator: 'delivery-io',
     acceptedAt: timestamp,
     acknowledgesUnverifiedHistoryAndCutoff: true,
@@ -183,12 +225,11 @@ async function installBaseline(
 }
 
 async function approveJoin(
-  { members, views, transportRows, approvals }: ReturnType<typeof fixtureCollections>,
+  db: Db,
+  { transportRows, approvals }: ReturnType<typeof fixtureCollections>,
   { queueId, manifestId, registryGeneration }: ProjectionQueueRegistryManifest,
   scope: { projectionName: string; generation: string }
 ) {
-  const set = { ...path, targetDocumentIds: ['A', 'B'] };
-  await members.insertOne(joinedMembershipSeedRow(scope, set));
   const approval = {
     _id: `joined_approval:${queueId}`,
     kind: 'joined_approval' as const,
@@ -199,18 +240,7 @@ async function approveJoin(
     transportNamespace: transportRows.namespace,
     approvedBy: 'delivery-io',
     approvedAt: timestamp,
-    inventories: [
-      {
-        ...scope,
-        linkNamespace: members.namespace,
-        documentNamespace: views.namespace,
-        format: 'set-v1' as const,
-        expectedSets: [set],
-        maxLinkRows: 1,
-        maxEdges: 2,
-        maxTargetBytes: 2048
-      }
-    ]
+    inventories: [nativeJoinedInventory(joinedInventory(db, scope))]
   };
   await approvals.insertOne({ ...approval, digest: approvalDigest(approval) });
 }
@@ -237,9 +267,9 @@ export async function assertDurable(fixture: Fixture, scenario: Scenario, commit
   const membership = await fixture.members.find().toArray();
   assert.deepEqual(
     membership.map(({ aggregateType, aggregateId, targetDocumentIds, revision }) => ({ aggregateType, aggregateId, targetDocumentIds, revision })),
-    scenario.joined ? [{ ...path, targetDocumentIds: targets, revision: sequence }] : []
+    scenario.joined ? [{ ...path, targetDocumentIds: targets, revision: sequence + 1 }] : []
   );
-  const progress = await fixture.progress.find().toArray();
+  const progress = await fixture.progress.find({ sourceId: fixture.sourceId }).toArray();
   assert.deepEqual(
     progress.map(({ sourceId, commitSequence }) => ({ sourceId, commitSequence })),
     scenario.joined ? [{ sourceId: fixture.sourceId, commitSequence: sequence }] : []

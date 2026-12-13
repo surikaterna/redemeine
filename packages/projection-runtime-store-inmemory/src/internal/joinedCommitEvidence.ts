@@ -9,7 +9,8 @@ export function observeJoinedCommit<T>(scope: LoadProjectionSourceCommitSnapshot
   documents: Documents<T>) {
   const targets = new Map(snapshot.targets.map(({ targetDocumentId }) => [targetDocumentId, documents.get(targetDocumentId)]));
   const memberships = new Map(snapshot.joinMemberships?.map((row) => [joinMembershipKey(row.aggregateType, row.aggregateId), row.revision]));
-  return { readId: randomUUID(), scope: structuredClone(scope), targets, memberships };
+  const seedReadSet = scope.prepareSourceCommit && scope.joinSeedVersion === 1 && !snapshot.targets.some((target) => target.legacyOriginal);
+  return { readId: randomUUID(), scope: structuredClone(scope), targets, memberships, seedReadSet };
 }
 
 export type JoinedCommitEvidence<T> = ReturnType<typeof observeJoinedCommit<T>>;
@@ -18,7 +19,7 @@ export function matchesJoinedCommit<T>(request: CommitProjectionSourceCommitRequ
   const { scope, targets, memberships } = evidence;
   if (request.joinedCommitReadId !== evidence.readId
     || scope.projectionName !== request.projectionName || scope.projectionGeneration !== request.projectionGeneration
-    || scope.progressStrategy !== request.progress.strategy
+    || scope.progressStrategy !== request.progress.strategy || scope.joinSeedVersion !== request.joinSeedVersion
     || (request.progress.strategy === 'own_record' && scope.sourceId !== request.progress.source.sourceId)) return false;
   if (request.additionalWrites && request.progress.strategy !== 'none') {
     const identity = scope.changeIdentity;

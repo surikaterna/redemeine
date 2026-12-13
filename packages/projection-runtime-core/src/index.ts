@@ -7,6 +7,27 @@ export type {
   ProjectionWarning
 } from './types';
 export * from './contracts/joinMembership';
+export * from './joinSeed';
+export {
+  type JoinSeedDeployment,
+  type JoinSeedEdge,
+  MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION,
+  InvalidJoinSeedHistory,
+  joinSeedDataField,
+  readTransitionJoinSeeds,
+  isOwnedJoinSeedHistory,
+  hasValidJoinSeedHistory,
+  isJoinSeedIdentity,
+  isJoinSeedPosition,
+  isJoinSeedDataRecord,
+  isJoinSeedDeployment,
+  isJoinSeedProvenance,
+  isJoinSeedHistory,
+  snapshotJoinSeedHistory,
+  freezeJoinSeedProvenance,
+  freezeJoinSeedEdges
+} from './contracts/joinSeedProvenance';
+export { prepareProjectionSeedWrite } from './contracts/projectionSeedWrite';
 export * from './contracts/dispatchBinding';
 export * from './contracts/greenfieldCommitStore';
 export { validateProjectionGreenfieldSourceCommit } from './contracts/greenfieldSourceCommit';
@@ -29,9 +50,7 @@ export type { IEventSubscription } from './IEventSubscription';
 export type { EventStoreCatchUpReader } from './EventStoreCatchUpSubscription';
 export { EventStoreCatchUpSubscription } from './EventStoreCatchUpSubscription';
 export type { IProjectionLinkStore } from './IProjectionLinkStore';
-export {
-  createProjection
-} from './createProjection';
+export { createProjection } from './createProjection';
 export type {
   AggregateDefinition,
   AggregateEventPayloadMap,
@@ -258,3 +277,9 @@ export {
   matchNativeProjectionCaptures,
   type VerifiedProjectionSourceCommitStatePatch
 } from './contracts';
+export {
+  bindJoinedSourceCommitStore,
+  type JoinedSourceCommitScope,
+  type JoinedSourceCommitStorePort,
+  type WitnessedJoinedSourceCommitRequest
+} from './joinedSourceCommitStore';

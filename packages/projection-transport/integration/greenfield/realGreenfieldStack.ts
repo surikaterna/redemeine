@@ -10,6 +10,7 @@ import { latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
+import { unsupportedRegistrations } from './registration';
 
 async function main() {
   const measured = Number(required('GREENFIELD_MEASURED'));
@@ -27,18 +28,29 @@ async function main() {
     assert.equal(rabbitVersion, '4.1.4');
     const run = async <T>(label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<T>) => {
       const f = await fixture(mongo.db(`green_${label}`), admin);
-      try { return await operation(f); } finally { await f.clean(); }
+      try {
+        return await operation(f);
+      } finally {
+        await f.clean();
+      }
     };
     const withWire = async (label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<unknown>) => {
       const mongoTap = await mongoWire(primary);
       const rabbitTap = await rabbitAckProxy(required('REDEMEINE_RABBIT_URI'), false);
       try {
         const f = await fixture(mongo.db(`green_${label}`), admin, { mongo: mongoTap, rabbit: rabbitTap });
-        try { return await operation(f); } finally { await f.clean(); }
-      } finally { await Promise.all([mongoTap.close(), rabbitTap.close()]); }
+        try {
+          return await operation(f);
+        } finally {
+          await f.clean();
+        }
+      } finally {
+        await Promise.all([mongoTap.close(), rabbitTap.close()]);
+      }
     };
     const benchmarks: Record<string, unknown> = {};
     await run('startup', pristineStartup);
+    await withWire('unsupported_registration', unsupportedRegistrations);
     const host = await run('host', hostIo);
     await withWire('paused_handoff', cleanPausedRecovery);
     for (const [index, mode] of modes.entries()) {
@@ -59,16 +71,44 @@ async function main() {
     await run('death_after_majority', (f) => processDeath(f, mongo, false));
     await run('death_before_majority', (f) => processDeath(f, mongo, true));
     console.log('Clean startup, paused offline handoff, partial definition retry, exclusive drain and SIGKILL gates passed.');
-    await writeFile(required('GREENFIELD_RECEIPT'), `${JSON.stringify({
-      bead: 'redemeine-50t2.5', pr: 183, revision: required('GREENFIELD_REVISION'), dirty: required('GREENFIELD_DIRTY') !== 'false',
-      versions: { node: process.version, mongo: version, rabbit: rabbitVersion },
-      warmup, measured, benchmarks, host,
-      realSemantics: ['pristineStartup', 'deadLetter', 'lostAck', 'exceptionalRecovery', 'cleanPausedRecovery', 'latePublication',
-        'partialDefinitions', 'drainOwnership', 'processDeathAfterMajority', 'processDeathBeforeMajority']
-    }, null, 2)}\n`, { flag: 'wx' });
+    await writeFile(
+      required('GREENFIELD_RECEIPT'),
+      `${JSON.stringify(
+        {
+          bead: 'redemeine-50t2.5',
+          pr: 183,
+          revision: required('GREENFIELD_REVISION'),
+          dirty: required('GREENFIELD_DIRTY') !== 'false',
+          versions: { node: process.version, mongo: version, rabbit: rabbitVersion },
+          warmup,
+          measured,
+          benchmarks,
+          host,
+          realSemantics: [
+            'pristineStartup',
+            'unsupportedRegistrations',
+            'deadLetter',
+            'lostAck',
+            'exceptionalRecovery',
+            'cleanPausedRecovery',
+            'latePublication',
+            'partialDefinitions',
+            'drainOwnership',
+            'processDeathAfterMajority',
+            'processDeathBeforeMajority'
+          ]
+        },
+        null,
+        2
+      )}\n`,
+      { flag: 'wx' }
+    );
   } finally {
     await Promise.all([mongo.close(), rabbit.close()]);
   }
 }
 
-void main().catch((error: unknown) => { console.error(error); process.exit(1); });
+void main().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});

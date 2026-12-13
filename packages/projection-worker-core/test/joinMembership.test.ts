@@ -2,9 +2,12 @@ import { describe, expect, jest, test } from '@jest/globals';
 import { createProjection, inherit } from '@redemeine/projection';
 import { createProjection as coreProjection, MAX_JOIN_TARGETS, MAX_JOIN_TURN_KEYS, ProjectionJoinMembershipResultCapacityError,
   selectJoinTargets, type ProjectionEvent } from '@redemeine/projection-runtime-core';
-import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import { coordinator, definition, fixtureCoverage, fixtureOptions, fixtureRecording, orderId, snapshot, type State, turn } from '../../projection-transport/integration/joinMembershipFixture';
+import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
+import { coordinator, definition, fixtureCoverage, fixtureOptions, fixtureRecording, joinedFixtureScope, orderId, snapshot, type State, turn } from '../../projection-transport/integration/joinMembershipFixture';
 import { fenceRequest, seedIds } from '../../projection-transport/integration/joinFenceWriteBudget';
+import { applyFixtureTurn } from '../../projection-transport/integration/witnessFixtureTurn';
+
+const makeStore = () => createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope);
 
 const source = '00000000-0000-4000-8000-000000000010';
 const root = { aggregateType: 'Board', initialState: {}, pure: { eventProjectors: {} } };
@@ -25,7 +28,7 @@ function rejectLater(onRejection: () => void) {
 
 describe.each(['public', 'core'] as const)('%s builder', (builder) => {
   test('normalizes aliases, copies selectors and works through registered native execution', async () => {
-    const options = fixtureOptions(new InMemoryProjectionStore<State>());
+    const options = fixtureOptions(makeStore().store);
     const selectors = { add: (e: { payload: { target: string } }) => e.payload.target };
     const make = builder === 'public' ? createProjection<State> : coreProjection<State>;
     const projection = make('boards', (id) => ({ id, visits: [] })).deduplication({ strategy: 'own_record' })
@@ -51,7 +54,7 @@ describe.each(['public', 'core'] as const)('%s builder', (builder) => {
 });
 
 test('a legacy build is valid but untyped registration still requires explicit deduplication', () => {
-  const options = fixtureOptions(new InMemoryProjectionStore<State>());
+  const options = fixtureOptions(makeStore().store);
   const legacy = createProjection('boards', (id): State => ({ id, visits: [] })).from(root, {}).build();
   expect(legacy).not.toHaveProperty('deduplication');
   // @ts-expect-error Exercise the runtime guard through an untyped caller.
@@ -82,7 +85,7 @@ test('overlong selector arrays fail on length without walking entries', () => {
 });
 
 test('set generations refuse manifest mismatch, unsupported stores, and in_document', () => {
-  const store = new InMemoryProjectionStore<State>();
+  const { store } = makeStore();
   const options = fixtureOptions(store);
   expect(() => coordinator({ ...options, definitions: [{ ...options.definitions[0]!,
     definition: { ...definition(), joinMembership: undefined } }] })).toThrow(/immutable manifest/);
@@ -94,7 +97,7 @@ test('set generations refuse manifest mismatch, unsupported stores, and in_docum
 });
 
 test('event candidates are computed once across OCC retry and not recomputed on replay', async () => {
-  const store = new InMemoryProjectionStore<State>();
+  const { store } = makeStore();
   const select = jest.fn((e: { payload: { target: string } }) => e.payload.target);
   const projection = createProjection('boards', (id): State => ({ id, visits: [] })).from(root, {})
     .join(order, { add(draft) { draft.visits.push('applied'); } }).joinRight(order, { add: select })
@@ -113,7 +116,7 @@ test('event candidates are computed once across OCC retry and not recomputed on 
 });
 
 test.each(['async handler', 'custom thenable'] as const)('rejects a joined %s before hooks or persistence', async kind => {
-  const store = new InMemoryProjectionStore<State>();
+  const { store, readChanges } = makeStore();
   const options = fixtureOptions(store);
   const write = jest.spyOn(store, 'commitProjectionSourceCommit');
   const advance = jest.spyOn(options.sourceOrder, 'advanceCoverage');
@@ -147,11 +150,11 @@ test.each(['async handler', 'custom thenable'] as const)('rejects a joined %s be
   expect(current.joinMemberships?.[0]).toMatchObject({ revision: null, targetDocumentIds: [] });
   expect(current.ownRecordSequence).toBeNull();
   expect(await fixtureCoverage(options, input)).toBeNull();
-  expect(store.getProjectionChanges()).toEqual([]);
+  expect(readChanges()).toEqual([]);
 });
 
 test('over-budget routing fails before loading any view keys', async () => {
-  const store = new InMemoryProjectionStore<State>();
+  const { store } = makeStore();
   const ids = Array.from({ length: 1024 }, (_, i) => `candidate-${i}`);
   const projection = createProjection('boards', (id): State => ({ id, visits: [] })).from(root, {})
     .join(order, { add() {} }).joinRight(order, { add: () => ids })
@@ -188,7 +191,7 @@ function oneShotThenable(onRead: () => void, onRejection: () => void, adopt: boo
 
 async function expectComposedRejection(prepared: boolean, recording: boolean, pending: 'extension' | 'inherited' | 'bare' | 'hook',
   kind: 'thenable' | 'promise' | 'adoption') {
-  const store = new InMemoryProjectionStore<State>();
+  const { store, readChanges } = makeStore();
   const write = jest.spyOn(store, 'commitProjectionSourceCommit');
   const options = fixtureRecording(fixtureOptions(prepared ? store : {
     joinMembershipCapability: store.joinMembershipCapability, projectionChangesCapability: store.projectionChangesCapability,
@@ -230,7 +233,7 @@ async function expectComposedRejection(prepared: boolean, recording: boolean, pe
   expect(await snapshot(store, source, ['B'])).toMatchObject({
     targets: [{ revision: null, state: null }], ownRecordSequence: null, joinMemberships: [{ revision: null }]
   });
-  expect(store.getProjectionChanges()).toEqual([]);
+  expect(readChanges()).toEqual([]);
 }
 
 describe.each([true, false])('prepared=%s public composition', (prepared) => {
@@ -244,11 +247,11 @@ describe.each([true, false])('prepared=%s public composition', (prepared) => {
 });
 
 test('charges repeated target IDs in different rows to one in-memory snapshot budget', async () => {
-  const store = new InMemoryProjectionStore<State>();
+  const { store } = makeStore();
   const exact = fenceRequest(Array.from({ length: MAX_JOIN_TURN_KEYS / MAX_JOIN_TARGETS }, () => seedIds));
   const extra = fenceRequest([seedIds.slice(0, 1)], 'extra');
-  expect((await store.commitProjectionSourceCommit(exact)).status).toBe('committed');
-  expect((await store.commitProjectionSourceCommit(extra)).status).toBe('committed');
+  expect((await applyFixtureTurn(store, exact)).status).toBe('committed');
+  expect((await applyFixtureTurn(store, extra)).status).toBe('committed');
   const links = exact.joinMembershipFences!.map(({ aggregateType, aggregateId }) => ({ aggregateType, aggregateId }));
   expect((await snapshot(store, source, [], links)).joinMemberships).toHaveLength(links.length);
   await expect(snapshot(store, source, [], [...links, { aggregateType: 'Order', aggregateId: 'extra-0' }]))

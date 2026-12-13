@@ -18,20 +18,23 @@ function pack(packageDirectory) {
 }
 
 function checkTypes(tsc, consumer, declaration) {
-  writeFileSync(join(temporaryDirectory, 'tsconfig.json'), JSON.stringify({
-    compilerOptions: {
-      strict: true,
-      noEmit: true,
-      exactOptionalPropertyTypes: true,
-      noUncheckedIndexedAccess: true,
-      module: 'NodeNext',
-      moduleResolution: 'NodeNext',
-      target: 'ES2022',
-      skipLibCheck: false,
-      types: []
-    },
-    files: [consumer]
-  }));
+  writeFileSync(
+    join(temporaryDirectory, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        exactOptionalPropertyTypes: true,
+        noUncheckedIndexedAccess: true,
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        target: 'ES2022',
+        skipLibCheck: false,
+        types: []
+      },
+      files: [consumer]
+    })
+  );
   const result = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.json', '--listFiles'], {
     cwd: temporaryDirectory,
     encoding: 'utf8',
@@ -40,7 +43,10 @@ function checkTypes(tsc, consumer, declaration) {
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stdout);
   assert.ok(
-    result.stdout.split(/\r?\n/).map((file) => resolve(file)).includes(join(temporaryDirectory, 'node_modules/@redemeine/projection/dist', declaration)),
+    result.stdout
+      .split(/\r?\n/)
+      .map((file) => resolve(file))
+      .includes(join(temporaryDirectory, 'node_modules/@redemeine/projection/dist', declaration)),
     `${consumer} did not load the installed ${declaration}`
   );
 }
@@ -50,7 +56,13 @@ try {
   const runtimeDirectory = join(repoRoot, 'packages/projection-runtime-core');
   pack(projectionDirectory);
   pack(runtimeDirectory);
-  for (const name of ['projection-router-core', 'projection-worker-core', 'projection-runtime-store-inmemory']) {
+  for (const name of [
+    'projection-router-core',
+    'projection-worker-core',
+    'projection-runtime-store-inmemory',
+    'projection-runtime-store-mongodb',
+    'projection-transport'
+  ]) {
     pack(join(repoRoot, 'packages', name));
   }
 
@@ -58,13 +70,29 @@ try {
     .filter((name) => name.endsWith('.tgz'))
     .map((name) => join(temporaryDirectory, name));
   const immerDirectory = realpathSync(join(runtimeDirectory, 'node_modules/immer'));
-  run('npm', [
-    'install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false',
-    ...tarballs, immerDirectory
-  ], { cwd: temporaryDirectory });
+  const nodeTypesDirectory = realpathSync(join(repoRoot, 'node_modules/@types/node'));
+  run(
+    'npm',
+    [
+      'install',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--package-lock=false',
+      ...tarballs,
+      immerDirectory,
+      nodeTypesDirectory,
+      '@types/bluebird@3.5.42'
+    ],
+    { cwd: temporaryDirectory }
+  );
 
   writeFileSync(join(temporaryDirectory, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(join(temporaryDirectory, 'consumer.mts'), `
+  copyFileSync(join(repoRoot, 'bin/fixtures/projection-join-initializer.ts'), join(temporaryDirectory, 'join-initializer.mts'));
+  copyFileSync(join(repoRoot, 'bin/fixtures/projection-join-initializer.cts'), join(temporaryDirectory, 'join-initializer.cts'));
+  writeFileSync(
+    join(temporaryDirectory, 'consumer.mts'),
+    `
 import {
   createProjection,
   inherit,
@@ -95,6 +123,7 @@ import {
   type ProjectionCommitCoordinatorOutcome, type ProjectionDefinitionCommitOutcome
 } from '@redemeine/projection-worker-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+import type { GreenfieldProjectionServiceOptions } from '@redemeine/projection-transport/greenfield';
 
 const aggregate = { aggregateType: 'sample', pure: { eventProjectors: { changed: () => undefined } } };
 type ReadonlyView = { readonly metadata: { readonly timestamps: readonly string[] } };
@@ -133,6 +162,10 @@ const greenfieldDispatch: ProjectionCommitDispatch = createGreenfieldProjectionC
   store: greenfieldStore, definitions: [{ generation: 'v1', definition }, { generation: 'v1', definition: greenfieldDefinition }]
 });
 void greenfieldDispatch;
+const serviceRegistration: GreenfieldProjectionServiceOptions<[{ visits: number }]>['definitions'][0] = {
+  generation: 'v1', viewCollection: 'greenfield', definition: greenfieldDefinition
+};
+void serviceRegistration;
 // Keep the legacy exhaustive status contract additive. The lean Rabbit seam needs only status and reason.
 type OldCoordinatorStatus = 'completed' | 'retryable' | 'terminal';
 type OldDefinitionStatus = 'committed' | 'deduplicated' | 'conflict' | 'transient' | 'ambiguous' | 'terminal';
@@ -268,18 +301,24 @@ const invalidSelectors: ProjectionQueueRegistryManifest = { ...manifest, definit
 // @ts-expect-error source anchors remain a UUID-to-sequence record
 const invalidAnchors: ProjectionQueueRegistryManifest = { ...manifest, sourceStartAnchors: [] };
 void [wrongPartialState, unsafePartialNarrowState, wrongExtended, wrongExplicitEvent, unsafeWideEventSource, unsafeNarrowStateSource, invalidCheckpoint, invalidNone, unboundedRange, unboundManifest, invalidSelectors, invalidAnchors];
-`);
+`
+  );
 
-  writeFileSync(join(temporaryDirectory, 'consumer.cts'), `
+  writeFileSync(
+    join(temporaryDirectory, 'consumer.cts'),
+    `
 import projection = require('@redemeine/projection');
 const definition: projection.ProjectionDefinition<{ count: number }> =
   projection.createProjection('cjs', () => ({ count: 0 })).build();
 definition.initialState('one').count.toFixed();
 // @ts-expect-error The CommonJS builder retains the inferred state.
 projection.createProjection('cjs', () => ({ count: 0 })).build().initialState('one').count.toUpperCase();
-`);
+`
+  );
 
-  writeFileSync(join(temporaryDirectory, 'runtime.mjs'), `
+  writeFileSync(
+    join(temporaryDirectory, 'runtime.mjs'),
+    `
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -348,20 +387,60 @@ const issues = validateProjectionQueueRegistryManifest({
 if (!issues.includes('definitions[0].sourceSelectors[0].normalized')
   || !issues.includes('definitions[0].sourceSelectors[1].duplicate')
   || !issues.includes('sourceStartAnchors')) process.exit(1);
-`);
+`
+  );
 
   const tsc = join(runtimeDirectory, 'node_modules/typescript/bin/tsc');
   checkTypes(tsc, 'consumer.mts', 'index.d.ts');
   checkTypes(tsc, 'consumer.cts', 'index.d.cts');
+  checkTypes(tsc, 'join-initializer.mts', 'index.d.ts');
+  checkTypes(tsc, 'join-initializer.cts', 'index.d.cts');
+  run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd: temporaryDirectory });
+  run(process.execPath, [join(temporaryDirectory, 'join-initializer.cjs')]);
+  const joinedStore = 'projection-joined-store-consumer.mts';
+  copyFileSync(join(repoRoot, 'bin/fixtures', joinedStore), join(temporaryDirectory, joinedStore));
+  checkTypes(tsc, joinedStore, 'index.d.ts');
   const authored = 'projection-authored-consumer.mts';
   copyFileSync(join(repoRoot, 'bin/fixtures', authored), join(temporaryDirectory, authored));
   checkTypes(tsc, authored, 'index.d.ts');
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false', '--outDir', 'compiled'], { cwd: temporaryDirectory });
-  run(process.execPath, ['--input-type=module', '--eval', `
-import { InMemoryProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+  run(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `
+import assert from 'node:assert/strict';
+import { createInMemoryJoinedSourceCommitStore } from '@redemeine/projection-runtime-store-inmemory';
+import { MongoClient } from 'mongodb';
+import { createMongoJoinedSourceCommitStore, MongoGreenfieldProjectionStore, MongoProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
+import * as transport from '@redemeine/projection-transport';
+import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
 import { verifyAuthoredDispatch } from './compiled/projection-authored-consumer.mjs';
-await verifyAuthoredDispatch(new InMemoryProjectionStore());
-`], { cwd: temporaryDirectory });
+const scope = { projectionName: 'boards', projectionGeneration: 'v1' };
+const { store: memory } = createInMemoryJoinedSourceCommitStore(scope);
+await verifyAuthoredDispatch(memory);
+const client = new MongoClient('mongodb://127.0.0.1:1');
+const db = client.db('packed_joined');
+const obsolete = { collection: db.collection('views'), joinMembershipCollection: db.collection('members'),
+  linkCollection: db.collection('scalar'), dedupeCollection: db.collection('progress'), mongoClient: client };
+assert.throws(() => new MongoProjectionStore(obsolete), /createMongoJoinedSourceCommitStore/);
+const { store: mongo } = createMongoJoinedSourceCommitStore({ scope, ...obsolete });
+for (const store of [memory, mongo]) {
+  for (const method of ['save', 'delete', 'commitAtomic', 'commitAtomicMany', 'getCheckpoint', 'getDedupeCheckpoint',
+    'initializeProjectionSourceCommitStore', 'options', 'collection', 'mongoClient', 'session', 'resolveTarget']) {
+    assert(!(method in store), method);
+  }
+}
+assert(!('joinedMembershipSeedRow' in transport));
+const greenfield = new MongoGreenfieldProjectionStore({ client, database: 'packed_greenfield', projections: [] });
+await greenfield.close();
+assert.equal(typeof openGreenfieldProjectionService, 'function');
+await client.close();
+`
+    ],
+    { cwd: temporaryDirectory }
+  );
   run(process.execPath, [join(temporaryDirectory, 'runtime.mjs')]);
   console.log('✅ Installed projection ESM/CJS contracts and authored native set dispatch passed.');
 } finally {

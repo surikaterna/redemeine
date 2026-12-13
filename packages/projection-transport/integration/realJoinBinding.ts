@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createProjection, createProjectionDispatchBindingProof, type ProjectionQueueRegistryManifest } from '@redemeine/projection-runtime-core';
-import { MongoProjectionStore, type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord } from '@redemeine/projection-runtime-store-mongodb';
+import { createMongoJoinedSourceCommitStore, MongoProjectionStore, type MongoProjectionChangesRecord, type ProjectionDedupeRecord,
+  type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord, type ProjectionLinkRecord } from '@redemeine/projection-runtime-store-mongodb';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import type { Db, Document, MongoClient } from 'mongodb';
 import {
-  approvalDigest, createTapewormMongoCompleteCommitRangeReader, joinedMembershipSeedRow, MongoProjectionTransportStore,
+  approvalDigest, createTapewormMongoCompleteCommitRangeReader, MongoProjectionTransportStore,
   normalizeProjectionRegistryDefinitions, projectionDefinitionHash, projectionDefinitionRegistryDigest,
   projectionQueueRegistryDigest, projectionRuntimeConfigurationDigest, type JoinedApproval, type ProjectionTransportDocument,
   type TapewormProjectionCommit
 } from '../src';
 import { orderId, path, type State } from './joinMembershipFixture';
+import { nativeJoinedInventory } from './nativeJoinedApprovalFixture';
 
 const scope = { projectionName: 'boards', generation: 'g1' };
 const board = { aggregateType: 'Board', pure: { eventProjectors: {} } };
@@ -20,9 +22,9 @@ export function joinBindingConfiguration(set: boolean, recording: boolean, sourc
   const builder = createProjection('boards', (id): State => ({ id, visits: [] }))
     .from(board, {}).join(order, { ordinary(draft, event, ctx) {
       draft.visits.push('ordinary');
-      if (attachCandidate && draft.id === 'C') ctx.subscribeTo(order, event.aggregateId);
+      if (set && (event.sequence === 1 || (attachCandidate && draft.id === 'C'))) ctx.subscribeTo(order, event.aggregateId);
     } });
-  if (set) builder.joinRight(order, attachCandidate ? { ordinary: (event) => event.sequence === 2 ? 'C' : null } : {});
+  if (set) builder.joinRight(order, { ordinary: (event) => event.sequence === 1 ? ['A', 'B'] : attachCandidate && event.sequence === 2 ? 'C' : null });
   const policy = recording ? { projectionChanges: 'join-changes' } : {};
   const definitions = [{ definition: builder.deduplication({ strategy: 'own_record' }).build(), generation: scope.generation, ...policy }];
   const config = normalizeProjectionRegistryDefinitions(definitions, [{}]);
@@ -35,12 +37,17 @@ export function joinBindingConfiguration(set: boolean, recording: boolean, sourc
   return { definitions, manifest: { ...body, manifestId: projectionQueueRegistryDigest(body) } };
 }
 
-async function sourceFixture(db: Db, source: string, queueId: string, deferTail: boolean) {
+type BindingFixture = {
+  readonly scope: typeof scope;
+  readonly eventAt: (sequence: number) => Pick<TapewormProjectionCommit['events'][number], 'type' | 'payload'>;
+};
+
+async function sourceFixture(db: Db, source: string, queueId: string, deferTail: boolean, eventAt: BindingFixture['eventAt']) {
   const collection = db.collection<TapewormProjectionCommit>('source');
   await collection.createIndex({ streamId: 1, commitSequence: 1 }, { name: 'sourceRange', unique: true });
   const commits = [0, 1, 2].map((seq) => ({
     id: randomUUID(), streamId: source, partitionId: queueId, commitSequence: seq,
-    events: [{ ...path, id: randomUUID(), type: 'ordinary', version: seq, timestamp: new Date().toISOString(), payload: {} }]
+    events: [{ ...path, id: randomUUID(), ...eventAt(seq), version: seq, timestamp: new Date().toISOString() }]
   }));
   await collection.insertMany(deferTail ? commits.slice(0, 1) : commits);
   const reader = createTapewormMongoCompleteCommitRangeReader({ collection, partitionId: queueId });
@@ -48,31 +55,36 @@ async function sourceFixture(db: Db, source: string, queueId: string, deferTail:
 }
 
 export async function seedJoinBinding(db: Db, client: MongoClient, boundSet: boolean,
-  registry: ProjectionQueueRegistryManifest, source: string, deferTail = false, deferAdoption = false) {
+  registry: ProjectionQueueRegistryManifest, source: string, deferTail = false, deferAdoption = false, fixture?: BindingFixture) {
+  const targetScope = fixture?.scope ?? scope;
   const { queueId, manifestId, registryGeneration } = registry;
   const collection = db.collection<ProjectionTransportDocument>('transport');
   const joinedApprovals = db.collection<JoinedApproval>('approvals');
   const links = db.collection<Document & { _id: string }>(boundSet ? 'members' : 'scalar');
   const docs = db.collection<Document & { _id: string }>('views');
-  await docs.insertMany(['A', 'B'].map((id) => ({ _id: id, state: { id, visits: [] }, updatedAt: new Date().toISOString() })));
-  const item = { ...scope, linkNamespace: links.namespace, documentNamespace: docs.namespace, maxLinkRows: 1 };
-  const set = { ...path, targetDocumentIds: ['A', 'B'] };
+  if (boundSet) {
+    await db.createCollection(links.collectionName);
+    await db.createCollection(docs.collectionName);
+  } else {
+    await docs.insertMany(['A', 'B'].map((id) => ({ _id: id, state: { id, visits: [] }, updatedAt: new Date().toISOString() })));
+  }
+  const item = { ...targetScope, linkNamespace: links.namespace, documentNamespace: docs.namespace, maxLinkRows: 1 };
   const scalar = { ...path, targetDocId: 'A' };
   const inventory = boundSet
-    ? { ...item, format: 'set-v1' as const, expectedSets: [set], maxEdges: 2, maxTargetBytes: 2048 }
+    ? nativeJoinedInventory({ ...targetScope, links, documents: docs })
     : { ...item, expected: [scalar] };
-  await links.insertOne(boundSet ? joinedMembershipSeedRow(scope, set) : {
-    _id: [scope.projectionName, scope.generation, path.aggregateType, orderId].join('\0'),
+  if (!boundSet) await links.insertOne({
+    _id: [targetScope.projectionName, targetScope.generation, path.aggregateType, orderId].join('\0'),
     ...scalar, createdAt: new Date().toISOString(), v2Revision: 0
   });
-  const indexed = await sourceFixture(db, source, queueId, deferTail);
+  const indexed = await sourceFixture(db, source, queueId, deferTail, fixture?.eventAt ?? (() => ({ type: 'ordinary', payload: {} })));
   const { reader } = indexed;
   const sourceOrder = new MongoProjectionTransportStore({ collection, joinedApprovals, mongoClient: client,
-    manifest: registry, joinedInventories: [{ ...scope, links, documents: docs }], cutoverReadiness: { reader } });
+    manifest: registry, joinedInventories: [{ ...targetScope, links, documents: docs }], cutoverReadiness: { reader } });
   await sourceOrder.installAcceptedBaseline({ version: 2, kind: 'existing', queueBindingId: queueId, manifestId, registryGeneration,
     sourceId: source, startAnchor: 1, lastAcceptedSequence: 0, operator: 'test', acceptedAt: new Date().toISOString(),
     acknowledgesUnverifiedHistoryAndCutoff: true, oldWriterStoppedAt: new Date().toISOString(), oldWriterStoppedBy: 'test',
-    queueTailReadinessReference: 'indexed fixture', strategyScope: [{ ...scope, strategy: 'own_record', stableSingleTarget: false }] });
+    queueTailReadinessReference: 'indexed fixture', strategyScope: [{ ...targetScope, strategy: 'own_record', stableSingleTarget: false }] });
   const approval = { _id: `joined_approval:${queueId}`, kind: 'joined_approval' as const, queueBindingId: queueId, manifestId,
     registryGeneration, approvalNamespace: joinedApprovals.namespace, transportNamespace: collection.namespace,
     approvedBy: 'test', approvedAt: new Date().toISOString(), inventories: [inventory] };
@@ -92,11 +104,20 @@ export async function runJoinBinding(db: Db, client: MongoClient, boundSet: bool
   const later = range.commits[0]!.commit;
   const changes = db.collection('changes');
   const progress = db.collection('progress');
-  const store = new MongoProjectionStore<State>({ collection: db.collection<ProjectionDocumentRecord<State>>('views'),
-    linkCollection: db.collection('scalar'), joinMembershipCollection: db.collection<ProjectionJoinMembershipRecord>('members'),
-    dedupeCollection: db.collection('progress'), changeCollection: db.collection('changes'), mongoClient: client });
+  const makeStore = (set: boolean) => {
+    const namespace = set === boundSet ? '' : 'wrong_';
+    const options = { collection: db.collection<ProjectionDocumentRecord<State>>(`${namespace}views`),
+      linkCollection: db.collection<ProjectionLinkRecord>(`${namespace}scalar`),
+      dedupeCollection: db.collection<ProjectionDedupeRecord>(`${namespace}progress`),
+      changeCollection: db.collection<MongoProjectionChangesRecord>(`${namespace}changes`), mongoClient: client };
+    return set ? createMongoJoinedSourceCommitStore({ ...options,
+      scope: { projectionName: scope.projectionName, projectionGeneration: scope.generation },
+      joinMembershipCollection: db.collection<ProjectionJoinMembershipRecord>(`${namespace}members`)
+    }).store : new MongoProjectionStore(options);
+  };
   const make = (options: ReturnType<typeof joinBindingConfiguration>) => createProjectionCommitCoordinator({
-    ...options, queueBindingId: queueId, sourceOrder, store, rangeReader: reader, maxCommits: 4, maxBytes: 100_000
+    ...options, queueBindingId: queueId, sourceOrder, store: makeStore(options.definitions[0]!.definition.joinMembership === 'set-v1'),
+    rangeReader: reader, maxCommits: 4, maxBytes: 100_000
   });
   const beforeLinks = await links.find().toArray();
   await assert.rejects(sourceOrder.admitForDispatch(later, queueId,

@@ -39,6 +39,7 @@ export function requireGreenfieldId(value: unknown): asserts value is string {
 
 function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>): GreenfieldDefinition<T> {
   const { definition, generation, projectionChanges } = input;
+  assertGreenfieldJoinCapabilities(input);
   requireGreenfieldId(definition.name);
   requireGreenfieldId(generation);
   if (projectionChanges !== undefined) requireGreenfieldId(projectionChanges);
@@ -56,21 +57,49 @@ function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>): Greenf
     requireGreenfieldId(type);
     if (type === primary || bindings.has(type)) throw new Error(`Ambiguous greenfield join: ${type}.`);
     const candidateSelectors = join.candidateSelectors;
-    if (candidateSelectors && Object.entries(candidateSelectors).some(([key, value]) =>
-      typeof value !== 'function' || !Object.hasOwn(join.handlers, key))) {
+    if (
+      candidateSelectors !== undefined &&
+      (!candidateSelectors ||
+        typeof candidateSelectors !== 'object' ||
+        Array.isArray(candidateSelectors) ||
+        Object.entries(candidateSelectors).some(([key, value]) => typeof value !== 'function' || !Object.hasOwn(join.handlers, key)))
+    ) {
       throw new Error(`Greenfield .joinRight(${type}) requires matching handlers.`);
     }
     bindings.set(type, candidateSelectors === undefined ? 'single' : 'many');
-    joins.set(type, { aggregate: { aggregateType: type }, handlers: { ...join.handlers },
-      ...(candidateSelectors === undefined ? {} : { candidateSelectors: { ...candidateSelectors } }) });
+    joins.set(type, {
+      aggregate: { aggregateType: type },
+      handlers: { ...join.handlers },
+      ...(candidateSelectors === undefined ? {} : { candidateSelectors: { ...candidateSelectors } })
+    });
   }
   return {
-    ...input, bindings, joins, progressPlacement,
+    ...input,
+    bindings,
+    joins,
+    progressPlacement,
     definition: {
-      ...definition, fromStream: { aggregate: { aggregateType: primary }, handlers: { ...definition.fromStream.handlers } },
+      ...definition,
+      fromStream: { aggregate: { aggregateType: primary }, handlers: { ...definition.fromStream.handlers } },
       ...(definition.hooks && { hooks: { ...definition.hooks } })
     }
   };
+}
+
+function assertGreenfieldJoinCapabilities<T>({ definition, joinSeedReaders }: ProjectionCommitRegistryInput<T>): void {
+  if (definition.joinInitializers !== undefined || joinSeedReaders !== undefined) {
+    throw new Error('Greenfield projections do not support join seed initializers or reader registrations; use the indexed coordinator.');
+  }
+  if (definition.joinMembership !== undefined && definition.joinMembership !== 'set-v1') {
+    throw new Error('Unsupported greenfield join membership format.');
+  }
+  // The shared DSL's marker applies to the whole definition; a selector-free sibling is not an explicit singleton.
+  if (
+    definition.joinMembership === 'set-v1' &&
+    (!definition.joinStreams?.length || definition.joinStreams.some((join) => join.candidateSelectors === undefined))
+  ) {
+    throw new Error('Ambiguous greenfield set-v1 join: every joined stream must declare .joinRight(), or use only .join() for single bindings.');
+  }
 }
 
 export function normalizeGreenfieldRegistry<T>(definitions: readonly ProjectionCommitRegistryInput<T>[]): readonly GreenfieldDefinition<T>[] {
@@ -93,8 +122,11 @@ function directTargets<T>(definition: GreenfieldDefinition<T>, event: Projection
 }
 
 function planGreenfieldEvent<T>(
-  registration: GreenfieldDefinition<T>, source: ProjectionSourceEvent, budget: JoinTurnBudget,
-  scope: ProjectionGreenfieldScope, memberships: Map<string, ProjectionGreenfieldMemberBinding>
+  registration: GreenfieldDefinition<T>,
+  source: ProjectionSourceEvent,
+  budget: JoinTurnBudget,
+  scope: ProjectionGreenfieldScope,
+  memberships: Map<string, ProjectionGreenfieldMemberBinding>
 ): GreenfieldRoute<T> | undefined {
   const { definition, joins } = registration;
   const direct = source.aggregateType === definition.fromStream.aggregate.aggregateType;
@@ -116,15 +148,21 @@ function planGreenfieldEvent<T>(
   return { event, source, handler, memberKey, candidates };
 }
 
-export function planGreenfieldRouting<T>(registration: GreenfieldDefinition<T>, commit: ProjectionSourceCommit): {
-  request: ProjectionGreenfieldSnapshotRequest; routes: readonly GreenfieldRoute<T>[];
+export function planGreenfieldRouting<T>(
+  registration: GreenfieldDefinition<T>,
+  commit: ProjectionSourceCommit
+): {
+  request: ProjectionGreenfieldSnapshotRequest;
+  routes: readonly GreenfieldRoute<T>[];
 } {
   const targetDocumentIds = new Set<string>();
   const memberships = new Map<string, ProjectionGreenfieldMemberBinding>();
   const budget = new JoinTurnBudget();
   const request = {
-    projectionName: registration.definition.name, projectionGeneration: registration.generation,
-    sourceId: commit.streamId, progressPlacement: registration.progressPlacement
+    projectionName: registration.definition.name,
+    projectionGeneration: registration.generation,
+    sourceId: commit.streamId,
+    progressPlacement: registration.progressPlacement
   };
   const routes: GreenfieldRoute<T>[] = [];
   for (const event of commit.events) {

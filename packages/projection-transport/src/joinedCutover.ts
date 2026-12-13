@@ -154,7 +154,7 @@ function validLink(row: Document, tuple: JoinedLinkTuple): boolean {
 
 export async function verifyInitialLinks(item: ApprovedJoinedInventory | ApprovedJoinedSetInventory, resource: JoinedInventory,
   session: ClientSession): Promise<void> {
-  if ('format' in item) return verifyInitialMembershipSets(item, resource, session);
+  if ('format' in item) return verifyInitialMembershipSets(resource, session);
   const rows = await resource.links.find({}, { sort: { _id: 1 }, hint: { _id: 1 }, limit: item.maxLinkRows + 1,
     session }).toArray();
   if (rows.length > item.maxLinkRows) throw new Error('Joined inventory exceeds bounded collection scan.');
