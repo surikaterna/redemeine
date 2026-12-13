@@ -1,11 +1,13 @@
+import type {
+  JoinStreamDefinition,
+  ProjectionHandler
+} from '@redemeine/projection';
 import {
-  type JoinStreamDefinition,
   type ProjectionEvent,
   type ProjectionGreenfieldMemberBinding,
   type ProjectionGreenfieldProgressPlacement,
   type ProjectionGreenfieldScope,
   type ProjectionGreenfieldSnapshotRequest,
-  type ProjectionHandler,
   type ProjectionSourceCommit,
   type ProjectionSourceEvent,
   isProjectionGreenfieldIdentifier,

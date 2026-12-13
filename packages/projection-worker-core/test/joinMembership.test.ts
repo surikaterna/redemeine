@@ -1,7 +1,6 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createProjection, inherit } from '@redemeine/projection';
 import {
-  createProjection as coreProjection,
   MAX_JOIN_TARGETS,
   MAX_JOIN_TURN_KEYS,
   ProjectionJoinMembershipResultCapacityError,
@@ -58,12 +57,11 @@ function rejectLater(onRejection: () => void) {
   };
 }
 
-describe.each(['public', 'core'] as const)('%s builder', (builder) => {
+describe('public builder through the indexed runtime', () => {
   test('normalizes aliases, copies selectors and works through registered native execution', async () => {
     const options = fixtureOptions(makeStore().store);
     const selectors = { add: (e: { payload: { target: string } }) => e.payload.target };
-    const make = builder === 'public' ? createProjection<State> : coreProjection<State>;
-    const projection = make('boards', (id) => ({ id, visits: [] }))
+    const projection = createProjection<State>('boards', (id) => ({ id, visits: [] }))
       .deduplication({ strategy: 'own_record' })
       .from(root, {})
       .joinRight(order, selectors)
@@ -84,9 +82,8 @@ describe.each(['public', 'core'] as const)('%s builder', (builder) => {
   });
 
   test('refuses selectors without corresponding joined handlers', () => {
-    const make = builder === 'public' ? createProjection<State> : coreProjection<State>;
     expect(() =>
-      make('boards', (id) => ({ id, visits: [] }))
+      createProjection<State>('boards', (id) => ({ id, visits: [] }))
         .from(root, {})
         .joinRight(order, { add: () => 'A' })
         .join(order, {})

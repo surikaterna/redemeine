@@ -1,10 +1,10 @@
 import {
   joinMembershipKey,
-  type JoinSeedKey,
   type ProjectionJoinMembership,
   type ProjectionJoinSource,
   type ProjectionSourceCommitLink
 } from '@redemeine/projection-runtime-core';
+import type { JoinSeedKey } from '@redemeine/projection/seed-contract';
 import { findSortedTarget, hasSortedTarget, type JoinMembershipStaging } from './joinMembershipReduction';
 import { replaceJoinSeedProof, type JoinSeedEdges, type JoinSeedEvent } from './joinSeedReduction';
 import type { RoutingLinkState } from './projectionCommitRouting';

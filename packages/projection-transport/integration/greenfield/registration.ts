@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { createProjection, joinInitializer } from '@redemeine/projection-runtime-core';
+import { createProjection, joinInitializer } from '@redemeine/projection';
 import { bindJoinSeedReader } from '@redemeine/projection-worker-core';
 import { openGreenfieldProjectionService } from '../../src/greenfield';
 import type { Fixture } from './fixture';

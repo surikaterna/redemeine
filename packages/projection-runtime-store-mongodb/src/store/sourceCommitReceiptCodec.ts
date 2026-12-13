@@ -1,7 +1,13 @@
 import {
-  isJoinSeedHistory, isJoinSeedProvenance, isOwnedJoinSeedHistory, readTransitionJoinSeeds, MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION,
-  type JoinSeedProvenance, type ProjectionChangesReceipt, type ProjectionChangeTransition
+  isJoinSeedHistory,
+  isJoinSeedProvenance,
+  isOwnedJoinSeedHistory,
+  readTransitionJoinSeeds,
+  MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION,
+  type ProjectionChangesReceipt,
+  type ProjectionChangeTransition
 } from '@redemeine/projection-runtime-core';
+import type { JoinSeedProvenance } from '@redemeine/projection';
 import type { MongoProjectionChangesRecord } from '../types';
 import { MongoReceiptEncodingError, ReceiptBudget } from './sourceCommitReceiptBson';
 

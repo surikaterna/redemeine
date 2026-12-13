@@ -16,7 +16,7 @@ const DEFAULT_SOURCE_ROOTS = [
 const DEFAULT_RULES = {
   requiredDocsPath: 'docs/code-principles.md',
   maxTsLines: 350,
-  lineCountExemptions: new Set(['packages/projection-runtime-core/src/ProjectionDaemon.ts', 'packages/projection-runtime-core/src/createProjection.ts'])
+  lineCountExemptions: new Set(['packages/projection-runtime-core/src/ProjectionDaemon.ts'])
 };
 
 function normalize(filePath) {

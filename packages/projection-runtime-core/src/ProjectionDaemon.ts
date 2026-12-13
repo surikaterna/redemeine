@@ -2,7 +2,8 @@ import { produce, type Draft } from 'immer';
 import type { IProjectionStore } from './IProjectionStore';
 import type { IEventSubscription } from './IEventSubscription';
 import type { Checkpoint, EventBatch, ProjectionEvent, ProjectionWarning } from './types';
-import type { ProjectionDefinition, ProjectionContext } from './createProjection';
+import type { ProjectionContext, ProjectionHandler } from '@redemeine/projection';
+import type { ProjectionDefinition } from './runtimeProjectionDefinition';
 import { encodeProjectionDedupeKey } from './contracts';
 
 type RuntimeMode = 'catching_up' | 'ready_to_cutover' | 'live';
@@ -314,7 +315,8 @@ export class ProjectionDaemon<TState = unknown> {
           pending.state = produce(pending.state, (draft: Draft<TState>) => {
             const handler = this.findHandler(event);
             if (handler) {
-              handler(draft, event, context);
+              // The authored handler sees TState; Immer provides a writable proxy of that state.
+              handler(draft as TState, event, context);
             }
             if (projection.hooks?.afterEach) {
               projection.hooks.afterEach(draft, event);
@@ -574,9 +576,9 @@ export class ProjectionDaemon<TState = unknown> {
   /**
    * Find the appropriate handler for an event
    */
-  private findHandler(event: ProjectionEvent): ((state: Draft<TState>, event: ProjectionEvent, ctx: ProjectionContext) => void) | null {
+  private findHandler(event: ProjectionEvent): ProjectionHandler<TState> | null {
     const { projection } = this.options;
-    const resolve = (handlers: Record<string, ((state: Draft<TState>, event: ProjectionEvent, ctx: ProjectionContext) => void)>): ((state: Draft<TState>, event: ProjectionEvent, ctx: ProjectionContext) => void) | null => {
+    const resolve = (handlers: Record<string, ProjectionHandler<TState>>): ProjectionHandler<TState> | null => {
       const candidateKeys = this.getHandlerCandidateKeys(event);
       for (const key of candidateKeys) {
         const handler = handlers[key];

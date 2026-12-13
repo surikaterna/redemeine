@@ -129,4 +129,4 @@ For operational rollout guidance and release evidence requirements for runtime v
 
 - [Projection Runtime v3: Operational Runbook and Release Gates](/docs/architecture/projection-runtime-vnext-runbook)
 
-This runbook documents frozen semantics (`.join` unchanged, `.reverseSubscribe`, `context.unsubscribeFrom`, explicit remove+add relink, and missing-target warn-and-skip), runtime guarantees (atomic write path, durable dedupe, and catch-up-to-live cutover), validation matrix commands for router/worker/store integration, worker-lite limitations, and the command-based gate checklist used for release sign-off.
+This runbook documents frozen semantics (`.join` unchanged, raw indexed `reverseSubscribeStreams`, `context.unsubscribeFrom`, explicit remove+add relink, and missing-target warn-and-skip), runtime guarantees (atomic write path, durable dedupe, and catch-up-to-live cutover), validation matrix commands for router/worker/store integration, worker-lite limitations, and the command-based gate checklist used for release sign-off.

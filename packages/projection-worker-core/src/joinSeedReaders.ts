@@ -1,17 +1,21 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import {
   freezeJoinSeedProvenance,
-  isJoinSeedBinding,
   isJoinSeedDataRecord,
   isJoinSeedDeployment,
   isJoinSeedProvenance,
-  validateJoinInitializers,
-  type JoinSeed,
-  type JoinSeedDeployment,
-  type JoinSeedKey,
-  type JoinSeedProvenance,
-  type ReadonlySeed
+  type JoinSeedDeployment
 } from '@redemeine/projection-runtime-core';
+import {
+  isJoinSeedBinding,
+  validateJoinInitializers,
+  type JoinSeedKey,
+  type ReadonlySeed
+} from '@redemeine/projection/seed-contract';
+import type {
+  JoinSeed,
+  JoinSeedProvenance
+} from '@redemeine/projection';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
 import { JoinSeedStateValidationError, snapshotJoinSeedState } from './joinSeedState';
 

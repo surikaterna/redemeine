@@ -24,25 +24,14 @@ export function aggregateReferenceEvidence(checker: ts.TypeChecker, type: ts.Typ
   }
   for (const node of checker.getPropertyOfType(type, 'aggregateType')?.declarations ?? []) {
     const packageId = packageName(node.getSourceFile().fileName, cache);
-    if (packageId !== '@redemeine/projection' && packageId !== '@redemeine/projection-runtime-core') continue;
+    if (packageId !== '@redemeine/projection') continue;
     for (let parent: ts.Node | undefined = node; parent; parent = parent.parent) {
       if (!ts.isInterfaceDeclaration(parent) && !ts.isTypeAliasDeclaration(parent)) continue;
       if (parent.name.text === 'AggregateDefinition') return 'definition';
       if (parent.name.text === 'ProjectionAggregateSource') return 'source';
-      if (['ProjectionStreamDefinition', 'ProjectionDefinition', 'JoinStreamDefinition',
-        'ReverseSubscribeStreamDefinition'].includes(parent.name.text)) return 'narrow';
+      if (['ProjectionStreamDefinition', 'ProjectionDefinition', 'JoinStreamDefinition'].includes(parent.name.text)) return 'narrow';
     }
   }
-}
-
-export function runtimeProjectionContract(checker: ts.TypeChecker, type: ts.Type): boolean {
-  const cache = new Map<string, string | undefined>();
-  const declarations = [...(type.aliasSymbol?.declarations ?? []), ...(type.getSymbol()?.declarations ?? [])];
-  for (const key of ['name', 'initialState', 'fromStream']) {
-    declarations.push(...(checker.getPropertyOfType(type, key)?.declarations ?? []));
-  }
-  return declarations.some((node) => packageName(node.getSourceFile().fileName, cache) === '@redemeine/projection-runtime-core' &&
-    declarationEvidence(node, cache)?.kind === 'projection');
 }
 
 function packageName(file: string, cache: Map<string, string | undefined>): string | undefined {

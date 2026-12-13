@@ -1,7 +1,9 @@
 import type {
   ProjectionCandidateSelector,
+  ProjectionHandler
+} from '@redemeine/projection';
+import type {
   ProjectionEvent,
-  ProjectionHandler,
   ProjectionSourceCommitSnapshotLink,
   ProjectionSourceEvent
 } from '@redemeine/projection-runtime-core';

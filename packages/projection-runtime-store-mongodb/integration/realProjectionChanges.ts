@@ -8,7 +8,7 @@ import {
   type ProjectionLinkRecord
 } from '../src';
 import type { CommitProjectionSourceCommitRequest } from '@redemeine/projection-runtime-core';
-import { createProjection } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
 import {
   invalidChangeMetadataRequests, serializerLikeTargetIds, withSerializerLikeTargetIds, withUnicodeChangeMetadata
 } from '../../projection-runtime-core/test/projectionChangeMetadataFixtures';

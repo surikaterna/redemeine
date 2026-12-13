@@ -1,6 +1,6 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { createProjection } from '@redemeine/projection';
-import { createProjection as createRuntimeProjection, joinInitializer, projectionGreenfieldMemberKey } from '@redemeine/projection-runtime-core';
+import { createProjection, joinInitializer } from '@redemeine/projection';
+import { projectionGreenfieldMemberKey } from '@redemeine/projection-runtime-core';
 import { createGreenfieldProjectionCommitCoordinator } from '../src';
 import {
   edit,
@@ -173,18 +173,22 @@ describe.each(placements)('unified membership %s history=%s', (placement, histor
   });
 });
 
-describe.each(['public', 'runtime-core'] as const)('%s DSL registration', (builder) => {
+describe('public DSL registration', () => {
   const primary = { aggregateType: 'Sailing', initialState: {}, pure: { eventProjectors: { edited: () => undefined } } };
   const order = { ...Order, pure: { eventProjectors: { amended: () => undefined, detached: () => undefined } } };
   const port = { ...Port, pure: { eventProjectors: { amended: () => undefined } } };
   const make = () =>
-    (builder === 'public' ? createProjection<{ count: number }> : createRuntimeProjection<{ count: number }>)('sailing_overview', () => ({ count: 0 }))
+    createProjection('sailing_overview', () => ({ count: 0 }))
       .from(primary, { edited: () => undefined })
       .deduplication({ strategy: 'in_document' });
   const registration = (definition: ReturnType<ReturnType<typeof make>['build']>) => {
     const store = fixture('in_document', register('in_document', false)).store;
     return createGreenfieldProjectionCommitCoordinator({ store, definitions: [{ generation: 'v1', definition }] });
   };
+  test('rejects reverse streams on raw indexed definitions', () => {
+    const definition = { ...make().build(), reverseSubscribeStreams: [{ aggregate: order, handlers: {} }] };
+    expect(() => registration(definition)).toThrow('Greenfield projections do not support reverse subscriptions.');
+  });
   test.each(['callable', 'object'] as const)('commits an ordinary %s aggregate attachment and routes its joined event', async (shape) => {
     const source = shape === 'callable' ? Object.assign(() => undefined, order) : order;
     const definition = make()

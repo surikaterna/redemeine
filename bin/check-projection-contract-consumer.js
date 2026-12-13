@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
+const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 
@@ -17,9 +17,9 @@ function pack(packageDirectory) {
   run('pnpm', ['pack', '--pack-destination', temporaryDirectory], { cwd: packageDirectory });
 }
 
-function checkTypes(tsc, consumer, declaration) {
+function checkTypes(tsc, consumer, declaration, cwd = temporaryDirectory) {
   writeFileSync(
-    join(temporaryDirectory, 'tsconfig.json'),
+    join(cwd, 'tsconfig.json'),
     JSON.stringify({
       compilerOptions: {
         strict: true,
@@ -36,19 +36,44 @@ function checkTypes(tsc, consumer, declaration) {
     })
   );
   const result = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.json', '--listFiles'], {
-    cwd: temporaryDirectory,
+    cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit']
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stdout);
-  assert.ok(
-    result.stdout
-      .split(/\r?\n/)
-      .map((file) => resolve(file))
-      .includes(join(temporaryDirectory, 'node_modules/@redemeine/projection/dist', declaration)),
-    `${consumer} did not load the installed ${declaration}`
-  );
+  const files = result.stdout.split(/\r?\n/).map((file) => resolve(file));
+  for (const entry of [declaration].flat()) {
+    assert.ok(files.includes(join(cwd, 'node_modules/@redemeine/projection/dist', entry)),
+      `${consumer} did not load the installed ${entry}`);
+  }
+}
+
+function compileAuthoringFixtures(tsc, cwd) {
+  const name = 'projection-packed-authoring';
+  const source = readFileSync(join(repoRoot, 'bin/fixtures', `${name}.ts`), 'utf8');
+  for (const mode of ['m', 'c']) {
+    const ts = `${name}.${mode}ts`;
+    writeFileSync(join(cwd, ts), mode === 'm' ? source :
+      source.replace(/import \* as (\w+) from ('[^']+');/g, 'import $1 = require($2);'));
+    const suffix = mode === 'm' ? 'ts' : 'cts';
+    checkTypes(tsc, ts, [`index.d.${suffix}`, `seed-contract.d.${suffix}`], cwd);
+    run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd });
+  }
+}
+
+function checkStandalone(tsc, projectionTarball) {
+  const cwd = join(temporaryDirectory, 'public-only');
+  mkdirSync(cwd);
+  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', projectionTarball], { cwd });
+  assert.deepEqual(readdirSync(join(cwd, 'node_modules/@redemeine')), ['projection']);
+  compileAuthoringFixtures(tsc, cwd);
+  run(process.execPath, ['--input-type=module', '--eval', `
+    import { verifyStandalone } from './projection-packed-authoring.mjs';
+    import cjs from './projection-packed-authoring.cjs';
+    verifyStandalone();
+    cjs.verifyStandalone();
+  `], { cwd });
 }
 
 try {
@@ -69,6 +94,8 @@ try {
   const tarballs = readdirSync(temporaryDirectory)
     .filter((name) => name.endsWith('.tgz'))
     .map((name) => join(temporaryDirectory, name));
+  const tsc = join(runtimeDirectory, 'node_modules/typescript/bin/tsc');
+  checkStandalone(tsc, tarballs.find((file) => /\/redemeine-projection-\d/.test(file)));
   const immerDirectory = realpathSync(join(runtimeDirectory, 'node_modules/immer'));
   const nodeTypesDirectory = realpathSync(join(repoRoot, 'node_modules/@types/node'));
   run(
@@ -105,12 +132,10 @@ import {
   type ProjectionEvent
 } from '@redemeine/projection';
 import {
-  createProjection as createRuntimeProjection,
   projectionUuidToBase64Url22,
   type ProjectionGreenfieldCommitStore,
   validateProjectionQueueRegistryManifest,
   type ProjectionNoCommitProgress,
-  type ProjectionBuilder as RuntimeBuilder,
   type ProjectionCommitDefinition as RuntimeCommitDefinition,
   type ProjectionCompleteCommitRangeRequest,
   type ProjectionQueueRegistryManifest,
@@ -130,9 +155,6 @@ const initialView = (): ReadonlyView => ({ metadata: { timestamps: [] } });
 createProjection('public-hook', initialView).hooks({
   afterEach(draft, event) { draft.metadata.timestamps.push(event.timestamp); }
 });
-createRuntimeProjection('core-hook', initialView).hooks({
-  afterEach(draft, event) { draft.metadata.timestamps.push(event.timestamp); }
-});
 const definition = createProjection('sample', () => ({}))
   .deduplication({ strategy: 'own_record' })
   .from(aggregate, {})
@@ -141,18 +163,21 @@ const definition = createProjection('sample', () => ({}))
   .identity((event) => event.aggregateId)
   .build() satisfies PublicCommitDefinition<{}>;
 const joinSource = { ...aggregate, aggregateType: 'joined' };
-const runtimeBuilder = createRuntimeProjection('sample', () => ({}))
+const runtimeBuilder = createProjection('sample', () => ({}))
   .deduplication({ strategy: 'own_record' })
   .from(aggregate, {})
   .join(joinSource, { changed: () => {} })
   .joinRight(joinSource, { changed: (event) => event.aggregateId })
-  .reverseSubscribe({ ...aggregate, aggregateType: 'other' }, {})
   .initialState(() => ({}))
   .hooks({})
   .identity((event) => event.aggregateId);
-const runtimeDefinition = runtimeBuilder.build() satisfies RuntimeCommitDefinition<{}>;
+const runtimeDefinition = {
+  ...runtimeBuilder.build(), reverseSubscribeStreams: [{ aggregate: { aggregateType: 'other' }, handlers: {} }]
+} satisfies RuntimeCommitDefinition<{}>;
+// @ts-expect-error Reverse metadata is not a public fluent method.
+runtimeBuilder.reverseSubscribe({ aggregateType: 'other' }, {});
 const alias = runtimeBuilder.buildCommitDefinition() satisfies RuntimeCommitDefinition<{}>;
-const greenfieldDefinition = createRuntimeProjection('greenfield', () => ({ visits: 0 }))
+const greenfieldDefinition = createProjection('greenfield', () => ({ visits: 0 }))
   .from(aggregate, { changed: (state) => { state.visits++; } })
   .deduplication({ strategy: 'in_document' })
   .build();
@@ -177,11 +202,10 @@ const unresolved: ProjectionCommitDispatchOutcome = {
   status: 'unresolved', reason: 'Write outcome unknown.', processedSequences: [], definitions: []
 };
 void [oldCoordinatorStatus, oldDefinitionStatus, statuses, leanRabbitDispatch, unresolved];
-const coreAsBuilder: RuntimeBuilder<{}> = runtimeBuilder;
 // @ts-expect-error A public build without explicit deduplication is not commit-native.
 const legacyPublic: PublicCommitDefinition<{}> = createProjection('legacy', () => ({})).from(aggregate, {}).build();
 // @ts-expect-error The runtime builder has the same distinction.
-const legacyRuntime: RuntimeCommitDefinition<{}> = createRuntimeProjection('legacy', () => ({})).from(aggregate, {}).build();
+const legacyRuntime: RuntimeCommitDefinition<{}> = createProjection('legacy', () => ({})).from(aggregate, {}).build();
 // @ts-expect-error The compatibility alias is only typed on the explicit-dedupe stage.
 createProjection('legacy', () => ({})).from(aggregate, {}).buildCommitDefinition();
 type MirrorState = { count: number };
@@ -249,7 +273,7 @@ const manifest: ProjectionQueueRegistryManifest = {
 };
 validateProjectionQueueRegistryManifest(manifest);
 declare const store: ProjectionSourceCommitStorePort;
-void [definition, runtimeDefinition, alias, legacyPublic, legacyRuntime, commitMirror, commitMirrorAlias, coreAsBuilder, publicAsBuilder,
+void [definition, runtimeDefinition, alias, legacyPublic, legacyRuntime, commitMirror, commitMirrorAlias, publicAsBuilder,
   defaultExtended, stateExtended, supertypeStateExtended, unparameterizedMirror, mirrored, checkpoint, sourceKey, rangeRequest, manifest, store];
 
 declare const context: ProjectionContext;
@@ -385,7 +409,6 @@ if (!issues.includes('definitions[0].sourceSelectors[0].normalized')
 `
   );
 
-  const tsc = join(runtimeDirectory, 'node_modules/typescript/bin/tsc');
   checkTypes(tsc, 'consumer.mts', 'index.d.ts');
   checkTypes(tsc, 'consumer.cts', 'index.d.cts');
   checkTypes(tsc, 'join-initializer.mts', 'index.d.ts');
@@ -437,6 +460,10 @@ await client.close();
     { cwd: temporaryDirectory }
   );
   run(process.execPath, [join(temporaryDirectory, 'runtime.mjs')]);
+  compileAuthoringFixtures(tsc, temporaryDirectory);
+  const packedSeeds = 'projection-packed-seed-runtime.mjs';
+  copyFileSync(join(repoRoot, 'bin/fixtures', packedSeeds), join(temporaryDirectory, packedSeeds));
+  run(process.execPath, [join(temporaryDirectory, packedSeeds)]);
   const hostedSeed = 'projection-greenfield-seeded.mjs';
   copyFileSync(join(repoRoot, 'bin/fixtures', hostedSeed), join(temporaryDirectory, hostedSeed));
   run(process.execPath, [join(temporaryDirectory, hostedSeed)]);

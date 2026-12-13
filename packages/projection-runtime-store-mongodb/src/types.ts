@@ -2,13 +2,13 @@ import type { AnyBulkWriteOperation, BulkWriteOptions, Collection, DeleteOptions
 import type {
   CommitProjectionSourceCommitCommitted,
   JoinSeedEdge,
-  JoinSeedProvenance,
   JoinedSourceCommitScope,
   ProjectionChangeTransition,
   ProjectionChangesEmptyReceipt,
   ProjectionChangesRecord,
   ProjectionUuidBase64Url22
 } from '@redemeine/projection-runtime-core';
+import type { JoinSeedProvenance } from '@redemeine/projection';
 import type { Checkpoint } from './contracts';
 
 export interface ProjectionDocumentRecord<TState = unknown> {

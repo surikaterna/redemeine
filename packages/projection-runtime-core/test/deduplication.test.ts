@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import { createProjection } from '../src';
+import { createProjection } from '@redemeine/projection';
 
 const aggregate = {
   aggregateType: 'invoice',

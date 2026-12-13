@@ -1,4 +1,4 @@
-import type { JoinSeedProvenance } from '../joinSeed';
+import type { JoinSeedProvenance } from '@redemeine/projection';
 import { hasValidJoinSeedHistory } from './joinSeedProvenance';
 import { equalProjectionChangeJson, isPortableProjectionChangeJson } from './projectionChangeJson';
 import { isSealedProjectionCaptureRequest, matchesCapturedProjectionState } from './projectionChangeCapture';

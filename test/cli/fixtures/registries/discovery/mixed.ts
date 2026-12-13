@@ -1,6 +1,6 @@
 import { createAggregate } from '../../../../../packages/aggregate/src';
 import { createProjection, type ProjectionDefinition as CanonicalProjectionDefinition } from '../../../../../packages/projection/src';
-import { createProjection as runtimeProjection } from '../../../../../packages/projection-runtime-core/src/createProjection';
+import { createProjection as runtimeProjection } from '../../../../../packages/projection/src';
 import type { Event } from '../../../../../packages/kernel/src';
 import { z } from 'zod';
 

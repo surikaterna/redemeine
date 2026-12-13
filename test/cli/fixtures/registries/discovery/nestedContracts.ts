@@ -1,5 +1,5 @@
 import { account, publicView, runtimeView } from './mixed';
-import type { AggregateDefinition as RuntimeAggregate, JoinStreamDefinition as RuntimeJoin } from '../../../../../packages/projection-runtime-core/src/createProjection';
+import type { AggregateDefinition as RuntimeAggregate, JoinStreamDefinition as RuntimeJoin } from '../../../../../packages/projection/src';
 import type { ProjectionAggregateSource, ProjectionStreamDefinition as PublicStream } from '../../../../../packages/projection/src/projectionTypes';
 
 export const badCreators = { ...account, eventCreators: { wrong: () => 123 }, aggregateType: 'bad-creators' as const };
@@ -28,6 +28,6 @@ export const badRuntimeMissingProjectors = { ...runtimeView, fromStream: { aggre
 const narrowJoin: RuntimeJoin<number>['aggregate'] = { aggregateType: 'join' };
 const narrowPublic: PublicStream<number>['aggregate'] = { aggregateType: 'public' };
 const noSourceProjectors: Pick<ProjectionAggregateSource, 'aggregateType'> = { aggregateType: 'source' };
-export const badRuntimeJoinAsPrimary = { ...runtimeView, fromStream: { aggregate: narrowJoin, handlers: {} } };
-export const badRuntimePublicAsPrimary = { ...runtimeView, fromStream: { aggregate: narrowPublic, handlers: {} } };
+export const badRuntimeJoinHandlers = { ...runtimeView, fromStream: { aggregate: narrowJoin, handlers: { added: 0 } } };
+export const badRuntimeErasedPrimary = { ...runtimeView, fromStream: { aggregate: { ...narrowPublic, aggregateType: 0 }, handlers: {} } };
 export const badPublicPickSource = { ...publicView, fromStream: { aggregate: noSourceProjectors, handlers: {} } };

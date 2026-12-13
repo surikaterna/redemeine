@@ -67,10 +67,9 @@ export type ProjectionRuntime = {
  */
 export async function loadProjectionRuntimeModule(): Promise<ProjectionRuntimeModule> {
   try {
-    // The daemon only reads aggregateType; its legacy builder type also requires unused aggregate members.
-    const core: unknown = await import('@redemeine/projection-runtime-core');
+    const core = await import('@redemeine/projection-runtime-core');
     const inmemory = await import('@redemeine/projection-runtime-store-inmemory');
-    return { core: core as ProjectionRuntimeCoreModule, inmemory };
+    return { core, inmemory };
   } catch (error) {
     throw new Error(
       `createTestDepot: unable to load bundled projection runtime v3 core/store-inmemory modules: ${String(error)}`,

@@ -17,18 +17,8 @@ export interface ProjectionCommitRegistryDefinition<TState = unknown> {
   readonly joinSeedReaders?: readonly JoinSeedReader[];
 }
 
-type PrimaryAggregate<TState> = ProjectionCommitDefinition<TState>['fromStream']['aggregate'];
-
-/** Registration uses the primary aggregate's routing identity, not its aggregate state factory. */
-export type ProjectionCommitDefinitionInput<TState = unknown> = Omit<ProjectionCommitDefinition<TState>, 'fromStream'> & {
-  fromStream: Omit<ProjectionCommitDefinition<TState>['fromStream'], 'aggregate'> & {
-    aggregate: Pick<PrimaryAggregate<TState>, 'aggregateType'> & Partial<PrimaryAggregate<TState>>;
-  };
-};
-
-export type ProjectionCommitRegistryInput<TState = unknown> = Omit<ProjectionCommitRegistryDefinition<TState>, 'definition'> & {
-  readonly definition: ProjectionCommitDefinitionInput<TState>;
-};
+export type ProjectionCommitDefinitionInput<TState = unknown> = ProjectionCommitDefinition<TState>;
+export type ProjectionCommitRegistryInput<TState = unknown> = ProjectionCommitRegistryDefinition<TState>;
 
 export type ProjectionDefinitionCommitOutcome =
   | { status: 'committed' | 'deduplicated'; attempts: number }

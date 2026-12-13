@@ -7,7 +7,6 @@ export type {
   ProjectionWarning
 } from './types';
 export * from './contracts/joinMembership';
-export * from './joinSeed';
 export {
   type JoinSeedDeployment,
   type JoinSeedEdge,
@@ -33,13 +32,6 @@ export * from './contracts/greenfieldCommitStore';
 export { validateProjectionGreenfieldSourceCommit } from './contracts/greenfieldSourceCommit';
 export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets, normalizeJoinCandidateResult } from './joinCandidateRouting';
 export type {
-  ProjectionDedupeWarningPolicy,
-  ProjectionInDocumentDeduplication,
-  ProjectionOwnRecordDeduplication,
-  ProjectionNoDeduplication,
-  ProjectionDeduplicationStrategy
-} from './projectionDeduplication';
-export type {
   IProjectionStore,
   ProjectionAtomicWrite,
   ProjectionDocumentWrite,
@@ -50,26 +42,7 @@ export type { IEventSubscription } from './IEventSubscription';
 export type { EventStoreCatchUpReader } from './EventStoreCatchUpSubscription';
 export { EventStoreCatchUpSubscription } from './EventStoreCatchUpSubscription';
 export type { IProjectionLinkStore } from './IProjectionLinkStore';
-export { createProjection } from './createProjection';
-export type {
-  AggregateDefinition,
-  AggregateEventPayloadMap,
-  AggregateEventKeys,
-  AggregateEventPayloadByKey,
-  ProjectionContext,
-  ProjectionCandidateSelector,
-  ProjectionCandidateSelectors,
-  ProjectionHandler,
-  ProjectionHandlers,
-  ProjectionStreamDefinition,
-  JoinStreamDefinition,
-  ReverseSubscribeStreamDefinition,
-  ProjectionDefinition,
-  ProjectionBuilder,
-  ProjectionCommitDefinition,
-  ProjectionCommitBuilder,
-  ProjectionHooks
-} from './createProjection';
+export type { ProjectionDefinition, ProjectionCommitDefinition } from './runtimeProjectionDefinition';
 export { ProjectionDaemon } from './ProjectionDaemon';
 export type { ProjectionDaemonOptions, BatchStats } from './ProjectionDaemon';
 export type {

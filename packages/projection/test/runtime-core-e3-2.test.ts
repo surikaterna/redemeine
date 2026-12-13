@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
+import { createProjection } from '../src';
 import {
-  createProjection,
   ProjectionDaemon,
   encodeProjectionDedupeKey,
   type Checkpoint,

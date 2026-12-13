@@ -1,4 +1,4 @@
-import { createProjection, joinInitializer, type JoinSeedPosition, type JoinSeedProvenance } from '@redemeine/projection-runtime-core';
+import { createProjection, joinInitializer, type JoinSeedPosition, type JoinSeedProvenance } from '@redemeine/projection';
 import { bindJoinSeedReader } from '@redemeine/projection-worker-core';
 import { ORDER, SAIL, type Mode } from './fixture';
 

@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
   type JoinSeedEdge,
-  type JoinSeedProvenance,
   type ProjectionGreenfieldMemberBinding,
   type ProjectionGreenfieldMembers,
   type ProjectionGreenfieldMemberWrite,
@@ -15,6 +14,7 @@ import {
   validateJoinTargetSet,
   validateJoinMembershipSeeds
 } from '@redemeine/projection-runtime-core';
+import type { JoinSeedProvenance } from '@redemeine/projection';
 import type { GreenfieldCardinality } from './greenfieldRouting';
 import type { JoinSeedReader } from './joinSeedReaders';
 import { assertJoinSeedDeployment, replaceJoinSeedProof, type JoinSeedEdges } from './joinSeedReduction';

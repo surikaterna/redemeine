@@ -226,6 +226,9 @@ importers:
 
   packages/projection-runtime-core:
     dependencies:
+      '@redemeine/projection':
+        specifier: workspace:*
+        version: link:../projection
       immer:
         specifier: 11.2.10
         version: 11.2.10
@@ -252,6 +255,9 @@ importers:
 
   packages/projection-runtime-store-mongodb:
     dependencies:
+      '@redemeine/projection':
+        specifier: workspace:*
+        version: link:../projection
       '@redemeine/projection-runtime-core':
         specifier: workspace:*
         version: link:../projection-runtime-core
@@ -271,6 +277,9 @@ importers:
 
   packages/projection-transport:
     dependencies:
+      '@redemeine/projection':
+        specifier: workspace:*
+        version: link:../projection
       '@redemeine/projection-runtime-core':
         specifier: workspace:*
         version: link:../projection-runtime-core

@@ -32,6 +32,17 @@
         "default": "./dist/index.cjs"
       },
       "default": "./dist/index.js"
+    },
+    "./seed-contract": {
+      "import": {
+        "types": "./dist/seed-contract.d.ts",
+        "default": "./dist/seed-contract.js"
+      },
+      "require": {
+        "types": "./dist/seed-contract.d.cts",
+        "default": "./dist/seed-contract.cjs"
+      },
+      "default": "./dist/seed-contract.js"
     }
   },
   "files": [

@@ -199,7 +199,7 @@ function preservesDestination(options: Omit<ExtractSchemaRegistriesOptions, 'out
 const malformedNestedAggregates = ['badCreators', 'badCreatorPayload', 'badCommandCreators', 'badMissingCreators', 'badUnresolvedCreator'];
 const malformedNestedProjections = ['badStream', 'badSubscriptions', 'badRuntimeStream', 'badRuntimeSubscriptions',
   'badNestedBuiltStream', 'badNestedBuiltSubscriptions', 'badRuntimePick', 'badRuntimeOmitPure', 'badRuntimeOmitState',
-  'badRuntimeMissingProjectors', 'badRuntimeJoinAsPrimary', 'badRuntimePublicAsPrimary', 'badPublicPickSource'];
+  'badRuntimeMissingProjectors', 'badRuntimeJoinHandlers', 'badRuntimeErasedPrimary', 'badPublicPickSource'];
 const malformedNested = [...malformedNestedAggregates, ...malformedNestedProjections];
 test.each(malformedNested)('malformed nested built candidate %s fails prewrite, but eligible exclusion bypasses validation', (name) => {
   const kind = malformedNestedAggregates.includes(name) ? 'aggregate' : 'projection';
@@ -207,7 +207,7 @@ test.each(malformedNested)('malformed nested built candidate %s fails prewrite, 
   const tsconfig = join(fixtures, 'nestedContracts.json');
   const discovery = discover(kind, 'nestedContracts.ts', { exclude: names.filter((item) => item !== name),
     names: kind === 'projection' ? { [name]: name } : {} });
-  preservesDestination({ tsconfig, discover: [discovery] }, /(result|payload mismatch|missing corresponding event creator|genuine aggregate contract reference|required built member)/);
+  preservesDestination({ tsconfig, discover: [discovery] }, /(result|payload mismatch|missing corresponding event creator|genuine aggregate contract reference|required built member|expected one non-generic built function)/);
   const compiler = createProgramFromConfig(tsconfig);
   expect(() => generate([discover(kind, 'nestedContracts.ts', { exclude: names })], [], compiler)).not.toThrow();
 });

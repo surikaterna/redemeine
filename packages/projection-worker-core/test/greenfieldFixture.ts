@@ -1,6 +1,6 @@
 import { expect, jest } from '@jest/globals';
+import type { JoinStreamDefinition } from '@redemeine/projection';
 import type {
-  JoinStreamDefinition,
   ProjectionGreenfieldProgressPlacement,
   ProjectionJsonObject,
   ProjectionSourceCommit,

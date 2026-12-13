@@ -1,5 +1,9 @@
-import type { ProjectionDeduplicationStrategy, ProjectionQueueRegistryManifest,
-  ProjectionRegistryDefinitionManifest, JoinSeedDeployment } from '@redemeine/projection-runtime-core';
+import type { ProjectionDeduplicationStrategy } from '@redemeine/projection';
+import type {
+  ProjectionQueueRegistryManifest,
+  ProjectionRegistryDefinitionManifest,
+  JoinSeedDeployment
+} from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitRegistryInput } from '@redemeine/projection-worker-core';
 import { joinSeedDeployments } from '@redemeine/projection-worker-core';
 import { projectionRegistryDigest } from './registryDigest';

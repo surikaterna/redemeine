@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProjection, MAX_JOIN_TURN_BYTES, MAX_JOIN_TURN_KEYS,
-  type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
+import {
+  MAX_JOIN_TURN_BYTES,
+  MAX_JOIN_TURN_KEYS,
+  type ProjectionSourceCommitStorePort
+} from '@redemeine/projection-runtime-core';
 import { coordinator, fixtureCoverage, fixtureOptions, orderId, snapshot, type State, turn } from './joinMembershipFixture';
 
 const board = { aggregateType: 'Board', pure: { eventProjectors: {} } };

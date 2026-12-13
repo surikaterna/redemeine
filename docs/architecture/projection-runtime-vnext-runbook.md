@@ -20,7 +20,7 @@ Related references:
 These semantics are frozen and must be treated as release invariants:
 
 1. `.join` remains unchanged for projection state updates.
-2. `.reverseSubscribe` is supported.
+2. The indexed runtime supports raw `reverseSubscribeStreams` metadata. This is not a public `createProjection` method; greenfield registration rejects it.
 3. `context.unsubscribeFrom` is supported.
 4. Relink semantics are explicit `remove` + `add`; there is no `replace` mutation.
 5. Missing reverse targets are handled as **warn-and-skip** (no hard failure, no implicit create).

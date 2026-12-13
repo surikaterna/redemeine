@@ -12,7 +12,6 @@ type AggregateState<T> = '__stateType' extends keyof T
     ? S
     : never;
 
-// Keep the structural authoring contract compatible with the independent runtime-core DSL.
 export interface JoinSeed<TSource extends Aggregate, TSeed> extends JoinSeedKey {
   readonly sourceAggregateType: TSource['aggregateType'];
   readonly sourceType: (source: TSource) => TSource;
@@ -33,7 +32,7 @@ export type JoinSeedBinding = JoinSeedKey & {
 
 const bindingBrand = Symbol.for('redemeine.projection.join-initializer.v1');
 
-function isJoinSeedBinding(value: unknown): value is JoinSeedBinding {
+export function isJoinSeedBinding(value: unknown): value is JoinSeedBinding {
   return typeof value === 'object' && value !== null && Object.isFrozen(value) && Object.getOwnPropertyDescriptor(value, bindingBrand)?.value === true;
 }
 

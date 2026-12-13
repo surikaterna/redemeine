@@ -1,6 +1,6 @@
 import { types } from 'node:util';
 import { enablePatches, Immer, type Draft } from 'immer';
-import type { JoinSeedProvenance } from '../joinSeed';
+import type { JoinSeedProvenance } from '@redemeine/projection';
 import { freezeJoinSeedEdges, snapshotJoinSeedHistory } from './joinSeedProvenance';
 import { formatProjectionChangePointer } from './projectionChangePatch';
 import type { ProjectionChangePatchOperation, ProjectionChangeTransition } from './projectionChanges';

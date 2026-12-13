@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProjection, createProjectionDispatchBindingProof, type ProjectionQueueRegistryManifest } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
+import { createProjectionDispatchBindingProof, type ProjectionQueueRegistryManifest } from '@redemeine/projection-runtime-core';
 import { createMongoJoinedSourceCommitStore, MongoProjectionStore, type MongoProjectionChangesRecord, type ProjectionDedupeRecord,
   type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord, type ProjectionLinkRecord } from '@redemeine/projection-runtime-store-mongodb';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';

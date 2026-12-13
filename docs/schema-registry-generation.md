@@ -85,15 +85,15 @@ are ignored. Discovery filters by kind, so ordinary opposite-kind exports are ig
 
 ### Package evidence and structural limits
 
-Discovery requires resolved declarations rooted in the genuine `@redemeine/aggregate`,
-`@redemeine/projection` or `@redemeine/projection-runtime-core` package plus the full
-built contract. Both workspace sources and installed declarations are supported.
+Discovery requires resolved declarations rooted in the genuine `@redemeine/aggregate`
+or `@redemeine/projection` contracts (including indexed runtime definitions built on
+the latter). Both workspace sources and installed declarations are supported.
 Named `BuiltAggregate`, ordinary/commit `ProjectionDefinition` contracts and the
 anonymous `AggregateBuilder.build()` return-member declarations provide evidence;
 resolved build signatures also retain evidence through direct casts/parentheses.
 Required functions, containers and nested members are checked, not just
 `name`/`initialState`/`aggregateType` presence. Optional runtime hooks/join streams
-are not required. Public/runtime ordinary, commit-native and mirror builds are supported.
+are not required. Ordinary, commit-native and mirror builds are supported.
 
 Creator functions must return message contracts, and event creators must cover the
 corresponding event projectors with compatible payloads. The genuine
@@ -110,11 +110,8 @@ Reference evidence preserves the actual canonical contract, not just the ancestr
 of `aggregateType`. `AggregateDefinition` requires `initialState` and
 `pure.eventProjectors`; `Pick`/`Omit` views dropping these members are rejected.
 A public `ProjectionAggregateSource` requires `pure.eventProjectors` but not
-`initialState`. Public erased primary references and genuine join/subscription
-references may require only `aggregateType`. A **runtime primary** `fromStream`
-always requires `initialState` plus `pure.eventProjectors`, even if a reference was
-borrowed from a narrow public or join contract. Narrow join/subscription contexts
-remain supported. This context check also applies to freshly emitted declarations.
+`initialState`. Genuine narrow primary, join and subscription references may
+require only `aggregateType`. This check also applies to freshly emitted declarations.
 
 TypeScript is structural, **not a proof of runtime construction**. An explicitly
 annotated canonical contract or deliberate compatible cast can qualify, even if

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProjection, JOIN_MEMBERSHIP_FENCE_CAPACITY, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
+import { JOIN_MEMBERSHIP_FENCE_CAPACITY, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type { CommandStartedEvent } from 'mongodb';
 import { fenceRequest, seedIds } from './joinFenceWriteBudget';
 import { coordinator, fixtureCoverage, fixtureOptions, fixtureRecording, snapshot, type State, turn } from './joinMembershipFixture';

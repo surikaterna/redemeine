@@ -1,11 +1,10 @@
 import { createAggregate, createEntity, namingStrategies } from '@redemeine/aggregate';
 import type { Event } from '../../kernel/src';
-import { createProjection } from '../src';
-import { createProjection as createCoreProjection, ProjectionDaemon, type ProjectionEvent, type ProjectionContext } from '../../projection-runtime-core/src';
+import { createProjection, type ProjectionContext } from '../src';
+import { ProjectionDaemon, type ProjectionEvent } from '../../projection-runtime-core/src';
 import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
 
 type State = { total: number };
-const builders = ['public', 'core'] as const;
 
 function aggregate(name: string, mode: string) {
   const builder = createAggregate(name, { total: 0 })
@@ -21,7 +20,7 @@ function aggregate(name: string, mode: string) {
   return builder.build();
 }
 
-function fixture(build: (typeof builders)[number], mode: string) {
+function fixture(mode: string) {
   const source = aggregate('order', mode);
   const joined = aggregate('customer', mode);
   const fromHandlers = {
@@ -35,17 +34,10 @@ function fixture(build: (typeof builders)[number], mode: string) {
       state.total += amount(event.payload);
     }
   };
-  const definition =
-    build === 'public'
-      ? createProjection('resolved-names', () => ({ total: 0 }))
-          .from(source, fromHandlers)
-          .join(joined, joinHandlers)
-          .build()
-      : createCoreProjection('resolved-names', () => ({ total: 0 }))
-          .from(source, fromHandlers)
-          .join(joined, joinHandlers)
-          .build();
-  const projection = { ...definition, fromStream: { ...definition.fromStream, aggregate: source } };
+  const projection = createProjection('resolved-names', () => ({ total: 0 }))
+    .from(source, fromHandlers)
+    .join(joined, joinHandlers)
+    .build();
   const events = [source, joined].map((definition, index) =>
     projectionEvent(
       definition.process(definition.initialState, definition.commandCreators.add(index + 2))[0]!,
@@ -68,9 +60,9 @@ function amount(payload: unknown): number {
   return Number(payload.amount);
 }
 
-describe.each(builders)('resolved names from builder %p', (build) => {
+describe('resolved names from the public builder', () => {
   test.each(['default', 'targeted', 'override', 'scoped-custom'])('daemon applies from and join: %s', async (mode) => {
-    const { projection, events } = fixture(build, mode);
+    const { projection, events } = fixture(mode);
     const store = new InMemoryProjectionStore<State>();
     const daemon = new ProjectionDaemon({
       projection,
@@ -85,7 +77,7 @@ describe.each(builders)('resolved names from builder %p', (build) => {
 });
 
 test.each([false, true])('daemon rejects raw joined selectors without set mode (populated=%s)', (populated) => {
-  const { projection } = fixture('core', 'default');
+  const { projection } = fixture('default');
   const candidateSelectors: Record<string, () => string> = populated ? { itemAdded: () => 'order-1' } : {};
   const raw = { ...projection, joinStreams: [{ ...projection.joinStreams![0]!, candidateSelectors }] };
   expect(raw).not.toHaveProperty('joinMembership');
@@ -94,7 +86,7 @@ test.each([false, true])('daemon rejects raw joined selectors without set mode (
   );
 });
 
-test.each(builders)('retains explicit mounted wire keys without guessing camelCase: %s', async (build) => {
+test('dispatches mounted aliases by the wire name', async () => {
   const line = createEntity<{ id: string; qty: number }, 'line'>('line')
     .events({
       qtyUpdated: (state, event: Event<{ id: string; qty: number }>) => {
@@ -110,22 +102,12 @@ test.each(builders)('retains explicit mounted wire keys without guessing camelCa
     .build();
   const emitted = source.process(source.initialState, source.commandCreators.linesUpdate({ id: 'l1', qty: 7 }))[0]!;
   expect(emitted.type).toBe('order.line.qty_updated.event');
-  const handlers = {
-    [emitted.type]: (state: State) => {
-      state.total += 7;
-    }
-  };
-  const definition =
-    build === 'public'
-      ? createProjection('mounted', () => ({ total: 0 }))
-          .from(source, handlers)
-          .build()
-      : createCoreProjection('mounted', () => ({ total: 0 }))
-          .from(source, handlers)
-          .build();
+  const definition = createProjection('mounted', () => ({ total: 0 }))
+    .from(source, { 'lines:qtyUpdated': (state, event) => { state.total += event.payload.qty; } })
+    .build();
   const store = new InMemoryProjectionStore<State>();
   const daemon = new ProjectionDaemon({
-    projection: { ...definition, fromStream: { ...definition.fromStream, aggregate: source } },
+    projection: definition,
     store,
     subscription: { poll: async () => ({ events: [projectionEvent(emitted, 'order', 'one', 1)], nextCursor: { sequence: 1 } }) }
   });
@@ -133,7 +115,7 @@ test.each(builders)('retains explicit mounted wire keys without guessing camelCa
   expect(await store.load('one')).toEqual({ total: 7 });
 });
 
-test.each(builders)('rejects ambiguous resolved names instead of overwriting a handler', (build) => {
+test('rejects ambiguous resolved names instead of overwriting a handler', () => {
   const source = {
     aggregateType: 'order',
     pure: {
@@ -144,9 +126,6 @@ test.each(builders)('rejects ambiguous resolved names instead of overwriting a h
     },
     types: { events: { first: 'order.same.event', second: 'order.same.event' } }
   };
-  expect(() =>
-    build === 'public'
-      ? createProjection('collision', () => ({ total: 0 })).from(source, { first() {}, second() {} })
-      : createCoreProjection('collision', () => ({ total: 0 })).from(source, { first() {}, second() {} })
-  ).toThrow('Ambiguous projection event handler');
+  expect(() => createProjection('collision', () => ({ total: 0 })).from(source, { first() {}, second() {} }))
+    .toThrow('Ambiguous projection event handler');
 });

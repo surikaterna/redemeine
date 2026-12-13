@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { type JoinSeedPosition, type JoinSeedProvenance, type ProjectionJsonObject } from '@redemeine/projection-runtime-core';
+import type { JoinSeedPosition, JoinSeedProvenance } from '@redemeine/projection';
+import type { ProjectionJsonObject } from '@redemeine/projection-runtime-core';
 import type { MongoClient } from 'mongodb';
 import { openGreenfieldProjectionService } from '../../src/greenfield';
 import { failCommand } from './brokerFaults';

@@ -1,8 +1,12 @@
 import type {
   JoinSeedEventCoverage,
+  JoinSeedProvenance
+} from '@redemeine/projection';
+import type {
   JoinSeedKey,
-  JoinSeedProvenance,
-  JoinSeedRegistration,
+  JoinSeedRegistration
+} from '@redemeine/projection/seed-contract';
+import type {
   ProjectionEvent,
   JoinSeedEdge,
   ProjectionJoinSource,

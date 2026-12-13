@@ -1,5 +1,5 @@
 import { expect, jest, test } from '@jest/globals';
-import { createProjection, joinInitializer, type JoinSeedPosition } from '@redemeine/projection-runtime-core';
+import { createProjection, joinInitializer, type JoinSeedPosition } from '@redemeine/projection';
 import { InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
 import { bindJoinSeedReader, createGreenfieldProjectionCommitCoordinator } from '../src';
 import { orderBinding, orderSource, placements, portBinding, sailingSource, turn, uuid } from './greenfieldFixture';

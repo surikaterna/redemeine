@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import type { JoinSeedProvenance, ProjectionSourceCommit, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import type { JoinSeedProvenance } from '@redemeine/projection';
+import type { ProjectionSourceCommit, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import { orderId, turn } from './joinMembershipFixture';
 import { evidence, fixtureRuntime, read, type Backend, type State, viewFixture } from './joinSeedFixture';
 import { complete, order } from './joinSeedScenarios';

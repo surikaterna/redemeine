@@ -1,4 +1,6 @@
-import { isJoinSeedBinding, type JoinSeedKey, type ProjectionContext, type ProjectionEvent, type ProjectionHandler } from '@redemeine/projection-runtime-core';
+import { isJoinSeedBinding, type JoinSeedKey } from '@redemeine/projection/seed-contract';
+import type { ProjectionContext, ProjectionHandler } from '@redemeine/projection';
+import type { ProjectionEvent } from '@redemeine/projection-runtime-core';
 import type { Draft } from 'immer';
 import type { JoinSeedEvent } from './joinSeedReduction';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
@@ -32,7 +34,8 @@ export function projectionVisitContext<T>(stage: Stage, seeds?: JoinSeedEvent<T>
   return {
     run(draft: Draft<T>, event: ProjectionEvent, handler: ProjectionHandler<T>) {
       try {
-        requireSynchronousResult(handler(draft, event, context), 'handler');
+        // The authored handler sees T; Immer provides a writable proxy of that state.
+        requireSynchronousResult(handler(draft as T, event, context), 'handler');
       } finally {
         open = false;
       }

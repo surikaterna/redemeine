@@ -1,8 +1,9 @@
 import { createAggregate } from '../../../../../packages/aggregate/src';
 import { createProjection } from '../../../../../packages/projection/src';
-import { createProjection as runtimeProjection } from '../../../../../packages/projection-runtime-core/src';
+import { createProjection as runtimeProjection } from '../../../../../packages/projection/src';
 import type { ProjectionAggregateSource, ProjectionDefinition as PublicDefinition, ProjectionStreamDefinition as PublicStream } from '../../../../../packages/projection/src/projectionTypes';
-import type { JoinStreamDefinition as RuntimeJoin, ProjectionDefinition as RuntimeDefinition } from '../../../../../packages/projection-runtime-core/src/createProjection';
+import type { JoinStreamDefinition as RuntimeJoin } from '../../../../../packages/projection/src';
+import type { ProjectionDefinition as RuntimeDefinition } from '../../../../../packages/projection-runtime-core/src/runtimeProjectionDefinition';
 
 export const declaredAggregate = createAggregate('declarations', { enabled: true }).build();
 export const declaredPublic = createProjection('declared-public', () => 1).from(declaredAggregate, {}).build();
@@ -22,5 +23,6 @@ export const declaredPublicSource = { ...declaredPublic, name: 'public-source' a
 export const declaredPublicNarrow = { ...declaredPublic, name: 'public-narrow' as const,
   fromStream: { aggregate: publicNarrow, handlers: {} }, subscriptions: [{ aggregate: publicSubscription, aggregateId: 'id' }] };
 export const declaredRuntimeNarrowRoutes = { ...declaredRuntime, name: 'runtime-narrow-routes' as const,
+  fromStream: { aggregate: runtimeNarrow, handlers: {} },
   joinStreams: [{ aggregate: runtimeNarrow, handlers: {} }], reverseSubscribeStreams: [{ aggregate: runtimeNarrow, handlers: {} }],
   subscriptions: [{ aggregate: runtimeSubscription, aggregateId: 'id' }] };

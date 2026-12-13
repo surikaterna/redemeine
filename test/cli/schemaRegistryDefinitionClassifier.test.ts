@@ -116,7 +116,7 @@ test.each(['source', 'declarations'])('nested malformed built contracts reject w
   for (const [name, symbol] of moduleValues(compiler, join(fixtures, 'nestedContracts.ts'))) {
     const candidate = classifyDefinition(compiler.getTypeChecker(), symbol);
     expect(candidate).toBeDefined();
-    expect(() => candidate!.validate()).toThrow(/(result|payload mismatch|missing corresponding event creator|genuine aggregate contract reference|required built member)/);
+    expect(() => candidate!.validate()).toThrow(/(result|payload mismatch|missing corresponding event creator|genuine aggregate contract reference|required built member|expected one non-generic built function)/);
     expect(name).toMatch(/^bad/);
   }
 });
