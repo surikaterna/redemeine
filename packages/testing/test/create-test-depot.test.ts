@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import type { ProjectionDefinition } from '@redemeine/projection';
 import { createTestDepot } from '../src/createTestDepot';
 
 type CounterState = {
@@ -63,12 +64,12 @@ const CounterAggregate = {
   selectors: {}
 } as const;
 
-const counterProjection = {
+const counterProjection: ProjectionDefinition<CounterView> = {
   name: 'counter-view',
   fromStream: {
-    aggregate: CounterAggregate as any,
+    aggregate: CounterAggregate,
     handlers: {
-      'counter.incremented.event': (state: CounterView, event: any) => {
+      'counter.incremented.event': (state, event) => {
         state.id = event.aggregateId;
         state.total += Number(event.payload.amount);
         state.events += 1;
@@ -83,14 +84,14 @@ const counterProjection = {
   }),
   identity: (event: { aggregateId: string }) => event.aggregateId,
   subscriptions: []
-} as const;
+};
 
-const orderedCounterProjection = {
+const orderedCounterProjection: ProjectionDefinition<OrderedCounterView> = {
   name: 'counter-view-ordered',
   fromStream: {
-    aggregate: CounterAggregate as any,
+    aggregate: CounterAggregate,
     handlers: {
-      'counter.incremented.event': (state: OrderedCounterView, event: any) => {
+      'counter.incremented.event': (state, event) => {
         state.id = event.aggregateId;
         state.total += Number(event.payload.amount);
         state.events += 1;
@@ -109,7 +110,7 @@ const orderedCounterProjection = {
   }),
   identity: (event: { aggregateId: string }) => event.aggregateId,
   subscriptions: []
-} as const;
+};
 
 describe('createTestDepot', () => {
   it('isolates registered projections between depots', async () => {

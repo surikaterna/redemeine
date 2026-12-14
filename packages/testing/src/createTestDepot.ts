@@ -1,4 +1,4 @@
-import { createMirage, dispatch as mirageDispatch, type BuiltAggregate, type Mirage } from '@redemeine/mirage';
+import { createMirage, dispatch as mirageDispatch, type BuiltAggregate } from '@redemeine/mirage';
 import type { ProjectionDefinition } from '@redemeine/projection';
 import { DepotProjections } from './projectionRuntime';
 
@@ -20,6 +20,7 @@ type SagaRegistrationLike = {
 export interface CreateTestDepotOptions {
   readonly aggregates: readonly AggregateDefinitionLike[];
   readonly sagas?: readonly SagaRegistrationLike[];
+  /** Hosted routing skips unmatched primary events: no view creation and no afterEach. */
   readonly projections?: readonly ProjectionDefinition<any>[];
 }
 
@@ -63,9 +64,33 @@ function buildCommandRouting(aggregates: readonly AggregateDefinitionLike[]): Ma
   return route;
 }
 
+function createStreamProcessor(aggregate: AggregateDefinitionLike, aggregateId: string, projections: DepotProjections) {
+  let applicationStarted = false;
+  // Mirage records pending events only after apply returns. Observe entry instead:
+  // even a first apply that throws may have touched live state.
+  const apply: AggregateDefinitionLike['apply'] = (state, event) => {
+    applicationStarted = true;
+    return aggregate.apply(state, event);
+  };
+  const observed: AggregateDefinitionLike = Object.create(aggregate, { apply: { value: apply } });
+  const mirage = createMirage(observed, aggregateId);
+  const aggregateType = getAggregateTypeFromDefinition(aggregate);
+
+  return async (command: CommandEnvelope) => {
+    applicationStarted = false;
+    try {
+      await mirageDispatch(mirage, command);
+    } catch (cause) {
+      if (applicationStarted) projections.fail('Mirage application', cause);
+      throw cause;
+    }
+    await projections.project(aggregateType, aggregateId, mirage);
+  };
+}
+
 function createCommandProcessor(aggregates: readonly AggregateDefinitionLike[], projections: DepotProjections) {
   const commandRoute = buildCommandRouting(aggregates);
-  const mirages = new Map<string, Mirage<any, any, any, any>>();
+  const streams = new Map<string, ReturnType<typeof createStreamProcessor>>();
 
   const resolveAggregateForCommand = (command: CommandEnvelope): AggregateDefinitionLike | undefined => {
     const direct = commandRoute.get(command.type);
@@ -77,18 +102,6 @@ function createCommandProcessor(aggregates: readonly AggregateDefinitionLike[], 
     return aggregates.find((candidate) => getAggregateTypeFromDefinition(candidate) === aggregatePrefix);
   };
 
-  const getOrCreateMirage = (aggregate: AggregateDefinitionLike, aggregateId: string) => {
-    const key = JSON.stringify([getAggregateTypeFromDefinition(aggregate), aggregateId]);
-    const existing = mirages.get(key);
-    if (existing) {
-      return existing;
-    }
-
-    const mirage = createMirage(aggregate, aggregateId) as Mirage<any, any, any, any>;
-    mirages.set(key, mirage);
-    return mirage;
-  };
-
   return async (command: CommandEnvelope): Promise<void> => {
     projections.assertHealthy();
     const aggregate = resolveAggregateForCommand(command);
@@ -97,12 +110,13 @@ function createCommandProcessor(aggregates: readonly AggregateDefinitionLike[], 
     }
 
     const aggregateId = resolveAggregateId(command);
-    const mirage = getOrCreateMirage(aggregate, aggregateId);
-
-    await Promise.resolve(mirageDispatch(mirage, command));
-
-    // TODO: Saga event routing will be implemented when @redemeine/saga ships stable types
-    await projections.project(getAggregateTypeFromDefinition(aggregate), aggregateId, mirage);
+    const key = JSON.stringify([getAggregateTypeFromDefinition(aggregate), aggregateId]);
+    let process = streams.get(key);
+    if (!process) {
+      process = createStreamProcessor(aggregate, aggregateId, projections);
+      streams.set(key, process);
+    }
+    await process(command);
   };
 }
 

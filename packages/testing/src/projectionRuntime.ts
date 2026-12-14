@@ -9,7 +9,7 @@ type Events = ReturnType<typeof extractUncommittedEvents>;
 type Stream = { streamId: string; sequence: number; version: number };
 const generation = 'test';
 
-function registration(projection: ProjectionDefinition<any>) {
+function registration<T>(projection: ProjectionDefinition<T>) {
   if (projection.subscriptions?.length) {
     throw new Error(`createTestDepot: projection "${projection.name}" cannot preconfigure subscriptions; subscribe from a handler.`);
   }
@@ -47,12 +47,12 @@ function sourceCommit(stream: Stream, aggregateType: string, aggregateId: string
 
 export class DepotProjections {
   private readonly store = new InMemoryGreenfieldProjectionStore();
-  private readonly scopes = new Map<ProjectionDefinition<any>, ProjectionGreenfieldScope>();
+  private readonly scopes = new Map<object, ProjectionGreenfieldScope>();
   private readonly streams = new Map<string, Stream>();
   private readonly coordinator;
   private failure?: Error;
 
-  constructor(projections: readonly ProjectionDefinition<any>[]) {
+  constructor(projections: readonly ProjectionDefinition[]) {
     const definitions = projections.map((projection) => {
       const entry = registration(projection);
       this.scopes.set(projection, { projectionName: entry.definition.name, projectionGeneration: generation });
@@ -63,6 +63,13 @@ export class DepotProjections {
 
   assertHealthy() {
     if (this.failure) throw this.failure;
+  }
+
+  fail(stage: 'Mirage application' | 'projection', cause: unknown): never {
+    // Neither Mirage advancement nor a previously committed definition can be rolled back.
+    this.failure = new Error(`createTestDepot: ${stage} failed; discard this depot.`, { cause });
+    if (cause instanceof Error) this.failure.message += ` ${cause.message}`;
+    throw this.failure;
   }
 
   async project(aggregateType: string, aggregateId: string, mirage: Parameters<typeof extractUncommittedEvents>[0]) {
@@ -77,9 +84,7 @@ export class DepotProjections {
       if (outcome.status !== 'completed') throw new Error(`${outcome.status}: ${outcome.reason}`);
       this.streams.set(key, { streamId: stream.streamId, sequence: commit.commitSequence, version: stream.version + events.length });
     } catch (cause) {
-      // Mirage and earlier registrations may already have advanced. Never admit a later command.
-      this.failure = new Error(`createTestDepot: projection failed; discard this depot. ${String(cause)}`, { cause });
-      throw this.failure;
+      this.fail('projection', cause);
     }
   }
 
