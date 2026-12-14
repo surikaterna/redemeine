@@ -83,12 +83,12 @@ export class LeanProjectionRabbitWorker {
   }
 
   async start(channel: LeanProjectionRabbitChannel): Promise<void> {
+    this.requireIdleControl();
+    this.requireUnpaused();
+    if (this.session) throw new Error('Close the previous Rabbit session before starting.');
+    const session = this.openSession(channel);
+    this.session = session;
     await this.runControl(async () => {
-      this.requireUnpaused();
-      if (this.session) throw new Error('Close the previous Rabbit session before starting.');
-      if (this.stopping) throw new Error('Rabbit owner is stopping.');
-      const session = this.openSession(channel);
-      this.session = session;
       try {
         await this.consume(session);
       } catch (error) {
@@ -100,7 +100,7 @@ export class LeanProjectionRabbitWorker {
 
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
-    this.beginDisconnect();
+    this.closeAdmission();
     this.recoveryFetch?.abort(new Error('Recovery read cancelled by owner stop.'));
     const work = Promise.resolve().then(async () => {
       try {
@@ -132,7 +132,7 @@ export class LeanProjectionRabbitWorker {
   async recover(request: ProjectionCompleteCommitRangeRequest, ownerStop?: AbortSignal): Promise<void> {
     this.requireIdleControl();
     this.requireRecoveryAllowed();
-    this.beginDisconnect();
+    this.closeAdmission();
     const interval = { ...request };
     await this.runControl(async () => {
       await this.disconnect();
@@ -210,6 +210,8 @@ export class LeanProjectionRabbitWorker {
   }
 
   private async consume(session: Session): Promise<void> {
+    if (session.closed) throw new Error('Rabbit channel already closed before setup.');
+    if (this.stopping) throw new Error('Rabbit owner is stopping.');
     const { channel } = session;
     const { deadLetterExchange, deadLetterRoutingKey, queue } = this.options;
     await channel.assertExchange(deadLetterExchange, 'direct', { durable: true, arguments: {} });
@@ -229,24 +231,23 @@ export class LeanProjectionRabbitWorker {
     if (this.session) this.session.accepting = false;
   }
 
-  private beginDisconnect(): void {
-    if (!this.session) return;
-    this.session.closing = true;
-    this.session.accepting = false;
-  }
-
   private async disconnect(): Promise<void> {
-    this.beginDisconnect();
+    this.closeAdmission();
     await this.turn;
     const session = this.session;
     if (!session) return;
     try {
-      if (!session.closed) await session.channel.close();
+      if (!session.closed) {
+        session.closing = true;
+        await session.channel.close();
+      }
     } catch (error) {
       if (!session.closed) {
         if (!this.pause) this.setPause({ kind: 'settlement_uncertain', reason: 'Could not confirm old Rabbit channel closed.' });
         throw error;
       }
+    } finally {
+      session.closing = false;
     }
     session.channel.removeListener('close', session.onClose);
     this.session = undefined;

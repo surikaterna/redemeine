@@ -1,10 +1,10 @@
 import type { ProjectionCompleteCommitRangeRequest } from '@redemeine/projection-runtime-core';
 import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
 import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitRegistration } from '@redemeine/projection-worker-core';
-import { type ChannelModel, connect } from 'amqplib';
+import { connect } from 'amqplib';
 import { type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, MongoClient } from 'mongodb';
-import { adaptLeanRabbitChannel } from './leanAmqpChannel';
 import { acquireGreenfieldOwner, isCleanGreenfieldPause } from './greenfieldOwnerFile';
+import { LeanAmqpSession } from './leanAmqpSession';
 import type { LeanProjectionRabbitWorkerOptions } from './leanRabbitContracts';
 import { LeanProjectionRabbitWorker } from './leanRabbitWorker';
 
@@ -45,13 +45,8 @@ export interface GreenfieldProjectionService {
   shutdown(): Promise<void>;
 }
 
-interface RabbitConnection {
-  readonly model: ChannelModel;
-  closed: boolean;
-}
-
 class Service implements GreenfieldProjectionService {
-  private rabbit?: RabbitConnection;
+  private rabbit?: LeanAmqpSession;
   private active?: Promise<unknown>;
   private stopping?: Promise<void>;
   private stopSignal = new AbortController();
@@ -60,6 +55,7 @@ class Service implements GreenfieldProjectionService {
 
   constructor(
     private readonly url: string,
+    private readonly observeRabbitLoss: LeanProjectionRabbitWorkerOptions['observeRabbitLoss'],
     private readonly worker: LeanProjectionRabbitWorker,
     private readonly store: MongoGreenfieldProjectionStore,
     private readonly client: MongoClient,
@@ -73,18 +69,13 @@ class Service implements GreenfieldProjectionService {
   start() {
     return this.control(async () => {
       if (this.paused || this.rabbit) throw new Error('Stop and resolve the previous Rabbit session before starting.');
-      const model = await connect(this.url);
-      const rabbit: RabbitConnection = { model, closed: false };
+      const rabbit = new LeanAmqpSession(await connect(this.url), this.observeRabbitLoss);
       this.rabbit = rabbit;
-      model.on('error', ignorePeerError);
-      model.once('close', () => {
-        rabbit.closed = true;
-      });
       try {
-        const channel = await model.createChannel();
-        channel.on('error', ignorePeerError);
-        if (this.stopping || this.shuttingDown || rabbit.closed) throw new Error('Rabbit connection stopped during startup.');
-        await this.worker.start(adaptLeanRabbitChannel(channel, model));
+        if (this.stopping) throw new Error('Rabbit connection stopped during startup.');
+        const channel = await rabbit.openChannel();
+        if (this.stopping) throw new Error('Rabbit connection stopped during startup.');
+        await this.worker.start(channel);
       } catch (error) {
         await this.disconnect();
         throw error;
@@ -174,14 +165,7 @@ class Service implements GreenfieldProjectionService {
   }
 
   private async closeRabbit() {
-    const rabbit = this.rabbit;
-    if (rabbit && !rabbit.closed) {
-      try {
-        await rabbit.model.close();
-      } catch (error) {
-        if (!rabbit.closed) throw error;
-      }
-    }
+    await this.rabbit?.close();
     delete this.rabbit;
   }
 
@@ -195,10 +179,6 @@ class Service implements GreenfieldProjectionService {
       delete this.active;
     }
   }
-}
-
-function ignorePeerError() {
-  // AMQP follows errors with close; only explicit owner control can open a replacement.
 }
 
 function report<T>(observer: ((event: T) => void) | undefined, event: T) {
@@ -223,7 +203,7 @@ function openMongo(uri: string, observers: GreenfieldMongoObservers | undefined)
 export async function openGreenfieldProjectionService<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionServiceOptions<TStates>
 ): Promise<GreenfieldProjectionService> {
-  const { ownerDirectory, rabbitUrl, mongoUri, database, engineCollection, timeoutMS, definitions, observeMongo, ...rabbit } = options;
+  const { ownerDirectory, rabbitUrl, mongoUri, database, engineCollection, timeoutMS, definitions, observeMongo, observeRabbitLoss, ...rabbit } = options;
   if (definitions.length === 0) throw new Error('Greenfield projection service requires at least one definition.');
   const client = openMongo(mongoUri, observeMongo);
   let epoch: Awaited<ReturnType<typeof acquireGreenfieldOwner>> | undefined;
@@ -245,7 +225,7 @@ export async function openGreenfieldProjectionService<const TStates extends read
     const worker = new LeanProjectionRabbitWorker({ ...rabbit, coordinator });
     epoch = await acquireGreenfieldOwner(ownerDirectory);
     await worker.resume(async ({ kind }) => kind === 'ownership_unconfirmed', epoch.inheritedPause);
-    return new Service(rabbitUrl, worker, store, client, epoch.release);
+    return new Service(rabbitUrl, observeRabbitLoss, worker, store, client, epoch.release);
   } catch (error) {
     await client.close();
     await epoch?.release(epoch.inheritedPause); // No engine turn has been admitted; preserve an inherited pause.

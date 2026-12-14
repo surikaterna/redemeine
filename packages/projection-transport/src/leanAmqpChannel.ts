@@ -1,8 +1,8 @@
-import type { Channel, ChannelModel, ConsumeMessage } from 'amqplib';
+import type { Channel, ConsumeMessage } from 'amqplib';
 import type { LeanProjectionRabbitChannel } from './leanRabbitContracts';
 import type { RabbitDelivery } from './rabbitWorker';
 
-export function adaptLeanRabbitChannel(channel: Channel, model?: ChannelModel): LeanProjectionRabbitChannel {
+export function adaptLeanRabbitChannel(channel: Channel): LeanProjectionRabbitChannel {
   const originals = new WeakMap<RabbitDelivery, ConsumeMessage>();
   const original = (delivery: RabbitDelivery): ConsumeMessage => {
     const message = originals.get(delivery);
@@ -29,13 +29,7 @@ export function adaptLeanRabbitChannel(channel: Channel, model?: ChannelModel): 
     ack: (message) => channel.ack(original(message)),
     nack: (message, allUpTo, requeue) => channel.nack(original(message), allUpTo, requeue),
     close: () => channel.close(),
-    once: (event, listener) => {
-      channel.once(event, listener);
-      model?.once(event, listener);
-    },
-    removeListener: (event, listener) => {
-      channel.removeListener(event, listener);
-      model?.removeListener(event, listener);
-    }
+    once: (event, listener) => channel.once(event, listener),
+    removeListener: (event, listener) => channel.removeListener(event, listener)
   };
 }

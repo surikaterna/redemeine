@@ -49,6 +49,23 @@ function mockRabbit() {
   return model;
 }
 
+function deferChannel(model: Model) {
+  const entered = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<Channel>();
+  model.createChannel.mockImplementationOnce(() => {
+    entered.resolve();
+    return result.promise;
+  });
+  return { entered: entered.promise, result };
+}
+
+function expectDetached(...peers: EventEmitter[]) {
+  for (const peer of peers) {
+    expect(peer.listenerCount('close')).toBe(0);
+    expect(peer.listenerCount('error')).toBe(0);
+  }
+}
+
 function deferredReader() {
   const entered = Promise.withResolvers<void>();
   const result = Promise.withResolvers<ProjectionCompleteCommitRangeResult>();
@@ -162,14 +179,102 @@ describe('hosted greenfield lifecycle', () => {
     expect(connect).toHaveBeenCalledTimes(1);
     await expect(service.start()).rejects.toThrow('Stop and resolve');
     await service.stop();
+    expectDetached(model, model.channel);
     const next = mockRabbit();
     await service.start();
     await service.stop();
     await service.shutdown();
     expect(next.channel.close).toHaveBeenCalledTimes(1);
     expect(next.close).toHaveBeenCalledTimes(1);
+    expectDetached(next, next.channel);
     expect(observeRabbitLoss).toHaveBeenCalledTimes(1);
     expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports model loss while creating a channel and detaches listeners on startup failure', async () => {
+    const model = mockRabbit();
+    const { entered, result } = deferChannel(model);
+    const observeRabbitLoss = jest.fn();
+    const service = await openGreenfieldProjectionService(options({ observeRabbitLoss }));
+    const failed = expect(service.start()).rejects.toThrow('peer disappeared');
+    await entered;
+    model.emit('close');
+    model.emit('close');
+    result.reject(new Error('peer disappeared'));
+    await failed;
+    expect(model.close).not.toHaveBeenCalled();
+    expectDetached(model, model.channel);
+    expect(observeRabbitLoss.mock.calls).toEqual([[{ kind: 'rabbit_lost' }]]);
+    const next = mockRabbit();
+    await service.start();
+    next.emit('close');
+    await service.shutdown();
+    expect(observeRabbitLoss).toHaveBeenCalledTimes(2);
+    expectDetached(next, next.channel);
+  });
+
+  it('captures close after channel acquisition but before worker startup without declaring or consuming', async () => {
+    const model = mockRabbit();
+    const { entered, result } = deferChannel(model);
+    const observeRabbitLoss = jest.fn();
+    const service = await openGreenfieldProjectionService(options({ observeRabbitLoss }));
+    const failed = expect(service.start()).rejects.toThrow('channel already closed');
+    await entered;
+    result.resolve(model.channel);
+    queueMicrotask(() => model.channel.emit('close'));
+    await failed;
+    await service.shutdown();
+    expect(model.channel.assertExchange).not.toHaveBeenCalled();
+    expect(model.channel.consume).not.toHaveBeenCalled();
+    expect(model.channel.close).not.toHaveBeenCalled();
+    expect(model.close).toHaveBeenCalledTimes(1);
+    expect(observeRabbitLoss.mock.calls).toEqual([[{ kind: 'rabbit_lost' }]]);
+    expectDetached(model, model.channel);
+  });
+
+  it('cleans up a setup failure without treating its local closes as a loss', async () => {
+    const model = mockRabbit();
+    model.channel.assertExchange.mockRejectedValueOnce(new Error('setup failed'));
+    const observeRabbitLoss = jest.fn();
+    const service = await openGreenfieldProjectionService(options({ observeRabbitLoss }));
+    await expect(service.start()).rejects.toThrow('setup failed');
+    await service.shutdown();
+    expect(model.channel.close).toHaveBeenCalledTimes(1);
+    expect(model.close).toHaveBeenCalledTimes(1);
+    expect(observeRabbitLoss).not.toHaveBeenCalled();
+    expectDetached(model, model.channel);
+  });
+
+  it('reports hosted peer loss during stop drain before any local close, with one uncertain ACK', async () => {
+    const model = mockRabbit();
+    const entered = Promise.withResolvers<void>();
+    const mutation = Promise.withResolvers<ProjectionGreenfieldWriteOutcome>();
+    jest.spyOn(MongoGreenfieldProjectionStore.prototype, 'loadProjectionSourceCommitSnapshot').mockResolvedValue({});
+    jest.spyOn(MongoGreenfieldProjectionStore.prototype, 'commitProjectionSourceCommit').mockImplementation(async () => {
+      entered.resolve();
+      return mutation.promise;
+    });
+    const observeRabbitLoss = jest.fn();
+    const observeSettlement = jest.fn();
+    const service = await openGreenfieldProjectionService(options({ observeRabbitLoss, observeSettlement }));
+    await service.start();
+    model.channel.deliver(delivery());
+    await entered.promise;
+    const stopped = service.stop();
+    await tick();
+    expect(model.channel.close).not.toHaveBeenCalled();
+    expect(model.close).not.toHaveBeenCalled();
+    model.channel.emit('close');
+    model.emit('close');
+    mutation.resolve({ status: 'committed' });
+    await stopped;
+    expect(observeRabbitLoss.mock.calls).toEqual([[{ kind: 'rabbit_lost' }]]);
+    expect(observeSettlement.mock.calls).toEqual([[expect.objectContaining({ kind: 'ack_uncertain' })]]);
+    expect(model.channel.ack).not.toHaveBeenCalled();
+    expect(model.channel.nack).not.toHaveBeenCalled();
+    expect(service.paused?.kind).toBe('settlement_uncertain');
+    expectDetached(model, model.channel);
+    await service.shutdown();
   });
 
   it('times out a never-settling reader, then retries explicitly without inspecting the late result', async () => {
@@ -252,7 +357,7 @@ describe('hosted greenfield lifecycle', () => {
   });
 });
 
-it('drains an admitted turn after unexpected loss without attempting broker settlement', async () => {
+it('reports standalone worker loss during stop drain without attempting broker settlement', async () => {
   const observeRabbitLoss = jest.fn();
   const { worker, channel, process, observeSettlement } = workerFixture({ observeRabbitLoss });
   const mutation = Promise.withResolvers<typeof COMPLETED>();
@@ -261,9 +366,10 @@ it('drains an admitted turn after unexpected loss without attempting broker sett
   await worker.start(channel);
   channel.deliver(delivery());
   await tick();
+  const stopping = worker.stop();
+  expect(channel.close).not.toHaveBeenCalled();
   channel.emit('close');
   channel.deliver(delivery(1, 2));
-  const stopping = worker.stop();
   mutation.resolve(COMPLETED);
   await stopping;
   expect(process).toHaveBeenCalledTimes(1);
