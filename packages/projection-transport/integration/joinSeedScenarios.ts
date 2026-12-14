@@ -150,14 +150,13 @@ export async function sourceOnlyMetadata(backend: Backend) {
     provenance: evidence(id, 'projection', { kind: 'throughCommit', streamId, commitSequence: 0 }) }));
   const initialized = fixtureRuntime(backend, { ...fixture, definition: { ...fixture.definition,
     joinInitializers: fixture.definition.joinInitializers!.map((registration) => ({ ...registration, initialize(draft, seed, info) {
-      const detached = info.event.metadata;
-      assert(detached && Object.isFrozen(info.event) && Object.isFrozen(detached));
-      assert.notEqual(detached, metadata);
-      const ref = detached.foreignReference;
+      const transferred = info.event.metadata;
+      assert(transferred && Object.isFrozen(info.event) && Object.isFrozen(transferred));
+      assert.equal(transferred, metadata);
+      const ref = transferred.foreignReference;
       assert(ref && typeof ref === 'object' && Object.isFrozen(ref));
-      assert.notEqual(ref, foreignReference);
+      assert.equal(ref, foreignReference);
       assert.equal(Reflect.set(ref, '$id', 'changed'), false);
-      assert.deepEqual(ref, foreignReference);
       return registration.initialize(draft, seed, info);
     } })) } });
   await complete(initialized.start(), commit);
