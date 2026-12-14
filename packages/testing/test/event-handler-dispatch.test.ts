@@ -80,14 +80,17 @@ const edgeCases = [
   ])
 ];
 
-test.each([...qualifiedCases, ...edgeCases])('$title through fixture and daemon', async ({ type, table, winner }) => {
+async function assertDispatch(consumer: 'fixture' | 'daemon', type: string, table: Handlers, winner: string) {
   const projection = { ...definition, fromStream: { aggregate: order, handlers: table } };
   const event = { type, aggregateType: 'Order', aggregateId: 'one', payload: {}, sequence: 1, timestamp: '2026-12-01T00:00:00Z' };
   const expected = { winner, seen: 1 };
-  expect(testProjection(projection).applyEvent(event)).toEqual({
-    state: expected,
-    patches: [...(winner === '-' ? [] : [{ op: 'replace', path: ['winner'], value: winner }]), { op: 'replace', path: ['seen'], value: 1 }]
-  });
+  if (consumer === 'fixture') {
+    expect(testProjection(projection).applyEvent(event)).toEqual({
+      state: expected,
+      patches: [...(winner === '-' ? [] : [{ op: 'replace', path: ['winner'], value: winner }]), { op: 'replace', path: ['seen'], value: 1 }]
+    });
+    return;
+  }
   const store = new InMemoryProjectionStore<View>();
   const daemon = new ProjectionDaemon({
     projection,
@@ -96,6 +99,75 @@ test.each([...qualifiedCases, ...edgeCases])('$title through fixture and daemon'
   });
   await daemon.processBatch();
   await expect(store.load('one')).resolves.toEqual(expected);
+}
+
+test.each([...qualifiedCases, ...edgeCases])('$title through fixture and daemon', async ({ type, table, winner }) => {
+  await assertDispatch('fixture', type, table, winner);
+  await assertDispatch('daemon', type, table, winner);
+});
+
+test.each(['fixture', 'daemon'] as const)('%s reads each candidate once and invokes the validated alias', async (consumer) => {
+  const reads: string[] = [];
+  let winningReads = 0;
+  const table: Handlers = Object.defineProperties(
+    {},
+    {
+      [wire]: {
+        get() {
+          reads.push(wire);
+          return undefined;
+        }
+      },
+      [bare]: {
+        get() {
+          reads.push(bare);
+          return true;
+        }
+      },
+      [withoutSuffix]: {
+        get() {
+          expect(this).toBe(table);
+          reads.push(withoutSuffix);
+          const winner = `first callable ${++winningReads}`;
+          return function (this: unknown, state: View) {
+            expect(this).toBeUndefined();
+            state.winner = winner;
+          };
+        }
+      },
+      [withoutPrefix]: {
+        get() {
+          reads.push(withoutPrefix);
+          return handler('lower alias');
+        }
+      }
+    }
+  );
+  await assertDispatch(consumer, wire, table, 'first callable 1');
+  expect(reads).toEqual([wire, bare, withoutSuffix]);
+});
+
+test.each(['fixture', 'daemon'] as const)('%s keeps the callable from an own getter that removes itself', async (consumer) => {
+  let ownReads = 0;
+  let inheritedReads = 0;
+  const prototype = {
+    get [wire]() {
+      inheritedReads++;
+      return handler('inherited');
+    }
+  };
+  const table: Handlers = {
+    get [wire]() {
+      ownReads++;
+      Reflect.deleteProperty(this, wire);
+      return handler('own');
+    },
+    [bare]: handler('lower alias')
+  };
+  Object.setPrototypeOf(table, prototype);
+  await assertDispatch(consumer, wire, table, 'own');
+  expect(Object.hasOwn(table, wire)).toBe(false);
+  expect({ ownReads, inheritedReads }).toEqual({ ownReads: 1, inheritedReads: 0 });
 });
 
 test('public structural source alias survives fixture patches and depot command dispatch', async () => {

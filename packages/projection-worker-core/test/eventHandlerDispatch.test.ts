@@ -58,24 +58,35 @@ test.each(['indexed', 'greenfield'] as const)('%s uses a structural public handl
 
 test.each(['indexed', 'greenfield'] as const)('%s invokes only the winning own selector and handler', async (engine) => {
   const definition = builder().join(order, {}).joinRight(order, {}).build();
-  const chosen = jest.fn(() => 'chosen');
+  const chosen = jest.fn(function (this: unknown) {
+    expect(this).toBeUndefined();
+    return 'chosen';
+  });
   const lower = jest.fn(() => 'wrong');
+  let reads = 0;
   // An untyped definition can contain non-callable entries; they must not mask a callable alias.
   const handlers = {
     'Order.changed.event': true,
     'Order.changed': visit('suffix-only'),
     'changed.event': visit('prefix-only'),
-    changed: visit('bare')
+    get changed() {
+      const read = ++reads;
+      return function (this: unknown, draft: State) {
+        expect(this).toBeUndefined();
+        draft.visits.push(`bare ${read}`);
+      };
+    }
   } as unknown as Record<string, ProjectionHandler<State>>;
   const runtime = nativeFixture(engine, {
     ...definition,
     joinStreams: [{ aggregate: order, handlers, candidateSelectors: { changed: chosen, 'changed.event': lower } }]
   });
   expect(await runtime.process(turn(sourceId, 0, orderId, [['Order.changed.event']]))).toMatchObject({ status: 'completed' });
-  expect(await runtime.load('chosen')).toEqual({ id: 'chosen', visits: ['bare'] });
+  expect(await runtime.load('chosen')).toEqual({ id: 'chosen', visits: ['bare 1'] });
   expect(await runtime.load('wrong')).toBeNull();
   expect(chosen).toHaveBeenCalledTimes(1);
   expect(lower).not.toHaveBeenCalled();
+  expect(reads).toBe(1);
 });
 
 test.each(['indexed', 'greenfield'] as const)('%s never falls through to another selector key or its prototype', async (engine) => {

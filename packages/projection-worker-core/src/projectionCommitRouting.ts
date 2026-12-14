@@ -7,7 +7,7 @@ import type {
   ProjectionSourceCommitSnapshotLink,
   ProjectionSourceEvent
 } from '@redemeine/projection-runtime-core';
-import { JoinTurnBudget, joinMembershipKey, resolveEventHandlerKey, selectJoinCandidates } from '@redemeine/projection-runtime-core';
+import { JoinTurnBudget, joinMembershipKey, resolveEventHandler, selectJoinCandidates } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 
@@ -83,10 +83,11 @@ function findHandler<TState>(
   }[] = [definition.fromStream, ...(definition.joinStreams ?? []), ...(definition.reverseSubscribeStreams ?? [])];
   const stream = streams.find((candidate) => candidate.aggregate.aggregateType === event.aggregateType);
   if (!stream) return null;
-  const key = resolveEventHandlerKey(stream.handlers, event.type, event.aggregateType);
-  if (key === undefined) return null;
+  const match = resolveEventHandler(stream.handlers, event.type, event.aggregateType);
+  if (!match) return null;
+  const { key, handler } = match;
   const selectors = stream.candidateSelectors;
-  return { handler: stream.handlers[key]!, ...(selectors && Object.hasOwn(selectors, key) ? { selector: selectors[key] } : {}) };
+  return { handler, ...(selectors && Object.hasOwn(selectors, key) ? { selector: selectors[key] } : {}) };
 }
 
 export function routeEvent<TState>(

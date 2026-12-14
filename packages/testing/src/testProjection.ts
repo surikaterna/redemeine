@@ -1,6 +1,6 @@
 import { enablePatches, produceWithPatches, type Draft, type Patch } from 'immer';
 import type { ProjectionContext } from '@redemeine/projection';
-import { resolveEventHandlerKey } from '@redemeine/projection-runtime-core';
+import { resolveEventHandler } from '@redemeine/projection-runtime-core';
 
 export interface TestProjectionEvent {
   readonly aggregateType: string;
@@ -82,8 +82,7 @@ function findHandler<TState>(
     ? projection.fromStream
     : projection.joinStreams?.find(({ aggregate }) => aggregate.aggregateType === event.aggregateType);
   if (!stream) return null;
-  const key = resolveEventHandlerKey(stream.handlers, event.type, event.aggregateType);
-  return key === undefined ? null : stream.handlers[key] ?? null;
+  return resolveEventHandler(stream.handlers, event.type, event.aggregateType)?.handler ?? null;
 }
 
 export function testProjection<TState>(projection: TestProjectionDefinition<TState>): TestProjectionFixture<TState> {

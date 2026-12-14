@@ -5,7 +5,7 @@ import type { Checkpoint, EventBatch, ProjectionEvent, ProjectionWarning } from 
 import type { ProjectionContext, ProjectionHandler } from '@redemeine/projection';
 import type { ProjectionDefinition } from './runtimeProjectionDefinition';
 import { encodeProjectionDedupeKey } from './contracts';
-import { resolveEventHandlerKey } from './resolveEventHandlerKey';
+import { resolveEventHandler } from './resolveEventHandler';
 
 type RuntimeMode = 'catching_up' | 'ready_to_cutover' | 'live';
 
@@ -583,8 +583,7 @@ export class ProjectionDaemon<TState = unknown> {
       ? projection.fromStream
       : projection.joinStreams?.find(({ aggregate }) => aggregate.aggregateType === event.aggregateType);
     if (!stream) return null;
-    const key = resolveEventHandlerKey(stream.handlers, event.type, event.aggregateType);
-    return key === undefined ? null : stream.handlers[key] ?? null;
+    return resolveEventHandler(stream.handlers, event.type, event.aggregateType)?.handler ?? null;
   }
 
   /**

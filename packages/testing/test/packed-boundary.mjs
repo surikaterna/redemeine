@@ -53,8 +53,8 @@ test('built testing ESM applies a public structural alias without importing a pr
   const testing = await import(pathToFileURL(resolve(root, 'dist/index.js')).href);
   const require = createRequire(resolve(root, 'package.json'));
   const projection = require('@redemeine/projection');
-  assert.ok(!('resolveEventHandlerKey' in testing));
-  assert.ok(!('resolveEventHandlerKey' in projection));
+  assert.ok(!('resolveEventHandler' in testing));
+  assert.ok(!('resolveEventHandler' in projection));
   const source = { aggregateType: 'Order', pure: { eventProjectors: { 'changed.event': () => {} } } };
   const definition = projection.createProjection('orders', () => ({ count: 0 }))
     .from(source, { 'changed.event': (state) => { state.count++; } })
@@ -66,4 +66,13 @@ test('built testing ESM applies a public structural alias without importing a pr
   assert.deepEqual(testing.testProjection(definition).applyEvent(event), {
     state: { count: 1 }, patches: [{ op: 'replace', path: ['count'], value: 1 }]
   });
+  const handlers = {
+    get 'changed.event'() {
+      Reflect.deleteProperty(this, 'changed.event');
+      return definition.fromStream.handlers['changed.event'];
+    }
+  };
+  Object.setPrototypeOf(handlers, { 'changed.event': (state) => { state.count = -1; } });
+  const raw = { ...definition, fromStream: { ...definition.fromStream, handlers } };
+  assert.equal(testing.testProjection(raw).applyEvent(event).state.count, 1);
 });
