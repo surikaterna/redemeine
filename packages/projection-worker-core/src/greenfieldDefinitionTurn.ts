@@ -58,7 +58,7 @@ async function routeDefinition<T>(
   return run(routing);
 }
 
-async function executeDefinition<T>(
+export async function executeDefinition<T>(
   definition: GreenfieldDefinition<T>,
   store: ProjectionGreenfieldCommitStore,
   commit: ProjectionSourceCommit,

@@ -45,7 +45,7 @@ export async function partialOverlap(f: Fixture, control: MongoClient, mode: Mod
   await service.shutdown();
 }
 
-function identity({ command }: CommandStartedEvent) {
+export function identity({ command }: CommandStartedEvent) {
   assert(command.lsid && command.txnNumber !== undefined);
   return Buffer.from(BSON.serialize({ lsid: command.lsid, txnNumber: command.txnNumber })).toString('hex');
 }

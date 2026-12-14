@@ -5,6 +5,7 @@ import { MongoClient } from 'mongodb';
 import { benchmarkDirect, benchmarkPlain, benchmarkSailing } from './benchmark';
 import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './brokerFaults';
 import { coldSharedEngine, partialOverlap, uncertainPair } from './definitionOverlap';
+import { directCases, directOverlap, routingCases, routingFailure } from './deliveryOverlap';
 import { asymmetricLoss } from './exclusiveAdmission';
 import { fixture, modes, required } from './fixture';
 import { hostIo } from './hostIo';
@@ -55,6 +56,17 @@ async function main() {
       }
     };
     const benchmarks: Record<string, unknown> = {};
+    const experimental = process.env.GREENFIELD_DIRECT_WINDOW === '1';
+    const deliveryCases = experimental ? directCases : [];
+    const routing = experimental ? routingCases : [];
+    for (const scenario of deliveryCases) {
+      await run(`delivery_${scenario}`, (f) => directOverlap(f, mongo, scenario));
+      console.log(`Experimental delivery gate passed: ${scenario}`);
+    }
+    for (const scenario of routing) {
+      await run(`delivery_${scenario.label}`, (f) => routingFailure(f, mongo, scenario));
+      console.log(`Experimental delivery gate passed: ${scenario.label}`);
+    }
     for (const [index, mode] of modes.entries()) {
       await withWire(`indexed_recovery_${index}`, (f) => indexedRecovery(f, mode));
       console.log(`Indexed offline recovery and notification gates passed: ${mode.join('/')}`);
@@ -113,6 +125,8 @@ async function main() {
           benchmarks,
           host,
           realSemantics: [
+            ...deliveryCases.map((scenario) => `delivery:${scenario}`),
+            ...routing.map(({ label }) => `delivery:${label}`),
             'pristineStartup',
             'unsupportedRegistrations',
             'deadLetter',

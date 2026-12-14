@@ -5,6 +5,8 @@ import { connect } from 'amqplib';
 import { type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, MongoClient } from 'mongodb';
 import { acquireGreenfieldOwner, isCleanGreenfieldPause } from './greenfieldOwnerFile';
 import { LeanAmqpSession } from './leanAmqpSession';
+import { type DirectOptions, openDirect } from './leanDirectWindow';
+import { ingressLimits } from './leanIngress';
 import type { LeanProjectionRabbitWorkerOptions } from './leanRabbitContracts';
 import { LeanProjectionRabbitWorker } from './leanRabbitWorker';
 
@@ -201,6 +203,33 @@ function openMongo(uri: string, observers: GreenfieldMongoObservers | undefined)
   return client;
 }
 
+function deliveryOptions(
+  coordinator: ReturnType<typeof createGreenfieldProjectionCommitCoordinator>,
+  store: MongoGreenfieldProjectionStore,
+  definitions: readonly { definition: { name: string }; generation: string }[]
+): DirectOptions {
+  const { prepareDirect } = coordinator;
+  if (!prepareDirect) return {};
+  const scopes = definitions.map(({ definition, generation }) => ({
+    projectionName: definition.name,
+    projectionGeneration: generation,
+    progressPlacement: 'in_document' as const
+  }));
+  return {
+    async [openDirect]() {
+      const sibling = await store.existingDirectContext(scopes);
+      if (!sibling) return undefined;
+      return {
+        unresolved: () => store.unresolved,
+        prepare(commit, slot) {
+          const prepared = prepareDirect(commit);
+          return { keys: prepared.keys, attempt: () => prepared.process(slot === 0 ? store : sibling) };
+        }
+      };
+    }
+  };
+}
+
 /** Compose the greenfield path without opening a network connection or issuing a Mongo command. */
 export async function openGreenfieldProjectionService<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionServiceOptions<TStates>
@@ -236,7 +265,10 @@ export async function openGreenfieldProjectionService<const TStates extends read
       }))
     });
     const coordinator = createGreenfieldProjectionCommitCoordinator({ definitions, store, definitionWidth });
-    const worker = new LeanProjectionRabbitWorker({ ...rabbit, coordinator });
+    const parallel = ingressLimits(rabbit).deliveryWidth === 2;
+    if (parallel && definitionWidth !== 1) throw new Error('Greenfield execution is limited to two contexts.');
+    const direct = parallel ? deliveryOptions(coordinator, store, definitions) : {};
+    const worker = new LeanProjectionRabbitWorker({ ...rabbit, ...direct, coordinator });
     epoch = await acquireGreenfieldOwner(ownerDirectory);
     await worker.resume(async ({ kind }) => kind === 'ownership_unconfirmed', epoch.inheritedPause);
     return new Service(rabbitUrl, observeRabbitLoss, worker, store, client, epoch.release);

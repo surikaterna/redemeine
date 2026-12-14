@@ -7,6 +7,7 @@ import {
 import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
 import type { ProjectionCommitDispatch, ProjectionCommitDispatchOutcome, ProjectionDispatchDefinitionResult } from './commitDispatchContracts';
 import { reserveDefinition } from './greenfieldDefinitionTurn';
+import { directPreparation } from './greenfieldDirectDelivery';
 import { type DefinitionOutcome, GreenfieldReservations } from './greenfieldReservations';
 import { type GreenfieldDefinition, normalizeGreenfieldRegistry } from './greenfieldRouting';
 
@@ -88,7 +89,7 @@ async function runBatch(group: Turn[], reservations: GreenfieldReservations, com
  */
 export function createGreenfieldProjectionCommitCoordinator<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionCommitCoordinatorOptions<TStates>
-): ProjectionCommitDispatch {
+): ProjectionCommitDispatch & { readonly prepareDirect: ReturnType<typeof directPreparation> } {
   // Erase state types only after checking each input; one definition never consumes another's state.
   const { store } = options;
   const reservations = new GreenfieldReservations();
@@ -98,6 +99,7 @@ export function createGreenfieldProjectionCommitCoordinator<const TStates extend
   );
   const groups = batches(registry, store, options.definitionWidth);
   return {
+    prepareDirect: options.definitionWidth === 2 ? undefined : directPreparation(registry),
     async process(input): Promise<ProjectionCommitDispatchOutcome> {
       const validated = validateProjectionGreenfieldSourceCommit(input);
       const keys = validated.valid ? ['host', `source:${validated.value.streamId}`] : ['host'];

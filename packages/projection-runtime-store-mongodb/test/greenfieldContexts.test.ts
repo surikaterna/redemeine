@@ -29,6 +29,29 @@ afterEach(() => {
 });
 afterAll(() => client.close());
 
+test('only proven existing unconstrained collections qualify across the entire direct registry', async () => {
+  const sessions = jest.spyOn(client, 'startSession');
+  const store = new MongoGreenfieldProjectionStore({
+    client,
+    database: 'contexts',
+    projections: [left, right].map((scope) => ({ ...scope, viewCollection: scope.projectionName, directOnly: true }))
+  });
+  const options = jest.spyOn(Collection.prototype, 'options').mockResolvedValue({});
+  const indexes = jest.spyOn(Collection.prototype, 'indexes').mockResolvedValue([{ name: '_id_', key: { _id: 1 } }]);
+  options.mockResolvedValueOnce({}).mockRejectedValueOnce(Error('missing second view'));
+  expect(await store.existingDirectContext([left, right])).toBeUndefined();
+  options.mockResolvedValueOnce({ collation: { locale: 'en' } });
+  expect(await store.existingDirectContext([left])).toBeUndefined();
+  indexes.mockResolvedValueOnce([{ name: '_id_' }, { name: 'unique', unique: true }]);
+  expect(await store.existingDirectContext([left])).toBeUndefined();
+  expect(await store.existingDirectContext([{ ...left, progressPlacement: 'own_record' }])).toBeUndefined();
+  expect(sessions).toHaveBeenCalledTimes(1);
+  expect(await store.existingDirectContext([left, right])).toBeDefined();
+  expect(await store.existingDirectContext([left, right])).toBeDefined();
+  expect(sessions).toHaveBeenCalledTimes(2);
+  await store.close();
+});
+
 function owner() {
   const sessions = jest.spyOn(client, 'startSession');
   const store = new MongoGreenfieldProjectionStore({

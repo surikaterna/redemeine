@@ -32,8 +32,10 @@ docker run --detach --name "$MONGO" --network host "$MONGO_IMAGE" bash -ec '
   done
   exec tail -f /dev/null
 ' -- "$MONGO_PORT" >/dev/null
+rabbit_limits=''
+if [[ "${GREENFIELD_DIRECT_WINDOW:-0}" == 1 ]]; then rabbit_limits=' max_message_size 65536'; fi
 docker run --detach --name "$RABBIT" --publish "127.0.0.1:$RABBIT_PORT:5672" \
-  -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 -rabbit quorum_relaxed_checks_on_redeclaration false' rabbitmq:4.1.4-alpine >/dev/null
+  -e "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 -rabbit quorum_relaxed_checks_on_redeclaration false$rabbit_limits" rabbitmq:4.1.4-alpine >/dev/null
 
 for i in $(seq 1 60); do
   if docker exec "$MONGO" mongosh --port "$((MONGO_PORT + 2))" --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1 \
@@ -44,6 +46,9 @@ done
 rabbitctl=(docker exec --user rabbitmq "$RABBIT" rabbitmqctl --quiet)
 "${rabbitctl[@]}" await_startup --timeout 45
 bash ../../scripts/check-greenfield-rabbit-provisioning.sh "${rabbitctl[@]}"
+if [[ -n "$rabbit_limits" ]]; then
+  [[ $("${rabbitctl[@]}" eval 'application:get_env(rabbit, max_message_size).') == '{ok,65536}' ]]
+fi
 docker exec "$MONGO" mongosh --port "$MONGO_PORT" --quiet --eval \
   "rs.initiate({_id:'greenfield',members:[
     {_id:0,host:'127.0.0.1:${MONGO_PORT}'},
