@@ -11,7 +11,8 @@ function isCapturedCommit(input: unknown): input is ProjectionSourceCommit {
 function validateIdentities(commit: ProjectionSourceCommit): readonly string[] {
   const issues: string[] = [];
   const eventIds = new Set<string>();
-  for (const [index, event] of commit.events.entries()) {
+  for (let index = 0; index < commit.events.length; index++) {
+    const event = commit.events[index]!;
     if (eventIds.has(event.eventId)) issues.push(`events[${index}].eventId (duplicate)`);
     eventIds.add(event.eventId);
     for (const key of ['aggregateType', 'aggregateId', 'type'] as const) {

@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { expect, jest, test } from '@jest/globals';
 import { createProjection, joinInitializer } from '@redemeine/projection';
 import {
@@ -16,6 +17,22 @@ const primary = { aggregateType: 'Order', initialState: {}, pure: { eventProject
 const related = { aggregateType: 'Shipment', initialState: { count: 0 }, pure: { eventProjectors: {} } };
 const binding = joinInitializer(related, { from: 'snapshot' });
 const request = { sourceId: SOURCE, afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 16_384 };
+
+function foreignArrays() {
+  const get = jest.fn(() => {
+    throw new Error('Provider array getter must not run');
+  });
+  const dense = runInNewContext(
+    `
+    for (const key of ['at', 'every', 'map', 'entries', Symbol.iterator]) {
+      Object.defineProperty(Array.prototype, key, { get });
+    }
+    value => [value];
+  `,
+    { get }
+  ) as <T>(value: T) => [T];
+  return { dense, get };
+}
 
 function assertImmutable(event: ProjectionEvent): void {
   expect(Reflect.set(event, 'type', 'changed')).toBe(false);
@@ -88,7 +105,9 @@ function seededFixture(strategy: 'in_document' | 'own_record') {
 test.each(['in_document', 'own_record'] as const)('depth 4000 reaches the initializer live and during offline recovery (%s)', async (strategy) => {
   const live = seededFixture(strategy);
   const offline = seededFixture(strategy);
-  const normalizedCommit = normalized(0);
+  const normalizedInput = normalized(0);
+  const { dense, get } = foreignArrays();
+  const normalizedCommit = { ...normalizedInput, events: dense(normalizedInput.events[0]) };
   const shared = { nested: JSON.parse(nestedWire) as ProjectionJsonValue };
   normalizedCommit.events[0].payload = shared;
   normalizedCommit.events[0].metadata = { alias: shared };
@@ -97,7 +116,7 @@ test.each(['in_document', 'own_record'] as const)('depth 4000 reaches the initia
   const message = { content, properties: { messageId: body.id }, fields: { deliveryTag: 1, redelivered: false } };
   offline.readCompleteRange.mockResolvedValueOnce({
     status: 'complete',
-    commits: [{ commit: normalizedCommit, encodedByteLength: content.length }],
+    commits: dense({ commit: normalizedCommit, encodedByteLength: content.length }),
     hasMore: false,
     continuationAfterSequence: 0,
     encodedByteLength: content.length
@@ -114,6 +133,7 @@ test.each(['in_document', 'own_record'] as const)('depth 4000 reaches the initia
   expect(offline.channel.consume).not.toHaveBeenCalled();
   expect(offline.channel.ack).not.toHaveBeenCalled();
   expect(offline.commits[0]).toBe(normalizedCommit);
+  expect(get).not.toHaveBeenCalled();
   expect(offline.initialized.mock.calls[0]?.[0].metadata?.alias).toBe(shared);
   for (const f of [live, offline]) {
     expect(f.readOne).toHaveBeenCalledTimes(1);

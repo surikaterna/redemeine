@@ -45,6 +45,16 @@ function dataKeys(source: object, array: boolean): (string | symbol)[] | undefin
   return keys;
 }
 
+function hasNonJsonSlots(source: object): boolean {
+  // Changing an exotic's prototype does not remove its slots. Native brand
+  // checks do not read user properties, unlike Object.prototype.toString.
+  return types.isArrayBufferView(source) || types.isAnyArrayBuffer(source) || types.isDate(source) ||
+    types.isMap(source) || types.isSet(source) || types.isWeakMap(source) || types.isWeakSet(source) ||
+    types.isRegExp(source) || types.isBoxedPrimitive(source) || types.isPromise(source) ||
+    types.isArgumentsObject(source) || types.isNativeError(source) || types.isGeneratorObject(source) ||
+    types.isMapIterator(source) || types.isSetIterator(source) || types.isExternal(source) || types.isModuleNamespaceObject(source);
+}
+
 function dataField(source: object, key: string | symbol, array: boolean, index: number): PropertyDescriptor | undefined {
   if (typeof key !== 'string' || (array && key !== String(index))) return undefined;
   const field = Object.getOwnPropertyDescriptor(source, key);
@@ -59,6 +69,7 @@ export function isOwnedProjectionJson(value: unknown): value is ProjectionJsonVa
 function jsonMembers(source: object): unknown[] | undefined {
   if (types.isProxy(source)) return undefined;
   const array = Array.isArray(source);
+  if (!array && hasNonJsonSlots(source)) return undefined;
   const keys = dataKeys(source, array);
   if (!keys) return undefined;
   const children: unknown[] = [];

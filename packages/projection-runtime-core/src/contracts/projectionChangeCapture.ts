@@ -1,6 +1,7 @@
 import { types } from 'node:util';
 import { enablePatches, Immer, type Draft } from 'immer';
 import type { JoinSeedProvenance } from '@redemeine/projection';
+import { isOwnedProjectionJson } from './captureProjectionJson';
 import { freezeJoinSeedEdges, snapshotJoinSeedHistory } from './joinSeedProvenance';
 import { formatProjectionChangePointer } from './projectionChangePatch';
 import type { ProjectionChangePatchOperation, ProjectionChangeTransition } from './projectionChanges';
@@ -212,10 +213,9 @@ export function sealProjectionCaptureRequest<T>(request: CommitProjectionSourceC
         return Object.freeze({ ...target, transitions });
       })
     );
-  const events = Object.freeze(request.commit.events.map((event) => Object.freeze({ ...event })));
   const sealed = Object.freeze({
     ...rest,
-    commit: Object.freeze({ ...request.commit, events: events as unknown as typeof request.commit.events }),
+    commit: sealSourceCommit(request.commit),
     finalDocuments: Object.freeze(
       request.finalDocuments.map((document) =>
         Object.freeze({
@@ -241,6 +241,12 @@ export function sealProjectionCaptureRequest<T>(request: CommitProjectionSourceC
   sealedRequests.add(sealed);
   if (sealedWrites && (targets || additionalWrites === undefined)) sealedSeedWrites.add(sealed);
   return sealed;
+}
+
+function sealSourceCommit(commit: CommitProjectionSourceCommitRequest['commit']): CommitProjectionSourceCommitRequest['commit'] {
+  if (isOwnedProjectionJson(commit)) return commit;
+  const events = Object.freeze(Array.from({ length: commit.events.length }, (_, index) => Object.freeze({ ...commit.events[index]! })));
+  return Object.freeze({ ...commit, events: events as unknown as typeof commit.events });
 }
 
 /** Only sealed containers of authentic, immutable captures can skip the raw history snapshot. */

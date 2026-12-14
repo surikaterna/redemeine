@@ -101,9 +101,11 @@ function decode(
 
 export function hasLeanCommitIdentities(commit: ProjectionSourceCommit): boolean {
   const seen = new Set<string>();
-  return commit.events.every((event) => {
+  for (let index = 0; index < commit.events.length; index++) {
+    const event = commit.events[index]!;
     if (seen.has(event.eventId) || !Number.isSafeInteger(event.streamVersion)) return false;
     seen.add(event.eventId);
-    return [event.aggregateId, event.aggregateType, event.type].every((identity) => !/\p{Surrogate}/u.test(identity));
-  });
+    if ([event.aggregateId, event.aggregateType, event.type].some((identity) => /\p{Surrogate}/u.test(identity))) return false;
+  }
+  return true;
 }

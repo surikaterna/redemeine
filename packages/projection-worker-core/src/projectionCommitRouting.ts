@@ -68,14 +68,16 @@ export function planSetRouting<TState>(
   const budget = new JoinTurnBudget();
   const rawSelectorBudget = new JoinTurnBudget();
   const seeded = Boolean(definition.joinInitializers?.length);
-  return events.map((source) => {
+  return Array.from({ length: events.length }, (_, index) => {
+    const source = events[index]!;
     const event = seeded ? ownedCallbackEvent(source) : sourceEventToProjectionEvent(source);
     const match = findHandler(definition, event);
     if (!match) return null;
+    const { selector } = match;
     const joined = event.aggregateType !== definition.fromStream.aggregate.aggregateType;
     const initialTargets = !joined ? identityTargets(definition, event)
-      : seeded ? normalizeJoinCandidateResult(match.selector?.(event), rawSelectorBudget)
-      : selectJoinCandidates(event, match.selector, rawSelectorBudget);
+      : seeded ? normalizeJoinCandidateResult(selector?.(event), rawSelectorBudget)
+      : selectJoinCandidates(event, selector, rawSelectorBudget);
     for (const id of initialTargets) budget.add(id);
     return { event, handler: match.handler, initialTargets, ...(joined ? { membershipKey: joinMembershipKey(event.aggregateType, event.aggregateId) } : {}) };
   });
@@ -142,7 +144,8 @@ export function routingLinkRequests<TState>(
 ): readonly { aggregateType: string; aggregateId: string }[] {
   const fromType = definition.fromStream.aggregate.aggregateType;
   const keys = new Map<string, { aggregateType: string; aggregateId: string }>();
-  for (const event of events) {
+  for (let index = 0; index < events.length; index++) {
+    const event = events[index]!;
     if (event.aggregateType === fromType || !findHandler(definition, sourceEventToProjectionEvent(event))) continue;
     const key = definition.joinMembership ? joinMembershipKey(event.aggregateType, event.aggregateId) : `${event.aggregateType}\u0000${event.aggregateId}`;
     keys.set(key, { aggregateType: event.aggregateType, aggregateId: event.aggregateId });

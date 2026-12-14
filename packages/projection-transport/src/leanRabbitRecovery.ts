@@ -87,7 +87,12 @@ function captureRecoveryCommits(
     || !Array.isArray(result.commits) || result.commits.length !== count || result.encodedByteLength > request.maxBytes) {
     return undefined;
   }
-  if (!validateCompleteCommitRange(request, result).valid
-    || !result.commits.every(({ commit }) => hasLeanCommitIdentities(commit))) return undefined;
-  return result.commits.map(({ commit }) => commit);
+  if (!validateCompleteCommitRange(request, result).valid) return undefined;
+  const commits: ProjectionSourceCommit[] = [];
+  for (let index = 0; index < result.commits.length; index++) {
+    const { commit } = result.commits[index]!;
+    if (!hasLeanCommitIdentities(commit)) return undefined;
+    commits.push(commit);
+  }
+  return commits;
 }

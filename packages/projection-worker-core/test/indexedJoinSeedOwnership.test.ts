@@ -24,7 +24,10 @@ function indexedFixture(source: string, compatibility: boolean) {
   const initialized = jest.fn(registration.initialize);
   const stream = definition.joinStreams![0]!;
   const visit = jest.fn((_event: ProjectionEvent) => {});
-  const selector = jest.fn((_event: ProjectionEvent) => ['A', 'B']);
+  const selector = jest.fn(function (this: unknown, _event: ProjectionEvent) {
+    if (this !== undefined) throw new Error('Selector must be detached');
+    return ['A', 'B'];
+  });
   const runtime = fixtureRuntime(backend, {
     reader,
     definition: {
@@ -65,6 +68,7 @@ test.each([false, true])('indexed seed reuses the transferred event for discover
   expect(visit.mock.calls.length).toBeGreaterThan(2);
   expect(visit.mock.calls.every(([event]) => event === callback)).toBe(true);
   expect(selector.mock.lastCall?.[0]).toBe(callback);
+  expect(selector.mock.contexts).toEqual([undefined]);
   expect(callback?.payload).toBe(input.events[0].payload);
   expect(callback?.metadata?.alias).toBe(nested);
   expect(Reflect.set(input.events[0], 'type', 'changed')).toBe(false);

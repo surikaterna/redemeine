@@ -178,7 +178,8 @@ export function planGreenfieldRouting<T>(
     progressPlacement: registration.progressPlacement
   };
   const routes: GreenfieldRoute<T>[] = [];
-  for (const event of commit.events) {
+  for (let index = 0; index < commit.events.length; index++) {
+    const event = commit.events[index]!;
     const route = planGreenfieldEvent(registration, event, budget, request, memberships);
     if (!route) continue;
     for (const id of route.candidates) {

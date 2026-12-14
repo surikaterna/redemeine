@@ -186,7 +186,7 @@ async function readGap<TState>(
       const reason = `Complete commit gap unavailable: ${validation.issues.join(',')}`;
       return { status: 'failed', outcome: failureOutcome(reason, [], []) };
     }
-    recovered.push(...range.commits.map((entry) => entry.commit));
+    for (let index = 0; index < range.commits.length; index++) recovered.push(range.commits[index]!.commit);
     after = range.continuationAfterSequence;
   }
   if ((after ?? -1) < commit.commitSequence - 1) {

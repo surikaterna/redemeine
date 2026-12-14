@@ -261,7 +261,8 @@ function applyEvents<TState>(
   reduction: ReductionState<TState>,
   sourceKey: ProjectionUuidBase64Url22
 ): void {
-  for (const [index, sourceEvent] of commit.events.entries()) {
+  for (let index = 0; index < commit.events.length; index++) {
+    const sourceEvent = commit.events[index]!;
     const entry = reduction.setEvents?.[index];
     const routed = reduction.memberships
       ? entry && routeStagedSetEvent(entry, reduction.memberships.rows)
@@ -381,7 +382,7 @@ function allResolvedTargetsDeduplicated<TState>(
   return (
     definition.deduplication.strategy === 'in_document' &&
     reduction.touched.size === 0 &&
-    commit.events.some((event) => routeEvent(definition, event, reduction.links)?.targetIds.length)
+    Array.prototype.some.call(commit.events, (event: ProjectionSourceEvent) => routeEvent(definition, event, reduction.links)?.targetIds.length)
   );
 }
 

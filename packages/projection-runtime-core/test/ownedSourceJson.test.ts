@@ -42,3 +42,25 @@ test('rejects cycles, sparse arrays, non-JSON values and proxies without trigger
   }
   expect(trap).not.toHaveBeenCalled();
 });
+
+test.each([new Date(0), new Uint8Array([5]), new Map(), new Set()])('does not certify or partially freeze a graph with a re-prototyped %p', (exotic) => {
+  const child = { count: 1 };
+  const disguised = Object.setPrototypeOf(exotic, Object.prototype);
+  // The sibling would freeze first if discovery were not a separate phase.
+  const input = { disguised, child };
+  expect(ownProjectionJson(input)).toBe(false);
+  expect(isOwnedProjectionJson(disguised)).toBe(false);
+  expect(Object.isFrozen(disguised)).toBe(false);
+  expect(Object.isFrozen(child)).toBe(false);
+  expect(Object.isFrozen(input)).toBe(false);
+});
+
+test('rejects dense array subclasses without trying inherited behavior', () => {
+  const get = jest.fn(() => 'custom');
+  class CustomArray extends Array<number> {}
+  Object.defineProperty(CustomArray.prototype, 'map', { get });
+  const custom = CustomArray.of(1, 2);
+  expect(ownProjectionJson({ custom })).toBe(false);
+  expect(get).not.toHaveBeenCalled();
+  expect(Object.isFrozen(custom)).toBe(false);
+});
