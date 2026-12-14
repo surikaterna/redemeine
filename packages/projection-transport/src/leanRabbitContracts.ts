@@ -1,5 +1,5 @@
 import type { ProjectionCompleteCommitRangeReader, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
-import type { ProjectionRabbitChannel, RabbitSettlementEvent } from './rabbitWorker';
+import type { ProjectionRabbitChannel, RabbitDelivery, RabbitSettlementEvent } from './rabbitWorker';
 
 /** Structural seam with the lean coordinator. Only completed authorizes ACK. */
 export type LeanProjectionDispatchOutcome =
@@ -11,8 +11,20 @@ export interface LeanProjectionDispatch {
   process(commit: ProjectionSourceCommit): Promise<LeanProjectionDispatchOutcome>;
 }
 
-/** The worker owns this dedicated consumer channel; closing it requeues unadmitted deliveries. */
-export interface LeanProjectionRabbitChannel extends Omit<ProjectionRabbitChannel, 'checkQueue' | 'cancel'> {
+/** The worker owns this dedicated channel; close it (not cancel) to requeue unadmitted deliveries. */
+export interface LeanProjectionRabbitChannel extends Omit<ProjectionRabbitChannel, 'checkQueue' | 'cancel' | 'assertQueue' | 'consume'> {
+  assertQueue(
+    queue: string,
+    options: {
+      durable: true;
+      exclusive: false;
+      autoDelete: false;
+      arguments: { readonly 'x-queue-type': 'classic' };
+      deadLetterExchange: string;
+      deadLetterRoutingKey?: string;
+    }
+  ): Promise<unknown>;
+  consume(queue: string, handler: (message: RabbitDelivery | null) => void, options: { noAck: false; exclusive: true }): Promise<{ consumerTag: string }>;
   close(): Promise<void>;
   once(event: 'close', listener: () => void): unknown;
   removeListener(event: 'close', listener: () => void): unknown;
@@ -39,6 +51,7 @@ export interface LeanRabbitLoss {
 }
 
 export interface LeanProjectionRabbitWorkerOptions {
+  /** Dedicated nonpriority classic ingress; the broker must enforce strict queue-type equivalence. */
   readonly queue: string;
   readonly partitionId: string;
   readonly deadLetterExchange: string;

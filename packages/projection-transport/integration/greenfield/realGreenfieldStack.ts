@@ -4,10 +4,12 @@ import { connect } from 'amqplib';
 import { MongoClient } from 'mongodb';
 import { benchmarkDirect, benchmarkPlain, benchmarkSailing } from './benchmark';
 import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './brokerFaults';
+import { asymmetricLoss } from './exclusiveAdmission';
 import { fixture, modes, required } from './fixture';
 import { hostIo } from './hostIo';
 import { latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
+import { refusesQueue, unsupportedQueues } from './queueTopology';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
 import { unsupportedRegistrations } from './registration';
@@ -51,6 +53,14 @@ async function main() {
       }
     };
     const benchmarks: Record<string, unknown> = {};
+    for (const [index, mode] of modes.entries()) {
+      await run(`asymmetric_same_${index}`, (f) => asymmetricLoss(f, mode, false));
+      await run(`asymmetric_handoff_${index}`, (f) => asymmetricLoss(f, mode, true));
+    }
+    for (const [name, topology] of Object.entries(unsupportedQueues)) {
+      await run(`queue_${name}`, (f) => refusesQueue(f, topology));
+      console.log(`Unsupported queue rejected: ${name}`);
+    }
     await run('startup', pristineStartup);
     await withWire('unsupported_registration', unsupportedRegistrations);
     const host = await run('host', hostIo);
@@ -86,7 +96,7 @@ async function main() {
       required('GREENFIELD_RECEIPT'),
       `${JSON.stringify(
         {
-          bead: 'redemeine-50t2.19',
+          bead: 'redemeine-50t2.20',
           pr: 183,
           revision: required('GREENFIELD_REVISION'),
           dirty: required('GREENFIELD_DIRTY') !== 'false',
@@ -99,6 +109,9 @@ async function main() {
             'pristineStartup',
             'unsupportedRegistrations',
             'deadLetter',
+            'asymmetricLossSameOwner',
+            'asymmetricLossCleanSuccessor',
+            ...Object.keys(unsupportedQueues).map((name) => `rejectQueue:${name}`),
             'mixedTargetRoutes',
             'p2AndOwnerRollback',
             'lostAck',

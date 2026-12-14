@@ -217,13 +217,17 @@ export class LeanProjectionRabbitWorker {
     await channel.assertExchange(deadLetterExchange, 'direct', { durable: true, arguments: {} });
     await channel.assertQueue(queue, {
       durable: true,
+      exclusive: false,
+      autoDelete: false,
+      arguments: { 'x-queue-type': 'classic' },
       deadLetterExchange,
       ...(deadLetterRoutingKey !== undefined ? { deadLetterRoutingKey } : {})
     });
     await channel.prefetch(1);
     if (this.stopping || session.closed) throw new Error('Rabbit session stopped before consume.');
     session.accepting = true;
-    await channel.consume(queue, (message) => this.onDelivery(session, message), { noAck: false });
+    // The local close event cannot prove the broker has requeued the prior consumer's unacked turn.
+    await channel.consume(queue, (message) => this.onDelivery(session, message), { noAck: false, exclusive: true });
     if (session.closed) throw new Error('Rabbit session closed during consume.');
   }
 

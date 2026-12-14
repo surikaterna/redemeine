@@ -33,7 +33,7 @@ docker run --detach --name "$MONGO" --network host "$MONGO_IMAGE" bash -ec '
   exec tail -f /dev/null
 ' -- "$MONGO_PORT" >/dev/null
 docker run --detach --name "$RABBIT" --publish "127.0.0.1:$RABBIT_PORT:5672" \
-  -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2' rabbitmq:4.1.4-alpine >/dev/null
+  -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 -rabbit quorum_relaxed_checks_on_redeclaration false' rabbitmq:4.1.4-alpine >/dev/null
 
 for i in $(seq 1 60); do
   if docker exec "$MONGO" mongosh --port "$((MONGO_PORT + 2))" --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1 \
@@ -41,6 +41,7 @@ for i in $(seq 1 60); do
   if [[ "$i" == 60 ]]; then echo 'Real stack failed to start' >&2; exit 1; fi
   sleep 1
 done
+bash ../../scripts/check-greenfield-rabbit-provisioning.sh docker exec "$RABBIT" rabbitmqctl --quiet
 docker exec "$MONGO" mongosh --port "$MONGO_PORT" --quiet --eval \
   "rs.initiate({_id:'greenfield',members:[
     {_id:0,host:'127.0.0.1:${MONGO_PORT}'},
