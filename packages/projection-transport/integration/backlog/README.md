@@ -21,7 +21,7 @@ All messages are synthetic, persistent, one event per commit. The publisher
 honors backpressure, waits for confirms and checks the **entire** ready count
 with zero consumers before consumption. No timed publishing, source insertion,
 or per-message oracle queries. One durable classic queue, default prefetch one, one
-in-flight delivery, one definition (no parallel definition work), inline progress,
+in-flight delivery at that default, one definition (no parallel definition work), inline progress,
 history off, 16 KiB message limit. These are separate settings, not a concurrency sweep.
 
 | Case | Work and durable check |
@@ -34,16 +34,16 @@ history off, 16 KiB message limit. These are separate settings, not a concurrenc
 
 Greenfield compares majority-read states, revisions, all inline source positions,
 membership and absence of history against a serial fold including warmups.
-Indexed uses the existing direct durable assertions and majority reads. The hot
+Indexed verifies direct durable outcomes with majority reads. The hot
 pair compares business work, not identical bytes or guarantees: envelope names,
 state schema, source validation and coverage differ. Do not extrapolate to joins.
 
 Each JSON line reports nearest-rank percentiles in ms. Throughput divides measured
-ACKs by wall time from the final warmup ACK call to the final measured ACK call
+greenfield ACKs by wall time from the final warmup ACK call to the final measured ACK call
 (monotonic clock). Inter-ACK intervals include dispatch gaps. Receive-to-ACK
 starts at worker delivery entry (indexed: channel adapter callback), ends just
 before the local ACK call, and excludes queue residence and broker confirmation.
-Separately require contiguous fresh ACKs, matching AMQP basic.ack frame count,
+Separately require fresh contiguous delivery tags and one ACK each, matching AMQP basic.ack frame count,
 zero ready/dead messages and no consumer after shutdown. Not an ACK durability proof.
 
 `mongoOpMsg` totals actual uncompressed request/reply frame bytes by command on
@@ -66,11 +66,11 @@ BACKLOG_CREDITS='1 2 10 25 50' BACKLOG_COUNT=1000 \
 ```
 
 `credit` runs the fault matrix once, at all five settings. Other cases run once
-per listed credit (indexed accepts only 1). The source-only symbol used here is
-not exported by either package entry point. Production stays at **1**. Neither
+per listed credit. The source-only symbol used here is
+not exported by either package entry point. Greenfield production stays at **1**. For greenfield, neither
 delivery nor definition execution width changes. `queueWaitMs` measures raw
 callback to head start; `turnMs` includes decode through the local settlement
-call. `ackToStartMs` includes telemetry. Indexed has no distinct head timestamp
+call. `ackToStartMs` includes telemetry. Indexed omits head-only metrics
 and uses callback entry. Session raw peaks include warmups; external and
 array-buffer samples overlap and must not be added together.
 
@@ -93,3 +93,38 @@ head can be admitted before socket loss is observable. Replay checks exact IDs,
 redelivery flags and channel-local tags. This is scoped to the pinned, strictly
 declared nonpriority classic broker with one ordered producer and no other
 readers, expiry, overflow or queue recreation, not a general requeue guarantee.
+
+## Indexed prefetch sweep (redemeine-50t2.37)
+
+```sh
+BACKLOG_CREDITS='1 2 10 25 50' BACKLOG_COUNT=500 \
+  bash packages/projection-transport/integration/backlog/run.sh indexed-disjoint indexed
+```
+
+`indexed-disjoint` rotates over 50 registered Order streams with 50 separate
+existing targets. `indexed` keeps one hot stream. Both run the #182 worker with
+indexed trust, real source range index, baseline per source, bootstrap and
+notification validation. Only periodic polling is off. The multi-source case
+uses a fresh transport collection and recomputed immutable manifest. Majority
+reads check all target states, revisions, inline markers, sentinel, coverage of
+every advanced source and absence of separate progress, memberships and history.
+The 20 warmups touch only the first 20 disjoint lanes; first advances of the
+others are measured. High hot credit may induce extra gap work or failures;
+any non-ACK fails the run. Do not infer one coordinator write per delivery.
+
+Unlike the serial greenfield controls, indexed preloads **two** batches on one
+channel. After warmup ACKs it cancels that consumer, inserts measured source
+rows and confirms a fresh backlog before consuming again. `ready` sums the two
+checked depths. Indexed elapsed time and the first inter-ACK sample start at
+first measured callback, excluding republish and consumer setup. Physical Mongo
+bytes are totals over this drained window, not assigned to individual messages:
+pending request IDs survive intervening ACKs; missing replies at drain fail.
+
+`queue.credit` is requested Rabbit prefetch. Indexed `queue.deliveryConcurrency`
+and `peakActiveDeliveries` report measured peak outstanding callbacks through
+local ACK, including source reads and waits, **not** simultaneous writes or CPU
+parallelism. `definitionConcurrency` is per delivery. `ackTagDescents` counts
+adjacent decreases in measured ACK tags. Every delivery must still be fresh,
+match its preloaded ID and tag, and be ACKed once. Session raw peaks include
+warmup. These local runs share host resources; compare repeated trials before
+drawing throughput or latency conclusions.
