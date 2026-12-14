@@ -5,4 +5,4 @@ export {
   type GreenfieldProjectionServiceOptions,
   openGreenfieldProjectionService
 } from './greenfieldProjectionService';
-export type { LeanProjectionRabbitPause, LeanRabbitDeliveryTiming } from './leanRabbitContracts';
+export type { LeanProjectionRabbitPause, LeanRabbitDeliveryTiming, LeanRabbitLoss } from './leanRabbitContracts';

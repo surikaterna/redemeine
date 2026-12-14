@@ -33,6 +33,10 @@ export interface LeanRabbitDeliveryTiming {
   readonly redelivered: boolean;
 }
 
+export interface LeanRabbitLoss {
+  readonly kind: 'rabbit_lost';
+}
+
 export interface LeanProjectionRabbitWorkerOptions {
   readonly queue: string;
   readonly partitionId: string;
@@ -45,8 +49,12 @@ export interface LeanProjectionRabbitWorkerOptions {
   readonly coordinator: LeanProjectionDispatch;
   /** Must be scoped to partitionId; the normalized source envelope has no partition field. */
   readonly recoveryReader?: ProjectionCompleteCommitRangeReader;
+  /** Bounds only waiting for the read-only reader. Defaults to 30000 ms. */
+  readonly recoveryReadTimeoutMs?: number;
   readonly observeSettlement?: (event: RabbitSettlementEvent) => void | Promise<void>;
   readonly observeDeliveryTiming?: (timing: LeanRabbitDeliveryTiming) => void | Promise<void>;
   readonly observePause?: (pause: LeanProjectionRabbitPause) => void | Promise<void>;
+  /** Unexpected channel or connection close, once per session; not a settlement or reconnect instruction. */
+  readonly observeRabbitLoss?: (event: LeanRabbitLoss) => void | Promise<void>;
   readonly onConsumerCancelled?: () => void | Promise<void>;
 }
