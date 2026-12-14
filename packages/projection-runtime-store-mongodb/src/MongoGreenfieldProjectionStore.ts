@@ -1,7 +1,6 @@
 import type {
   ProjectionGreenfieldCommitPlan,
   ProjectionGreenfieldCommitStore,
-  ProjectionGreenfieldScope,
   ProjectionGreenfieldSnapshot,
   ProjectionGreenfieldSnapshotRequest
 } from '@redemeine/projection-runtime-core';
@@ -10,6 +9,8 @@ import { ExecutionContext, type ExecutionOwner, type MongoGreenfieldCommitResolu
 import { type MongoGreenfieldProjectionStoreOptions, registerNamespaces } from './greenfield/namespaces';
 
 export type { MongoGreenfieldCommitResolution };
+
+type ExecutionScope = Pick<ProjectionGreenfieldSnapshotRequest, 'projectionName' | 'projectionGeneration' | 'progressPlacement'>;
 
 /** One owner, up to two exclusive causal sessions. Client/process loss must remain fail-stop. */
 export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommitStore {
@@ -36,11 +37,13 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
     return new ExecutionContext(this.client.startSession({ causalConsistency: true }), this.timeoutMS, this.namespace, this.owner);
   }
 
-  /** Views are exclusive at registration; engine keys include the complete generation scope. */
-  independentContext(left: ProjectionGreenfieldScope, right: ProjectionGreenfieldScope): ProjectionGreenfieldCommitStore | undefined {
+  /** Views are exclusive at registration. Even disjoint keys can race implicit collection creation. */
+  independentContext(left: ExecutionScope, right: ExecutionScope): ProjectionGreenfieldCommitStore | undefined {
     const a = this.namespace(left);
     const b = this.namespace(right);
     if (a === b || (a.changes && a.changes.collectionName === b.changes?.collectionName)) return undefined;
+    const usesEngine = !a.directOnly || left.progressPlacement !== 'in_document';
+    if (usesEngine && (!b.directOnly || right.progressPlacement !== 'in_document')) return undefined;
     if (this.closed || this.owner.failure()) throw new Error('Greenfield Mongo owner is closed or unresolved.');
     const context = (this.secondary ??= this.context());
     return {

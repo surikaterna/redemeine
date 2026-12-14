@@ -4,7 +4,7 @@ import { connect } from 'amqplib';
 import { MongoClient } from 'mongodb';
 import { benchmarkDirect, benchmarkPlain, benchmarkSailing } from './benchmark';
 import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './brokerFaults';
-import { partialOverlap, uncertainPair } from './definitionOverlap';
+import { coldSharedEngine, partialOverlap, uncertainPair } from './definitionOverlap';
 import { asymmetricLoss } from './exclusiveAdmission';
 import { fixture, modes, required } from './fixture';
 import { hostIo } from './hostIo';
@@ -93,6 +93,7 @@ async function main() {
     }
     await run('partial', (f) => partialDefinitions(f, mongo));
     for (const [index, mode] of modes.entries()) await run(`partial_overlap_${index}`, (f) => partialOverlap(f, mongo, mode));
+    await run('cold_shared_engine', coldSharedEngine);
     await run('uncertain_pair', (f) => uncertainPair(f, mongo));
     await run('drain', (f) => drainOwnership(f, mongo));
     await run('death_after_majority', (f) => processDeath(f, mongo, false));
@@ -130,6 +131,7 @@ async function main() {
             'seededRollback',
             'partialDefinitions',
             'partialOverlap',
+            'coldSharedEngine',
             'uncertainPair',
             'drainOwnership',
             'processDeathAfterMajority',

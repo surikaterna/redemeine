@@ -99,3 +99,21 @@ test('an unknown direct update blocks both contexts, even while the other transa
   expect(q).toHaveBeenCalledTimes(3);
   expect(direct).toHaveBeenCalledTimes(1);
 });
+
+test.each(['joined', 'own_record', 'shared history'])('rejects shared physical scope before allocating a second session: %s', async (kind) => {
+  const sessions = jest.spyOn(client, 'startSession');
+  const store = new MongoGreenfieldProjectionStore({
+    client,
+    database: 'contexts',
+    projections: [left, right].map((scope) => ({
+      ...scope,
+      viewCollection: scope.projectionName,
+      directOnly: kind !== 'joined',
+      ...(kind === 'shared history' && { changesCollection: 'changes' })
+    }))
+  });
+  const progressPlacement = kind === 'own_record' ? 'own_record' : 'in_document';
+  expect(store.independentContext({ ...left, progressPlacement }, { ...right, progressPlacement })).toBeUndefined();
+  expect(sessions).toHaveBeenCalledTimes(1);
+  await store.close();
+});

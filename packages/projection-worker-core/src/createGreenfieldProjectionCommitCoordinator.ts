@@ -1,6 +1,6 @@
 import {
   type ProjectionGreenfieldCommitStore,
-  type ProjectionGreenfieldScope,
+  type ProjectionGreenfieldSnapshotRequest,
   type ProjectionSourceCommit,
   validateProjectionGreenfieldSourceCommit
 } from '@redemeine/projection-runtime-core';
@@ -9,6 +9,8 @@ import type { ProjectionCommitDispatch, ProjectionCommitDispatchOutcome, Project
 import { reserveDefinition } from './greenfieldDefinitionTurn';
 import { type DefinitionOutcome, GreenfieldReservations } from './greenfieldReservations';
 import { type GreenfieldDefinition, normalizeGreenfieldRegistry } from './greenfieldRouting';
+
+type ExecutionScope = Pick<ProjectionGreenfieldSnapshotRequest, 'projectionName' | 'projectionGeneration' | 'progressPlacement'>;
 
 /** A built projection plus its deployment's exact, externally bound seed readers. */
 export type GreenfieldProjectionCommitRegistration<TState = unknown> = ProjectionCommitRegistryInput<TState>;
@@ -20,7 +22,7 @@ export interface GreenfieldProjectionCommitCoordinatorOptions<TStates extends re
   readonly store: ProjectionGreenfieldCommitStore & {
     /** Return a distinct context only for disjoint physical scopes. It must share the owner's
      * causal clock and synchronously fence all new operations on either context's uncertainty. */
-    independentContext?(left: ProjectionGreenfieldScope, right: ProjectionGreenfieldScope): ProjectionGreenfieldCommitStore | undefined;
+    independentContext?(left: ExecutionScope, right: ExecutionScope): ProjectionGreenfieldCommitStore | undefined;
   };
 }
 
@@ -40,6 +42,10 @@ function scope<T>(entry: GreenfieldDefinition<T>) {
   return { projectionName: entry.definition.name, projectionGeneration: entry.generation };
 }
 
+function executionScope(entry: Turn['entry']): ExecutionScope {
+  return { ...scope(entry), progressPlacement: entry.progressPlacement };
+}
+
 function batches(registry: readonly Turn['entry'][], store: GreenfieldProjectionCommitCoordinatorOptions['store'], width = 1) {
   if (width !== 1 && width !== 2) throw new Error('Invalid greenfield definition width.');
   const groups: Turn[][] = [];
@@ -51,7 +57,7 @@ function batches(registry: readonly Turn['entry'][], store: GreenfieldProjection
     // Seed readers can consult arbitrary producers, even outside the named binding.
     if (width === 1 || !right || left.joinSeedReaders?.length || right.joinSeedReaders?.length) continue;
     if (left.definition.name === right.definition.name || (left.projectionChanges && left.projectionChanges === right.projectionChanges)) continue;
-    const sibling = store.independentContext?.(scope(left), scope(right));
+    const sibling = store.independentContext?.(executionScope(left), executionScope(right));
     if (!sibling || sibling === store) continue;
     group.push({ entry: right, store: sibling });
     i++;

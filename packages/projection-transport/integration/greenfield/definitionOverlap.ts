@@ -5,7 +5,7 @@ import { awaitEvidence, count, definition, type Fixture, type Mode, marker, ORDE
 import { mongoWire } from './mongoWire';
 
 function pair(mode: Mode) {
-  const p = definition(mode, 'direct', 'viewsP');
+  const p = definition(['in_document', mode[1]], 'direct', 'viewsP');
   const q = definition(mode, 'direct', 'viewsQ');
   return [p, mode[1] ? { ...q, projectionChanges: 'changesQ' } : q];
 }
@@ -118,6 +118,24 @@ async function provePair(f: Fixture, service: Awaited<ReturnType<Fixture['open']
   for (const entry of definitions) {
     assert.equal(await count(f.db, entry), 1);
     assert.equal(await f.db.collection(entry.projectionChanges!).countDocuments(), 1);
+  }
+  await service.shutdown();
+}
+
+export async function coldSharedEngine(f: Fixture) {
+  const definitions = ['viewsP', 'viewsQ'].map((name) => definition(['own_record', false], 'direct', name));
+  const service = await f.open(definitions, { definitionWidth: 2 });
+  await service.start();
+  await f.publish(wire(0, 'bump'));
+  const result = await awaitEvidence(() => service.paused ?? f.trace.settled.shift()?.event, 'cold engine');
+  assert.equal(result.kind, 'ack');
+  await service.stop();
+  const commands = f.trace.drain().map(({ start }) => start.command);
+  const second = commands.findIndex(({ find }) => find === 'viewsQ');
+  assert(second > 0 && commands[second - 1]!.commitTransaction);
+  for (const entry of definitions) {
+    assert.equal(await count(f.db, entry), 1);
+    assert.equal(await marker(f.db, entry, ORDER.aggregateId), 0);
   }
   await service.shutdown();
 }
