@@ -519,7 +519,6 @@ describe('createProjection Immer Integration', () => {
     expect(typeof wrappedHandler).toBe('function');
     
     // Verify that the handler is properly wrapped (will throw if called incorrectly)
-    // Note: The actual Immer integration would be tested in integration tests with the daemon
     expect(projection.fromStream.handlers).toHaveProperty([invoiceAggregate.types.events.created]);
   });
 
