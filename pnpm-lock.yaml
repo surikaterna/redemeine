@@ -399,6 +399,9 @@ importers:
       '@redemeine/projection-runtime-store-inmemory':
         specifier: workspace:*
         version: link:../projection-runtime-store-inmemory
+      '@redemeine/projection-worker-core':
+        specifier: workspace:*
+        version: link:../projection-worker-core
       '@types/node':
         specifier: ^24.7.2
         version: 24.13.2

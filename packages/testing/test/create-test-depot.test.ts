@@ -112,7 +112,7 @@ const orderedCounterProjection = {
 } as const;
 
 describe('createTestDepot', () => {
-  it('integrates projections through runtime v3 dynamic loading from core/store packages', async () => {
+  it('isolates registered projections between depots', async () => {
     const firstDepot = createTestDepot({
       aggregates: [CounterAggregate as any],
       projections: [counterProjection]

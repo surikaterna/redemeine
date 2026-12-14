@@ -1,47 +1,12 @@
-import { createMirage, dispatch as mirageDispatch, extractUncommittedEvents, clearUncommittedEvents, type BuiltAggregate, type Mirage } from '@redemeine/mirage';
-import {
-  type ProjectionDefinition as RuntimeProjectionDefinition
-} from '@redemeine/projection';
-import type {
-  IProjectionStore
-} from '@redemeine/projection-runtime-core';
-import {
-  loadProjectionRuntimeModule,
-  createEventQueueSubscription,
-  type ProjectionRuntimeModule,
-  type EventQueueSubscription,
-  type ProjectionRuntime
-} from './projectionRuntime';
+import { createMirage, dispatch as mirageDispatch, type BuiltAggregate, type Mirage } from '@redemeine/mirage';
+import type { ProjectionDefinition } from '@redemeine/projection';
+import { DepotProjections } from './projectionRuntime';
 
 type CommandEnvelope = {
   readonly type: string;
   readonly payload: unknown;
   readonly metadata?: Record<string, unknown>;
 };
-
-type DomainEvent = {
-  readonly type: string;
-  readonly payload: unknown;
-  readonly metadata?: Record<string, unknown>;
-};
-
-type ProjectionEvent = {
-  aggregateType: string;
-  aggregateId: string;
-  type: string;
-  payload: Record<string, unknown>;
-  sequence: number;
-  timestamp: string;
-  metadata?: Record<string, unknown>;
-};
-
-type ProjectionContext = {
-  subscribeTo(aggregate: { aggregateType: string }, aggregateId: string): void;
-  unsubscribeFrom(aggregate: { aggregateType: string }, aggregateId: string): void;
-  getSubscriptions(): Array<{ aggregate: { aggregateType: string }; aggregateId: string }>;
-};
-
-type ProjectionDefinition<TState = unknown> = RuntimeProjectionDefinition<TState>;
 
 type AggregateDefinitionLike = BuiltAggregate<any, any, any, any, any>;
 
@@ -50,12 +15,6 @@ type SagaRegistrationLike = {
     readonly aggregateType?: string;
     readonly handlers: Record<string, unknown>;
   }>;
-};
-
-type Deferred<T> = {
-  readonly promise: Promise<T>;
-  resolve(value: T): void;
-  reject(error: unknown): void;
 };
 
 export interface CreateTestDepotOptions {
@@ -70,17 +29,6 @@ export interface TestDepot {
   projections: {
     get<TState>(projection: ProjectionDefinition<TState>, id: string): Promise<TState | null>;
   };
-}
-
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-
-  return { promise, resolve, reject };
 }
 
 function getAggregateTypeFromDefinition(aggregate: AggregateDefinitionLike): string {
@@ -115,93 +63,9 @@ function buildCommandRouting(aggregates: readonly AggregateDefinitionLike[]): Ma
   return route;
 }
 
-function toProjectionEvent(event: DomainEvent, aggregateId: string, sequence: number): ProjectionEvent {
-  const aggregateType = event.type.includes('.') ? event.type.split('.')[0]! : 'unknown';
-
-  return {
-    aggregateType,
-    aggregateId,
-    type: event.type,
-    payload: (event.payload ?? {}) as Record<string, unknown>,
-    sequence,
-    timestamp: new Date().toISOString(),
-    ...(event.metadata !== undefined ? { metadata: event.metadata } : {})
-  };
-}
-
-export function createTestDepot(options: CreateTestDepotOptions): TestDepot {
-  const commandRoute = buildCommandRouting(options.aggregates);
-
-
-  const projectionStoreByDefinition = new Map<ProjectionDefinition<any>, IProjectionStore<any>>();
-  let projectionRuntimes: ProjectionRuntime[] = [];
-  let projectionInitialization: Promise<void> | null = null;
-
-  const ensureProjectionRuntimesInitialized = async (): Promise<void> => {
-    if (!projectionInitialization) {
-      projectionInitialization = (async () => {
-        if ((options.projections ?? []).length === 0) {
-          return;
-        }
-
-        const projectionRuntime = await loadProjectionRuntimeModule();
-        projectionRuntimes = (options.projections ?? []).map((projection) => {
-          const store = new projectionRuntime.inmemory.InMemoryProjectionStore<any>();
-          const linkStore = new projectionRuntime.inmemory.InMemoryProjectionLinkStore();
-          const subscription = createEventQueueSubscription();
-          const daemon = new projectionRuntime.core.ProjectionDaemon({
-            projection,
-            subscription,
-            store,
-            batchSize: 100,
-            linkStore
-          });
-          projectionStoreByDefinition.set(projection, store);
-
-          return { projection, store, subscription, daemon };
-        });
-      })();
-    }
-
-    await projectionInitialization;
-  };
-
+function createCommandProcessor(aggregates: readonly AggregateDefinitionLike[], projections: DepotProjections) {
+  const commandRoute = buildCommandRouting(aggregates);
   const mirages = new Map<string, Mirage<any, any, any, any>>();
-  const queue: Array<{ command: CommandEnvelope; deferred: Deferred<void> }> = [];
-  let isProcessing = false;
-  let activeDrain: Promise<void> | null = null;
-  let globalSequence = 0;
-
-  const processProjectionRuntimes = async (events: readonly DomainEvent[], aggregateId: string): Promise<void> => {
-    await ensureProjectionRuntimesInitialized();
-
-    if (events.length === 0 || projectionRuntimes.length === 0) {
-      return;
-    }
-
-    const projectionEvents = events.map((event) => {
-      globalSequence += 1;
-      return toProjectionEvent(event, aggregateId, globalSequence);
-    });
-
-    for (const runtime of projectionRuntimes) {
-      runtime.subscription.push(projectionEvents);
-    }
-
-    for (const runtime of projectionRuntimes) {
-      while (true) {
-        const cursor = (await runtime.store.getCheckpoint?.(`__cursor__${runtime.projection.name}`)) ?? { sequence: 0 };
-        if (!runtime.subscription.hasPendingEventsAfter(cursor)) {
-          break;
-        }
-
-        const stats = await runtime.daemon.processBatch();
-        if (stats.eventsProcessed === 0) {
-          break;
-        }
-      }
-    }
-  };
 
   const resolveAggregateForCommand = (command: CommandEnvelope): AggregateDefinitionLike | undefined => {
     const direct = commandRoute.get(command.type);
@@ -210,11 +74,11 @@ export function createTestDepot(options: CreateTestDepotOptions): TestDepot {
     }
 
     const aggregatePrefix = command.type.split('.')[0];
-    return options.aggregates.find((candidate) => getAggregateTypeFromDefinition(candidate) === aggregatePrefix);
+    return aggregates.find((candidate) => getAggregateTypeFromDefinition(candidate) === aggregatePrefix);
   };
 
   const getOrCreateMirage = (aggregate: AggregateDefinitionLike, aggregateId: string) => {
-    const key = `${getAggregateTypeFromDefinition(aggregate)}::${aggregateId}`;
+    const key = JSON.stringify([getAggregateTypeFromDefinition(aggregate), aggregateId]);
     const existing = mirages.get(key);
     if (existing) {
       return existing;
@@ -225,7 +89,8 @@ export function createTestDepot(options: CreateTestDepotOptions): TestDepot {
     return mirage;
   };
 
-  const processSingleCommand = async (command: CommandEnvelope): Promise<void> => {
+  return async (command: CommandEnvelope): Promise<void> => {
+    projections.assertHealthy();
     const aggregate = resolveAggregateForCommand(command);
     if (!aggregate) {
       throw new Error(`createTestDepot.dispatch: no aggregate registered for command type "${command.type}"`);
@@ -236,80 +101,39 @@ export function createTestDepot(options: CreateTestDepotOptions): TestDepot {
 
     await Promise.resolve(mirageDispatch(mirage, command));
 
-    const events = extractUncommittedEvents(mirage);
-    clearUncommittedEvents(mirage);
-
     // TODO: Saga event routing will be implemented when @redemeine/saga ships stable types
-    await processProjectionRuntimes(events, aggregateId);
+    await projections.project(getAggregateTypeFromDefinition(aggregate), aggregateId, mirage);
   };
+}
 
-  const runQueue = async (): Promise<void> => {
-    if (isProcessing) {
-      return;
-    }
+export function createTestDepot(options: CreateTestDepotOptions): TestDepot {
+  const projections = new DepotProjections(options.projections ?? []);
+  const processCommand = createCommandProcessor(options.aggregates, projections);
+  const queue: Array<{ command: CommandEnvelope; resolve(): void; reject(error: unknown): void }> = [];
+  let activeDrain: Promise<void> | undefined;
 
-    isProcessing = true;
-    try {
-      while (queue.length > 0) {
-        const next = queue.shift();
-        if (!next) {
-          continue;
-        }
-
-        try {
-          await processSingleCommand(next.command);
-          next.deferred.resolve(undefined);
-        } catch (error) {
-          next.deferred.reject(error);
-        }
+  async function drain() {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      try {
+        await processCommand(next.command);
+        next.resolve();
+      } catch (error) {
+        next.reject(error);
       }
-    } finally {
-      isProcessing = false;
-      activeDrain = null;
     }
-  };
-
-  const ensureDrainStarted = (): Promise<void> => {
-    if (!activeDrain) {
-      activeDrain = runQueue();
-    }
-
-    return activeDrain;
-  };
+    activeDrain = undefined;
+  }
 
   return {
-    async dispatch(command): Promise<void> {
-      const deferred = createDeferred<void>();
-      queue.push({ command, deferred });
-      void ensureDrainStarted();
-      await deferred.promise;
+    dispatch(command) {
+      return new Promise<void>((resolve, reject) => {
+        queue.push({ command, resolve, reject });
+        activeDrain ??= Promise.resolve().then(drain);
+      });
     },
-    async waitForIdle(): Promise<void> {
-      while (true) {
-        const drain = activeDrain;
-        if (!drain && queue.length === 0 && !isProcessing) {
-          return;
-        }
-
-        if (drain) {
-          await drain;
-          continue;
-        }
-
-        await Promise.resolve();
-      }
+    async waitForIdle() {
+      while (activeDrain) await activeDrain;
     },
-    projections: {
-      async get(projection, id) {
-        await ensureProjectionRuntimesInitialized();
-
-        const store = projectionStoreByDefinition.get(projection);
-        if (!store) {
-          throw new Error(`createTestDepot.projections.get: projection "${projection.name}" is not registered`);
-        }
-
-        return store.load(id);
-      }
-    }
+    projections: { get: (projection, id) => projections.get(projection, id) }
   };
 }
