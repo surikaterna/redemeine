@@ -59,7 +59,8 @@ async function main() {
       const repeats = { warmup, measured };
       benchmarks[mode.join('/')] = {
         direct: await withWire(`direct_${index}`, (f) => benchmarkDirect(f, mode, repeats)),
-        plain: await withWire(`plain_${index}`, (f) => benchmarkPlain(f, mode, repeats)),
+        // Keep the baseline DB namespace byte-for-byte for the physical comparison.
+        plain: await withWire(`single_${index}`, (f) => benchmarkPlain(f, mode, repeats)),
         sailing: await withWire(`sailing_${index}`, (f) => benchmarkSailing(f, mode, repeats))
       };
       console.log(`Measured command gates passed: ${mode.join('/')}`);

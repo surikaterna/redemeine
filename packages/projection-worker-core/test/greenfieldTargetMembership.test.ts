@@ -86,6 +86,31 @@ describe.each(placements)('target-owned joined membership %s history=%s', (place
     expect(handler).not.toHaveBeenCalled();
     expect(f.write).not.toHaveBeenCalled();
   });
+
+  test('an ordinary sibling write cannot publish an absent nonmember’s unsubscribe', async () => {
+    const registration = register(placement, history, [
+      {
+        aggregate: Order,
+        candidateSelectors: { clear: () => ['X', 'E'] },
+        handlers: {
+          clear(draft, _event, context) {
+            if (draft?.id === 'X') context.unsubscribeFrom(Port, portBinding.aggregateId);
+            else if (draft) draft.count++;
+          }
+        }
+      },
+      { aggregate: Port, handlers: {} }
+    ]);
+    const f = fixture(placement, registration, {
+      views: seed('C', 'E'),
+      memberships: [{ ...scope, ...portBinding, targetDocumentIds: ['C'] }]
+    });
+    await f.completed(turn(orderSource, 0, 'Order', orderBinding.aggregateId, ['clear']));
+    expect(f.members(portBinding)).toEqual(['C']);
+    expect(f.target('X')).toBeNull();
+    expect(f.target('E')).toMatchObject({ state: { count: 1 }, sequence: 0 });
+    expect(f.write.mock.lastCall?.[0].members).toEqual([]);
+  });
 });
 
 type Assignment = { from?: string; to?: string; order?: boolean };
