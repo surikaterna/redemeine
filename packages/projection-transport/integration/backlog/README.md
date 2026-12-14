@@ -131,6 +131,8 @@ drawing throughput or latency conclusions.
 
 ## Matched trials (redemeine-50t2.38)
 
+See [matched observations](MATCHED.md) for measured rates, tails, physical I/O, memory and limitations.
+
 ```sh
 B=packages/projection-transport/integration/backlog/run.sh
 REDEMEINE_MONGO_MAJOR=8 BACKLOG_PORT=38458 bash "$B" smoke > /tmp/opencode/smoke.jsonl
