@@ -1,12 +1,5 @@
-import type {
-  ProjectionCandidateSelector,
-  ProjectionHandler
-} from '@redemeine/projection';
-import type {
-  ProjectionEvent,
-  ProjectionSourceCommitSnapshotLink,
-  ProjectionSourceEvent
-} from '@redemeine/projection-runtime-core';
+import type { ProjectionCandidateSelector, ProjectionHandler } from '@redemeine/projection';
+import type { ProjectionEvent, ProjectionSourceCommitSnapshotLink, ProjectionSourceEvent } from '@redemeine/projection-runtime-core';
 import {
   isOwnedProjectionJson,
   JoinTurnBudget,
@@ -16,6 +9,7 @@ import {
   selectJoinCandidates
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
+import { sourceEventToProjectionEvent } from './projectionCallbackEvent';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 
 export interface RoutingLinkState extends ProjectionSourceCommitSnapshotLink {}
@@ -75,24 +69,14 @@ export function planSetRouting<TState>(
     if (!match) return null;
     const { selector } = match;
     const joined = event.aggregateType !== definition.fromStream.aggregate.aggregateType;
-    const initialTargets = !joined ? identityTargets(definition, event)
-      : seeded ? normalizeJoinCandidateResult(selector?.(event), rawSelectorBudget)
-      : selectJoinCandidates(event, selector, rawSelectorBudget);
+    const initialTargets = !joined
+      ? identityTargets(definition, event)
+      : seeded
+        ? normalizeJoinCandidateResult(selector?.(event), rawSelectorBudget)
+        : selectJoinCandidates(event, selector, rawSelectorBudget);
     for (const id of initialTargets) budget.add(id);
     return { event, handler: match.handler, initialTargets, ...(joined ? { membershipKey: joinMembershipKey(event.aggregateType, event.aggregateId) } : {}) };
   });
-}
-
-export function sourceEventToProjectionEvent(event: ProjectionSourceEvent): ProjectionEvent {
-  return {
-    aggregateType: event.aggregateType,
-    aggregateId: event.aggregateId,
-    type: event.type,
-    payload: event.payload,
-    sequence: event.streamVersion,
-    timestamp: event.timestamp,
-    ...(event.metadata ? { metadata: event.metadata } : {})
-  };
 }
 
 function findHandler<TState>(

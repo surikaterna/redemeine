@@ -1,5 +1,5 @@
 import { expect, jest, test } from '@jest/globals';
-import { createProjection, joinInitializer, type JoinSeedPosition } from '@redemeine/projection';
+import { createProjection, type JoinSeedPosition, joinInitializer } from '@redemeine/projection';
 import { InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
 import { bindJoinSeedReader, createGreenfieldProjectionCommitCoordinator } from '../src';
 import { orderBinding, orderSource, placements, portBinding, sailingSource, turn, uuid } from './greenfieldFixture';
@@ -150,10 +150,19 @@ test.each(placements)('cached typed reattach persists proof across visits with %
 
 test('both explicit set siblings share effective-attach order after cancellation', async () => {
   const store = new InMemoryGreenfieldProjectionStore();
+  const phases: string[] = [];
+  const load = store.loadProjectionSourceCommitSnapshot.bind(store);
+  jest.spyOn(store, 'loadProjectionSourceCommitSnapshot').mockImplementation(async (request, read) => {
+    phases.push('observe');
+    const result = await load(request, read);
+    phases.push('closed');
+    return result;
+  });
   const reader = bindJoinSeedReader(named, {
     seedGeneration: 'g2',
     policy: 'bestEffort',
     async readOne(aggregateId) {
+      phases.push('provider');
       return {
         state: { nested: { n: 10 } },
         provenance: {
@@ -188,6 +197,9 @@ test('both explicit set siblings share effective-attach order after cancellation
     ]
   });
   expect((await process(attach({ both: true }))).status).toBe('completed');
+  const provider = phases.indexOf('provider');
+  expect(phases[provider - 1]).toBe('closed');
+  expect(phases.slice(provider + 1)).toContain('observe');
   expect(store.inspectTarget({ ...scope, progressPlacement: 'own_record', sourceId: sailingSource }, 'B')?.state).toEqual({
     count: 42,
     order: ['handler', 'named', 'snapshot', 'hook']
