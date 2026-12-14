@@ -17,6 +17,7 @@ import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts
 import { sourceEventToProjectionEvent } from './projectionCommitRouting';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 import { assertJoinSeedBindings } from './joinSeedReaders';
+import { snapshotCallbacks } from './snapshotCallbacks';
 
 export interface GreenfieldDefinition<T> extends ProjectionCommitRegistryInput<T> {
   readonly joins: ReadonlyMap<string, JoinStreamDefinition<T>>;
@@ -55,21 +56,7 @@ function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>, capable
     const type = join.aggregate.aggregateType;
     requireGreenfieldId(type);
     if (type === primary || joins.has(type)) throw new Error(`Ambiguous greenfield join: ${type}.`);
-    const candidateSelectors = join.candidateSelectors;
-    if (
-      candidateSelectors !== undefined &&
-      (!candidateSelectors ||
-        typeof candidateSelectors !== 'object' ||
-        Array.isArray(candidateSelectors) ||
-        Object.entries(candidateSelectors).some(([key, value]) => typeof value !== 'function' || !Object.hasOwn(join.handlers, key)))
-    ) {
-      throw new Error(`Greenfield .joinRight(${type}) requires matching handlers.`);
-    }
-    joins.set(type, {
-      aggregate: join.aggregate,
-      handlers: { ...join.handlers },
-      ...(candidateSelectors === undefined ? {} : { candidateSelectors: { ...candidateSelectors } })
-    });
+    joins.set(type, snapshotJoin(join, type));
   }
   return {
     ...input,
@@ -79,13 +66,26 @@ function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>, capable
     progressPlacement,
     definition: {
       ...definition,
-      fromStream: { aggregate: definition.fromStream.aggregate, handlers: { ...definition.fromStream.handlers } },
+      fromStream: { aggregate: definition.fromStream.aggregate, handlers: snapshotCallbacks(definition.fromStream.handlers) },
       ...(definition.joinInitializers && {
         joinInitializers: Object.freeze(definition.joinInitializers.map((init) => Object.freeze({ ...init })))
       }),
       ...(definition.hooks && { hooks: { ...definition.hooks } })
     }
   };
+}
+
+function snapshotJoin<T>(join: JoinStreamDefinition<T>, type: string): JoinStreamDefinition<T> {
+  const { aggregate, candidateSelectors: selectors } = join;
+  const handlers = snapshotCallbacks(join.handlers);
+  if (selectors === undefined) return { aggregate, handlers };
+  const message = `Greenfield .joinRight(${type}) requires matching handlers.`;
+  if (!selectors || typeof selectors !== 'object' || Array.isArray(selectors)) throw new Error(message);
+  const candidateSelectors = snapshotCallbacks(selectors);
+  if (Object.entries(candidateSelectors).some(([key, value]) => typeof value !== 'function' || !Object.hasOwn(handlers, key))) {
+    throw new Error(message);
+  }
+  return { aggregate, handlers, candidateSelectors };
 }
 
 function assertGreenfieldJoinCapabilities<T>(definition: ProjectionCommitRegistryInput<T>['definition']): void {
