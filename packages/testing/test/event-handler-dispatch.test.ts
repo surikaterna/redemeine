@@ -1,8 +1,7 @@
 import { expect, test } from '@jest/globals';
 import { createAggregate } from '@redemeine/aggregate';
 import { createProjection, type ProjectionHandler } from '@redemeine/projection';
-import { ProjectionDaemon } from '@redemeine/projection-runtime-core';
-import { InMemoryProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+import { applyTurns, orderSource, turn } from '../../projection-worker-core/test/greenfieldFixture';
 import { createTestDepot, testProjection } from '../src';
 
 type View = { winner: string; seen: number };
@@ -81,7 +80,7 @@ const edgeCases = [
   ])
 ];
 
-async function assertDispatch(consumer: 'fixture' | 'daemon', type: string, table: Handlers, winner: string, aggregateType = 'Order') {
+async function assertDispatch(consumer: 'fixture' | 'coordinator', type: string, table: Handlers, winner: string, aggregateType = 'Order') {
   const projection = { ...definition, fromStream: { aggregate: { aggregateType }, handlers: table } };
   const event = { type, aggregateType, aggregateId: 'one', payload: {}, sequence: 1, timestamp: '2026-12-01T00:00:00Z' };
   const expected = { winner, seen: 1 };
@@ -92,22 +91,16 @@ async function assertDispatch(consumer: 'fixture' | 'daemon', type: string, tabl
     });
     return;
   }
-  const store = new InMemoryProjectionStore<View>();
-  const daemon = new ProjectionDaemon({
-    projection,
-    store,
-    subscription: { poll: async () => ({ events: [event], nextCursor: { sequence: 1 } }) }
-  });
-  await daemon.processBatch();
-  await expect(store.load('one')).resolves.toEqual(expected);
+  const view = await applyTurns(projection, 'one', turn(orderSource, 1, aggregateType, 'one', [type]));
+  expect(view).toEqual(winner === '-' ? null : expected);
 }
 
-test.each([...qualifiedCases, ...edgeCases])('$title through fixture and daemon', async ({ type, table, winner }) => {
+test.each([...qualifiedCases, ...edgeCases])('$title through fixture and coordinator', async ({ type, table, winner }) => {
   await assertDispatch('fixture', type, table, winner);
-  await assertDispatch('daemon', type, table, winner);
+  await assertDispatch('coordinator', type, table, winner);
 });
 
-test.each(['fixture', 'daemon'] as const)('%s reads each candidate once and invokes the validated alias', async (consumer) => {
+test.each(['fixture', 'coordinator'] as const)('%s reads each candidate once and invokes the validated alias', async (consumer) => {
   const reads: string[] = [];
   let winningReads = 0;
   const table: Handlers = Object.defineProperties(
@@ -145,10 +138,11 @@ test.each(['fixture', 'daemon'] as const)('%s reads each candidate once and invo
     }
   );
   await assertDispatch(consumer, wire, table, 'first callable 1');
-  expect(reads).toEqual([wire, bare, withoutSuffix]);
+  // Registration snapshots every own callback once; the fixture resolves lazily.
+  expect(reads).toEqual(consumer === 'fixture' ? [wire, bare, withoutSuffix] : precedence);
 });
 
-test.each(['fixture', 'daemon'] as const)('%s keeps the callable from an own getter that removes itself', async (consumer) => {
+test.each(['fixture', 'coordinator'] as const)('%s keeps the callable from an own getter that removes itself', async (consumer) => {
   let ownReads = 0;
   let inheritedReads = 0;
   const prototype = {
@@ -176,7 +170,7 @@ test.each([
   ['event.event', 'event'],
   ['event.event.event.event', 'event.event.event']
 ])('reads coincident aliases once: %s (%s)', async (type, alias) => {
-  for (const consumer of ['fixture', 'daemon'] as const) {
+  for (const consumer of ['fixture', 'coordinator'] as const) {
     let reads = 0;
     const table: Handlers = Object.defineProperty({}, alias, {
       get() {
@@ -190,7 +184,7 @@ test.each([
 
 test('public structural source alias survives fixture patches and depot command dispatch', async () => {
   const aggregate = createAggregate('Order', {})
-    .events({ changed: () => {} })
+    .events({ changed: (_state, _event: { payload: Record<string, never> }) => {} })
     .commands((emit) => ({ change: (_state, _payload: { id: string }) => emit.changed({}) }))
     .build();
   const command = aggregate.commandCreators.change({ id: 'one' });

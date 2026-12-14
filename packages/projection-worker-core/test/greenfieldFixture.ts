@@ -1,5 +1,5 @@
 import { expect, jest } from '@jest/globals';
-import type { JoinStreamDefinition } from '@redemeine/projection';
+import type { JoinStreamDefinition, ProjectionDefinition } from '@redemeine/projection';
 import type {
   ProjectionGreenfieldProgressPlacement,
   ProjectionJsonObject,
@@ -67,6 +67,7 @@ export function register(
     ...(history ? { projectionChanges: 'changes' } : {}),
     definition: {
       name: scope.projectionName,
+      subscriptions: [],
       deduplication: { strategy: progressPlacement },
       initialState: (id) => ({ id, count: 0 }),
       identity: ({ payload }) => payload.target as string | string[],
@@ -130,3 +131,13 @@ export const direct = (sequence: number, target: string | string[], streamId = s
 
 export const edit = (sequence: number, type: 'attach' | 'detach', target: string, selection = { order: true, port: false }) =>
   turn(sailingSource, sequence, 'Sailing', 'Sailing1', [type, { target, ...selection }]);
+
+export async function applyTurns<T>(definition: ProjectionDefinition<T>, target: string, ...inputs: ProjectionSourceCommit[]) {
+  const store = new InMemoryGreenfieldProjectionStore();
+  const { process } = createGreenfieldProjectionCommitCoordinator({
+    store,
+    definitions: [{ generation: 'v1', definition: { ...definition, deduplication: { strategy: 'in_document' } } }]
+  });
+  for (const input of inputs) expect(await process(input)).toMatchObject({ status: 'completed' });
+  return store.readView({ projectionName: definition.name, projectionGeneration: 'v1' }, target);
+}
