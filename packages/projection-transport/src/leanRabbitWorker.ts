@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { TextDecoder } from 'node:util';
 import type { ProjectionCompleteCommitRangeRequest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
+import { ingressLimits, RawIngress, type RawTurn } from './leanIngress';
 import type {
   LeanProjectionDispatchOutcome,
   LeanProjectionRabbitChannel,
@@ -13,6 +14,7 @@ import type { RabbitDelivery, RabbitSettlementEvent } from './rabbitWorker';
 import { type DecodeTapewormCommitResult, decodeOwnedTapewormProjectionCommit } from './tapewormDecoder';
 
 interface Session {
+  readonly ingress: RawIngress;
   readonly channel: LeanProjectionRabbitChannel;
   readonly onClose: () => void;
   readonly seen: WeakSet<RabbitDelivery>;
@@ -48,6 +50,7 @@ function notify<T>(observer: ((event: T) => void | Promise<void>) | undefined, e
 
 /** One local owner for a queue and its engine namespaces. No automatic reconnect. */
 export class LeanProjectionRabbitWorker {
+  private readonly limits: ReturnType<typeof ingressLimits>;
   private session: Session | undefined;
   private turn: Promise<void> | undefined;
   private control: Promise<unknown> | undefined;
@@ -60,6 +63,7 @@ export class LeanProjectionRabbitWorker {
 
   constructor(private readonly options: LeanProjectionRabbitWorkerOptions) {
     validateOptions(options);
+    this.limits = ingressLimits(options);
   }
 
   get paused(): LeanProjectionRabbitPause | undefined {
@@ -193,6 +197,7 @@ export class LeanProjectionRabbitWorker {
 
   private openSession(channel: LeanProjectionRabbitChannel): Session {
     const session: Session = {
+      ingress: new RawIngress(this.limits),
       channel,
       seen: new WeakSet(),
       accepting: false,
@@ -201,6 +206,7 @@ export class LeanProjectionRabbitWorker {
       onClose: () => {
         if (session.closed) return;
         session.accepting = false;
+        session.ingress.clear();
         session.closed = true;
         if (!session.closing) notify(this.options.observeRabbitLoss, { kind: 'rabbit_lost' });
       }
@@ -223,7 +229,7 @@ export class LeanProjectionRabbitWorker {
       deadLetterExchange,
       ...(deadLetterRoutingKey !== undefined ? { deadLetterRoutingKey } : {})
     });
-    await channel.prefetch(1);
+    await channel.prefetch(this.limits.credit);
     if (this.stopping || session.closed) throw new Error('Rabbit session stopped before consume.');
     session.accepting = true;
     // The local close event cannot prove the broker has requeued the prior consumer's unacked turn.
@@ -232,7 +238,9 @@ export class LeanProjectionRabbitWorker {
   }
 
   private closeAdmission(): void {
-    if (this.session) this.session.accepting = false;
+    if (!this.session) return;
+    this.session.accepting = false;
+    this.session.ingress.clear();
   }
 
   private async disconnect(): Promise<void> {
@@ -260,17 +268,31 @@ export class LeanProjectionRabbitWorker {
   private onDelivery(session: Session, message: RabbitDelivery | null): void {
     if (this.session !== session) return;
     if (message === null) {
-      session.accepting = false;
+      this.closeAdmission();
       notify(this.options.onConsumerCancelled, undefined);
       return;
     }
-    if (!session.accepting || this.turn || this.pause || session.seen.has(message)) return;
+    if (!session.accepting || this.pause || session.seen.has(message)) return;
     session.seen.add(message);
     const received = this.options.observeDeliveryTiming ? performance.now() : 0;
+    if (!session.ingress.offer(message, received)) {
+      this.setPause({ kind: 'settlement_uncertain', reason: 'Rabbit exceeded the agreed credit or broker body limit; close the channel.' });
+      return;
+    }
+    this.promote(session);
+  }
+
+  private promote(session: Session): void {
+    const head = session.ingress.head;
+    if (!head || this.turn || this.session !== session || !session.accepting || this.pause || this.stopping) return;
+    // Admission is synchronous; stop drains this head even before its first microtask.
     this.turn = Promise.resolve()
-      .then(() => this.deliver(session, message, received))
+      .then(() => this.deliver(session, head))
+      .catch(() => this.setPause({ kind: 'unresolved', reason: 'Unexpected failure in an admitted Rabbit turn.' }))
       .finally(() => {
+        session.ingress.release();
         this.turn = undefined;
+        this.promote(session);
       });
   }
 
@@ -286,13 +308,14 @@ export class LeanProjectionRabbitWorker {
     }
   }
 
-  private async deliver(session: Session, message: RabbitDelivery, received: number): Promise<void> {
-    const decoded = this.decode(message);
-    if (decoded.status === 'malformed') return this.settle(session, message, received, 'permanent', decoded.reason);
+  private async deliver(session: Session, turn: RawTurn): Promise<void> {
+    turn.started = this.options.observeDeliveryTiming ? performance.now() : 0;
+    const decoded = this.decode(turn.message);
+    if (decoded.status === 'malformed') return this.settle(session, turn, 'permanent', decoded.reason);
     const outcome = await this.dispatch(decoded.commit);
-    if (outcome.status === 'completed') return this.settle(session, message, received, 'ack');
+    if (outcome.status === 'completed') return this.settle(session, turn, 'ack');
     this.setPause({ kind: outcome.status === 'retryable' ? 'retry_exhausted' : outcome.status, reason: outcome.reason });
-    if (outcome.status === 'terminal') this.settle(session, message, received, 'permanent', outcome.reason);
+    if (outcome.status === 'terminal') this.settle(session, turn, 'permanent', outcome.reason);
   }
 
   private async dispatch(commit: ProjectionSourceCommit): Promise<LeanProjectionDispatchOutcome> {
@@ -311,10 +334,19 @@ export class LeanProjectionRabbitWorker {
     return { status: 'unresolved', reason: 'Dispatch did not establish a definitive operation outcome.' };
   }
 
-  private settle(session: Session, message: RabbitDelivery, received: number, kind: 'ack' | 'permanent', reason?: string): void {
+  private settle(session: Session, { message, received, started }: RawTurn, kind: 'ack' | 'permanent', reason?: string): void {
     const { deliveryTag, redelivered } = message.fields;
     const { observeSettlement, observeDeliveryTiming } = this.options;
-    const timing = observeDeliveryTiming && { received, settlementCall: performance.now(), bodyBytes: message.content.byteLength, redelivered };
+    const timing = observeDeliveryTiming && {
+      received,
+      started,
+      settlementCall: performance.now(),
+      bodyBytes: message.content.byteLength,
+      redelivered,
+      peakRawBytes: session.ingress.peakBytes,
+      peakRawCount: session.ingress.peakCount,
+      ...(message.properties.messageId !== undefined && { messageId: message.properties.messageId })
+    };
     const observe = (event: RabbitSettlementEvent) => {
       notify(observeSettlement, event);
       if (timing) notify(observeDeliveryTiming, { ...timing, event });

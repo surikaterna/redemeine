@@ -41,6 +41,12 @@ export interface LeanProjectionRabbitPause {
 export interface LeanRabbitDeliveryTiming {
   readonly event: RabbitSettlementEvent;
   readonly received: number;
+  /** Head dispatch start, not raw callback entry; both use performance.now(). */
+  readonly started?: number;
+  /** Session high-water marks including the admitted head; body bytes only, not RSS. */
+  readonly peakRawCount?: number;
+  readonly peakRawBytes?: number;
+  readonly messageId?: string;
   readonly settlementCall: number;
   readonly bodyBytes: number;
   readonly redelivered: boolean;
