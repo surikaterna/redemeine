@@ -73,7 +73,7 @@ function visitContext<T>(
     );
   const context = projectionVisitContext(
     (aggregateType, aggregateId, attach, binding) => {
-      if (!definition.bindings.has(aggregateType) || !isProjectionGreenfieldIdentifier(aggregateId)) {
+      if (!definition.joins.has(aggregateType) || !isProjectionGreenfieldIdentifier(aggregateId)) {
         throw new Error(`Invalid greenfield membership edit for ${aggregateType}.`);
       }
       if (seeds) members.chargeEdit({ aggregateType, aggregateId });
@@ -263,9 +263,9 @@ export async function reduceGreenfieldCommit<T>(
   routes: readonly GreenfieldRoute<T>[],
   snapshot: ProjectionGreenfieldSnapshot,
   seeds?: JoinSeedInputs,
-  edited?: ConstructorParameters<typeof GreenfieldMembership>[4]
+  edited?: ConstructorParameters<typeof GreenfieldMembership>[3]
 ): Promise<ProjectionGreenfieldCommitPlan | undefined> {
-  const members = planning(() => new GreenfieldMembership(request, snapshot, definition.bindings, seeds?.readers, edited));
+  const members = planning(() => new GreenfieldMembership(request, snapshot, seeds?.readers, edited));
   const views = planning(() => reduceViewVisits(definition, routes, snapshot, commit, members, seeds));
   await members.loadEditedRows();
   return planning(() => buildPlan(definition, commit, request, views, members));

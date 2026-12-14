@@ -17,6 +17,7 @@ export const order = {
   pure: { eventProjectors: {} }
 };
 export const port = { ...order, aggregateType: 'Port' as const };
+const vessel = { ...order, aggregateType: 'Vessel' as const };
 export const sourceView = projection
   .createProjection('port-total', () => ({ total: 0 }))
   .from(port, {})
@@ -32,10 +33,12 @@ export function authored(strategy: 'in_document' | 'own_record') {
         draft.count += event.payload.amount;
         context.subscribeTo(snapshot, 'order-1');
         context.subscribeTo(named, 'port-1');
+        context.subscribeTo(vessel, 'vessel-1');
       })
     })
     .join(order, {})
     .join(port, {})
+    .join(vessel, {})
     .onJoinInitialize(snapshot, (draft, seed) => {
       draft.count += seed.inventory[0]!;
     })

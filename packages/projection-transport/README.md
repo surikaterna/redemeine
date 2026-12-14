@@ -11,6 +11,11 @@ no legacy setup, routine source, or side store is required. The
 owner directory, exact conditions for restarting, and exceptional recovery. Do not use the
 accepted-baseline procedure below for this service.
 
+All greenfield joins store target-owned sets. Plain `.join()` observes this membership;
+`.joinRight()` adds event candidates, and typed first attach may initialize an edge.
+Calling `subscribeTo` or `unsubscribeFrom` edits only the current document's edge.
+Do not rely on the earlier greenfield preview's plain-join replacement or slot clearing.
+
 Run `pnpm run test:projection-greenfield` from the repository root for the integrated
 [qualification](../../docs/architecture/greenfield-projection-qualification.md). To test
 only the lower-level Rabbit adapter with a typed dispatch stub:

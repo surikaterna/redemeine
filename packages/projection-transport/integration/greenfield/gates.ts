@@ -19,25 +19,24 @@ export function gates([placement, history]: Mode) {
     ...(joined ? [engine('find', 1)] : []), view('find', n), ...cursors(n),
     ...(joined || !inline ? [proof] : [])
   ];
-  const writes = (n: number, edit?: 'replace' | 'clear') => [
+  const writes = (n: number, edit?: 'members' | 'delete') => [
     view('update', n, inline),
-    ...(!inline || edit === 'replace' ? [engine('update', edit === 'replace' ? 1 : 0, inline ? 0 : n)] : []),
-    ...(edit === 'clear' ? [engine('delete', 1)] : []),
+    ...(!inline || edit === 'members' ? [engine('update', edit === 'members' ? 1 : 0, inline ? 0 : n)] : []),
+    ...(edit === 'delete' ? [engine('delete', 1)] : []),
     ...(history ? [receipt] : []),
     ...(!inline || history || edit || n > 1 ? [commit] : [])
   ];
-  const attach = (replacement: boolean) => [view('find', 1), ...cursors(1), engine('find', 1),
-    ...(replacement ? ['views.find:view-existence=1/0'] : []), proof, ...writes(1, 'replace')];
+  const attach = (priorMembers: number) => [view('find', 1), ...cursors(1), engine('find', 1),
+    ...(priorMembers ? [`views.find:view-existence=${priorMembers}/0`] : []), proof, ...writes(1, 'members')];
   return {
     direct: [...snapshot(1, false), ...writes(1)],
     duplicate: snapshot(1, false),
-    attach: attach(false),
-    replace: attach(true),
-    single: [...snapshot(1, true), ...writes(1)],
-    clear: [...snapshot(1, true), ...writes(1, 'clear')],
+    attach,
+    plainRoute: [...snapshot(2, true), ...writes(2)],
+    removeAll: [...snapshot(2, true), ...writes(2, 'delete')],
     empty: [engine('find', 1), proof],
-    sailing: [...snapshot(3, true), ...writes(3, 'replace')],
-    newRecipient: [...snapshot(3, true), ...writes(1, 'replace')],
+    sailing: [...snapshot(3, true), ...writes(3, 'members')],
+    newRecipient: [...snapshot(3, true), ...writes(1, 'members')],
     duplicateSailing: snapshot(2, true)
   };
 }

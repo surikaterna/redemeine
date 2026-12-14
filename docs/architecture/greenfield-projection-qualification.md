@@ -28,18 +28,21 @@ Modes: inline/off, inline/on, own-record/off, own-record/on. `V` = projection DB
 | Warm scenario | Inline/off in exact order | Adds with history | Adds with own-record |
 |---|---|---|---|
 | Existing direct Order | `V.find V.update` | `C.insert W` | `E.find[cursor] R` before writes; `E.update[cursor] W` |
-| Single replace A→B | `V.find E.find[members] V.find[existence] R V.update E.update[members] W` | `C.insert` before `W` | `E.find[cursor]` after first `V.find`; +1 cursor in the existing `E.update` |
-| Single route B | `E.find[members] V.find R V.update` | `C.insert W` | `E.find[cursor]` before `R`; `E.update[cursor] W` |
-| Single clear B | `E.find[members] V.find R V.update E.delete[members] W` | `C.insert` before `W` | `E.find[cursor]` before `R`; `E.update[cursor]` before `E.delete` |
+| Plain attach B while A remains | `V.find E.find[members] V.find[existence] R V.update E.update[members] W` | `C.insert` before `W` | `E.find[cursor]` after first `V.find`; +1 cursor in the existing `E.update` |
+| Plain route A,B | `E.find[members] V.find R V.update W` | `C.insert` before `W` | `E.find[cursor]` before `R`; `E.update[cursor]` with two rows before `W` |
+| Plain detach A,B (each removes itself) | `E.find[members] V.find R V.update E.delete[members] W` | `C.insert` before `W` | `E.find[cursor]` before `R`; `E.update[cursor]` with two rows before `E.delete` |
 | Empty saved membership | `E.find[members] R` | none | none |
 | Sailing `[A,B]`→`[A,C]` and reverse | `E.find[members] V.find R V.update E.update[members] W` | `C.insert` before `W` | `E.find[cursor]` before `R`; +3 cursor rows in the existing `E.update` |
 | Sailing changed-recipient replay | `E.find[members] V.find R V.update E.update[members] W` | `C.insert` before `W` | `E.find[cursor]` before `R`; +1 cursor in the existing `E.update` |
 
 `W` appears at most once per definition. Existing direct inline/off asserts majority `find`, majority+journal conditional single update including both revision and incarnation, no upsert, and no confirmation command. Sailing touches three views in one command, plus one member row and either three inline markers or three own-record cursors. No target, duplicate and changed-recipient deliveries have independent gates: empty only finds members and proves the snapshot; same-recipient replay does not write or read history; identical republished bytes after a primary attachment reroute and write only `D`, its marker, changed membership and, if enabled, a new immutable history receipt. The republish fixture is distinct from the broker redelivery in the lost-ACK gate. Command-gating all measured turns rejects any extra namespace, logical role, operation or write item.
 
+The 32 measured cells still use the same event inputs as `a3591d6`. Compare `plain.add / route / removeAll / empty` with the historical `single.replace / route / clear / empty`. Adding B stores `[A,B]` instead of `[B]`, with the same command and item counts. Routing and detaching now touch both documents, with two view writes/markers (one command per collection) and two targets per history receipt if enabled. Only plain inline/off routing needs a new command, the write transaction commit for two view writes. Detach still deletes one row after both handlers remove themselves. More retained BSON, state bytes and callback work are expected with increased fanout; there is no new fixed overhead for a given recipient count.
+
 ## Real failure evidence versus measured fixtures
 
 - The measured inputs are deterministic synthetic notifications/definitions, with existing views and controlled retained BSON. The transports, Mongo transactions, command bytes and state/receipt checks are real. This is serialized local receive-to-ACK-call latency, not application end-to-end capacity or proof about a source producer.
+- All four modes also exercise mixed public DSL routing, including shared Vessel recipients, materialization of a new Order candidate and replay for a new target. For the Meerkat P2 case, an absent nonmember cannot edit Port's member edge. An actual member's removal is faulted inside the Mongo transaction after its view operation; no partial state or ACK is allowed. Rabbit redelivery commits the ordinary view/marker, membership deletion and optional history in the same majority+journal transaction before ACK.
 - On the real stack, the harness checks empty-DB startup and DLX, a TCP relay dropping an actual `basic.ack` before it reaches Rabbit followed by `redelivered=true` without a second application, partial completion across two real definitions, bounded explicit recovery using a supplied complete-commit fixture reader, exclusive drain and handoff, same-operation majority proof, and `SIGKILL` before the ACK both before and after the original write can be proven majority-visible.
 - The process-kill test does **not** unlock the dirty epoch or ACK its pending broker message as production work. It verifies broker requeue and refusal to restart the same deployment, including after an initially local write becomes majority-visible. A same-process transaction can resume after retrying its original commit identity; an exhausted direct retry or lost session identity cannot.
 - The clean-paused handoff gate runs the packed entry point in a child with an unavailable recovery reader. Rabbit and Mongo TCP taps record zero connections before that child exits cleanly. The successor remains offline, retries a complete explicit interval against real Mongo, requires an explicit continuity assertion, and only then opens Rabbit. The partial-definition case also shuts down paused, then requires explicit safe replay under a successor. A healthy epoch adds only the startup pause-file lookup, with no added warm filesystem, Mongo or broker I/O.
@@ -50,7 +53,7 @@ REDEMEINE_MONGO_MAJOR=6 pnpm --filter @redemeine/projection-runtime-store-mongod
 REDEMEINE_MONGO_MAJOR=8 pnpm --filter @redemeine/projection-runtime-store-mongodb run test:greenfield-mongo
 ```
 
-## PR #183 results
+## Historical PR #183 results (before unified sets for plain joins)
 
 Measured the implementation revision `6c59ebbd0ce840bf2c1c55a6a261635a68f95c7a` on Node 24.21.0 / pnpm 11.9.0 with RabbitMQ 4.1.4. The full runs measure 100 turns after 10 warmups in each of 32 cells; the MongoDB 8.0.14 smoke passed with 6 measured + 10 warmups per cell. The host trace found only configured Rabbit and the three Mongo endpoints; 3 opens, 3 fsyncs and 1 unlink for the epoch, and no warm-delivery file calls. The Linux gate accounts separately for at most one runtime clock-calibration file probe before the first ACK. No application Mongo command or connection occurred on startup.
 

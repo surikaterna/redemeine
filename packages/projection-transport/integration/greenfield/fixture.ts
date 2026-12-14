@@ -53,7 +53,10 @@ export async function awaitEvidence<T>(check: () => T | undefined | Promise<T | 
 }
 
 export function wire(sequence: number, event: string, payload: ProjectionJsonObject = {}, primary = false) {
-  const binding = primary ? SAIL : ORDER;
+  return wireFrom(primary ? SAIL : ORDER, primary ? SAIL_SOURCE : ORDER_SOURCE, sequence, event, payload);
+}
+
+export function wireFrom(binding: typeof ORDER, sourceId: string, sequence: number, event: string, payload: ProjectionJsonObject = {}) {
   const id = randomUUID();
   return {
     id,
@@ -61,7 +64,7 @@ export function wire(sequence: number, event: string, payload: ProjectionJsonObj
       JSON.stringify({
         id,
         partitionId: PARTITION,
-        streamId: primary ? SAIL_SOURCE : ORDER_SOURCE,
+        streamId: sourceId,
         commitSequence: sequence,
         events: [{ ...binding, id: randomUUID(), version: sequence, type: event, payload, timestamp: '2026-12-02T00:00:00Z' }]
       })
@@ -69,7 +72,7 @@ export function wire(sequence: number, event: string, payload: ProjectionJsonObj
   };
 }
 
-export function definition(mode: Mode, kind: 'direct' | 'single' | 'many', name = 'views'): GreenfieldProjectionRegistration<State> {
+export function definition(mode: Mode, kind: 'direct' | 'plain' | 'many', name = 'views'): GreenfieldProjectionRegistration<State> {
   const [strategy, history] = mode;
   const bump = (state: State) => {
     state.count += 1;

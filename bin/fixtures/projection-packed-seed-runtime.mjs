@@ -95,6 +95,7 @@ async function dispatch(fixture, strategy) {
   assert.deepEqual([view.state.count, view.sequence, store.inspectHistory().length], [42, 0, 1]);
   assert.deepEqual(store.inspectMembers(scope, { aggregateType: 'Order', aggregateId: 'order-1' }), ['A']);
   assert.deepEqual(store.inspectMembers(scope, { aggregateType: 'Port', aggregateId: 'port-1' }), ['A']);
+  assert.deepEqual(store.inspectMembers(scope, { aggregateType: 'Vessel', aggregateId: 'vessel-1' }), ['A']);
 }
 
 for (const fixture of [esm, cjs]) {

@@ -12,16 +12,23 @@ import { MongoClient } from 'mongodb';
 const aggregate = (aggregateType) => ({ aggregateType, initialState: { lower: { total: 0 } }, pure: { eventProjectors: {} } });
 const primary = aggregate('Board');
 const order = Object.assign(() => undefined, aggregate('Order'));
+const vessel = aggregate('Vessel');
 const binding = joinInitializer(order, { from: 'snapshot' });
 const definition = createProjection('views', () => ({ value: 0 }))
   .from(primary, {
     attach(draft, event, context) {
       draft.value++;
       context.subscribeTo(binding, event.payload.order);
+      context.subscribeTo(vessel, 'vessel-1');
     }
   })
   .identity(() => 'A')
   .join(order, {})
+  .join(vessel, {
+    report(draft) {
+      draft.value++;
+    }
+  })
   .deduplication({ strategy: 'in_document' })
   .onJoinInitialize(binding, (draft, seed) => {
     draft.value += seed.lower.total;
@@ -63,19 +70,9 @@ const options = {
   definitions: [{ generation: 'v1', viewCollection: 'views', projectionChanges: 'changes', definition, joinSeedReaders: [seed] }]
 };
 
-async function dispatch() {
-  let settle;
-  const settled = new Promise((resolve) => {
-    settle = resolve;
-  });
-  const service = await openGreenfieldProjectionService({ ...options, observeSettlement: settle });
-  const mongo = new MongoClient(mongoUri);
-  const rabbit = await connect(rabbitUrl);
-  const admin = await rabbit.createConfirmChannel();
-  const db = mongo.db(database);
+async function deliver(admin, settled, event) {
   let timer;
   try {
-    await service.start();
     const id = randomUUID();
     admin.sendToQueue(
       options.queue,
@@ -88,11 +85,8 @@ async function dispatch() {
           events: [
             {
               id: randomUUID(),
-              aggregateType: 'Board',
-              aggregateId: 'A',
               version: 1,
-              type: 'attach',
-              payload: { order: 'order-1' },
+              ...event,
               timestamp: '2026-12-02T00:00:00Z'
             }
           ]
@@ -108,12 +102,37 @@ async function dispatch() {
       })
     ]);
     assert.equal(outcome.kind, 'ack');
-    assert.equal(reads, 1);
-    assert.deepEqual((await db.collection('views').findOne({ _id: 'A' }))?.state, { value: 42 });
-    assert.equal((await db.collection('engine').findOne({ kind: 'members' }))?.seeds[0].provenance.seedName, 'Order');
-    assert.equal((await db.collection('changes').findOne())?.targets[0].transitions[0].joinSeeds[0].seedName, 'Order');
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function dispatch() {
+  let settle;
+  const service = await openGreenfieldProjectionService({ ...options, observeSettlement: (outcome) => settle(outcome) });
+  const mongo = new MongoClient(mongoUri);
+  const rabbit = await connect(rabbitUrl);
+  const admin = await rabbit.createConfirmChannel();
+  const db = mongo.db(database);
+  const send = (event) =>
+    deliver(
+      admin,
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+      event
+    );
+  try {
+    await service.start();
+    await send({ aggregateType: 'Board', aggregateId: 'A', type: 'attach', payload: { order: 'order-1' } });
+    assert.equal(reads, 1);
+    assert.deepEqual((await db.collection('views').findOne({ _id: 'A' }))?.state, { value: 42 });
+    assert.equal((await db.collection('engine').findOne({ kind: 'members', 'seeds.0': { $exists: true } }))?.seeds[0].provenance.seedName, 'Order');
+    assert.equal((await db.collection('changes').findOne())?.targets[0].transitions[0].joinSeeds[0].seedName, 'Order');
+    await send({ aggregateType: 'Vessel', aggregateId: 'vessel-1', type: 'report', payload: {} });
+    assert.deepEqual((await db.collection('views').findOne({ _id: 'A' }))?.state, { value: 43 });
+    assert.equal(reads, 1);
+  } finally {
     await service.shutdown();
     await admin.deleteQueue(options.queue);
     await admin.deleteExchange(options.deadLetterExchange);

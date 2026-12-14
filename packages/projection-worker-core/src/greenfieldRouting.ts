@@ -1,7 +1,4 @@
-import type {
-  JoinStreamDefinition,
-  ProjectionHandler
-} from '@redemeine/projection';
+import type { JoinStreamDefinition, ProjectionHandler } from '@redemeine/projection';
 import {
   type ProjectionEvent,
   type ProjectionGreenfieldMemberBinding,
@@ -21,10 +18,7 @@ import { sourceEventToProjectionEvent } from './projectionCommitRouting';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 import { assertJoinSeedBindings } from './joinSeedReaders';
 
-export type GreenfieldCardinality = 'single' | 'many';
-
 export interface GreenfieldDefinition<T> extends ProjectionCommitRegistryInput<T> {
-  readonly bindings: ReadonlyMap<string, GreenfieldCardinality>;
   readonly joins: ReadonlyMap<string, JoinStreamDefinition<T>>;
   readonly primary: string;
   readonly progressPlacement: ProjectionGreenfieldProgressPlacement;
@@ -56,12 +50,11 @@ function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>, capable
   if (progressPlacement !== 'in_document' && progressPlacement !== 'own_record') {
     throw new Error('Greenfield projections require target progress.');
   }
-  const bindings = new Map<string, GreenfieldCardinality>();
   const joins = new Map<string, JoinStreamDefinition<T>>();
   for (const join of definition.joinStreams ?? []) {
     const type = join.aggregate.aggregateType;
     requireGreenfieldId(type);
-    if (type === primary || bindings.has(type)) throw new Error(`Ambiguous greenfield join: ${type}.`);
+    if (type === primary || joins.has(type)) throw new Error(`Ambiguous greenfield join: ${type}.`);
     const candidateSelectors = join.candidateSelectors;
     if (
       candidateSelectors !== undefined &&
@@ -72,7 +65,6 @@ function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>, capable
     ) {
       throw new Error(`Greenfield .joinRight(${type}) requires matching handlers.`);
     }
-    bindings.set(type, candidateSelectors === undefined && !hasInitializer(definition, type) ? 'single' : 'many');
     joins.set(type, {
       aggregate: join.aggregate,
       handlers: { ...join.handlers },
@@ -82,7 +74,6 @@ function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>, capable
   return {
     ...input,
     joinSeedReaders: Object.freeze([...(input.joinSeedReaders ?? [])]),
-    bindings,
     joins,
     primary,
     progressPlacement,
@@ -97,21 +88,12 @@ function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>, capable
   };
 }
 
-function hasInitializer<T>(definition: ProjectionCommitRegistryInput<T>['definition'], type: string): boolean {
-  return definition.joinInitializers?.some(({ binding }) => binding.sourceAggregateType === type) ?? false;
-}
-
 function assertGreenfieldJoinCapabilities<T>(definition: ProjectionCommitRegistryInput<T>['definition']): void {
   if (definition.joinMembership !== undefined && definition.joinMembership !== 'set-v1') {
     throw new Error('Unsupported greenfield join membership format.');
   }
-  // The shared DSL's marker applies to the whole definition; a selector-free sibling is not an explicit singleton.
-  if (
-    definition.joinMembership === 'set-v1' &&
-    (!definition.joinStreams?.length ||
-      definition.joinStreams.some((join) => join.candidateSelectors === undefined && !hasInitializer(definition, join.aggregate.aggregateType)))
-  ) {
-    throw new Error('Ambiguous greenfield set-v1 join: every joined stream must declare .joinRight(), or use only .join() for single bindings.');
+  if (definition.joinMembership === 'set-v1' && !definition.joinStreams?.length) {
+    throw new Error('Greenfield set-v1 definitions require a joined stream.');
   }
 }
 

@@ -8,7 +8,6 @@ import type { Fixture } from './fixture';
 export async function unsupportedRegistrations(f: Fixture) {
   const primary = { aggregateType: 'Sailing', initialState: {}, pure: { eventProjectors: {} } };
   const order = { ...primary, aggregateType: 'Order', initialState: { count: 0 } };
-  const port = { ...primary, aggregateType: 'Port' };
   const make = () =>
     createProjection('views', () => ({ count: 0 }))
       .from(primary, {})
@@ -54,15 +53,7 @@ export async function unsupportedRegistrations(f: Fixture) {
     [seeded[0]!, [reader, reader], missingOrExtra],
     [seeded[0]!, [{ ...reader }], /authentic reader/],
     [seeded[0]!, [wrongTokenReader], /authentic reader/],
-    [make().joinRight(order, {}).join(port, {}).build(), [], /Ambiguous greenfield set-v1 join/],
-    [
-      make()
-        .join(port, {})
-        .onJoinInitialize(snapshot, () => undefined)
-        .build(),
-      [reader],
-      /Ambiguous greenfield set-v1 join/
-    ]
+    [{ ...make().build(), joinMembership: 'wrong' } as unknown as ReturnType<ReturnType<typeof make>['build']>, [], /Unsupported greenfield join membership format/]
   ] as const) {
     await assert.rejects(openGreenfieldProjectionService({ ...options, definitions: [{ ...registration, definition, joinSeedReaders }] }), error);
   }
@@ -71,5 +62,5 @@ export async function unsupportedRegistrations(f: Fixture) {
   assert.equal(f.measured?.rabbit.connections, 0);
   assert.equal(f.measured?.mongo.connections, 0);
   await f.mark(false);
-  console.log('Greenfield service rejected missing/extraneous seed readers and ambiguous mixed joins before owner or network admission.');
+  console.log('Greenfield service rejected invalid formats and missing/extraneous seed readers before owner or network admission.');
 }

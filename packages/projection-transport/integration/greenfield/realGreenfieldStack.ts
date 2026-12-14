@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { connect } from 'amqplib';
 import { MongoClient } from 'mongodb';
-import { benchmarkDirect, benchmarkSailing, benchmarkSingle } from './benchmark';
+import { benchmarkDirect, benchmarkPlain, benchmarkSailing } from './benchmark';
 import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './brokerFaults';
 import { fixture, modes, required } from './fixture';
 import { hostIo } from './hostIo';
@@ -12,6 +12,7 @@ import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
 import { unsupportedRegistrations } from './registration';
 import { seededReattach, seededRollback, seededTurns } from './seeded';
+import { mixedTargetRoutes, p2AndOwnerRollback } from './targetMembership';
 
 async function main() {
   const measured = Number(required('GREENFIELD_MEASURED'));
@@ -58,10 +59,12 @@ async function main() {
       const repeats = { warmup, measured };
       benchmarks[mode.join('/')] = {
         direct: await withWire(`direct_${index}`, (f) => benchmarkDirect(f, mode, repeats)),
-        single: await withWire(`single_${index}`, (f) => benchmarkSingle(f, mode, repeats)),
+        plain: await withWire(`plain_${index}`, (f) => benchmarkPlain(f, mode, repeats)),
         sailing: await withWire(`sailing_${index}`, (f) => benchmarkSailing(f, mode, repeats))
       };
       console.log(`Measured command gates passed: ${mode.join('/')}`);
+      await run(`mixed_targets_${index}`, (f) => mixedTargetRoutes(f, mode));
+      await run(`owner_removal_${index}`, (f) => p2AndOwnerRollback(f, mode, mongo));
       await run(`lostack_${index}`, (f) => lostAck(f, mode));
       await run(`recover_${index}`, (f) => exceptionalRecovery(f, mode));
       await run(`late_${index}`, (f) => latePublication(f, mongo, mode));
@@ -82,7 +85,7 @@ async function main() {
       required('GREENFIELD_RECEIPT'),
       `${JSON.stringify(
         {
-          bead: 'redemeine-50t2.5',
+          bead: 'redemeine-50t2.19',
           pr: 183,
           revision: required('GREENFIELD_REVISION'),
           dirty: required('GREENFIELD_DIRTY') !== 'false',
@@ -95,6 +98,8 @@ async function main() {
             'pristineStartup',
             'unsupportedRegistrations',
             'deadLetter',
+            'mixedTargetRoutes',
+            'p2AndOwnerRollback',
             'lostAck',
             'exceptionalRecovery',
             'cleanPausedRecovery',

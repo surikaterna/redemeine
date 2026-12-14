@@ -15,7 +15,6 @@ import {
   validateJoinMembershipSeeds
 } from '@redemeine/projection-runtime-core';
 import type { JoinSeedProvenance } from '@redemeine/projection';
-import type { GreenfieldCardinality } from './greenfieldRouting';
 import type { JoinSeedReader } from './joinSeedReaders';
 import { assertJoinSeedDeployment, replaceJoinSeedProof, type JoinSeedEdges } from './joinSeedReduction';
 
@@ -34,15 +33,11 @@ class MembershipRow {
 
   constructor(
     readonly binding: ProjectionGreenfieldMemberBinding,
-    readonly cardinality: GreenfieldCardinality,
     saved: ProjectionGreenfieldMembers,
     readers: ReadonlyMap<string, JoinSeedReader> | undefined
   ) {
     const { targetDocumentIds, seeds } = saved;
     validateJoinTargetSet(targetDocumentIds);
-    if (cardinality === 'single' && targetDocumentIds.length > 1) {
-      throw new ProjectionGreenfieldSnapshotError('Persisted single membership contains multiple targets.');
-    }
     if (seeds !== undefined) {
       validateJoinMembershipSeeds({ ...binding, ...saved });
       for (const { provenance } of seeds) assertJoinSeedDeployment(provenance, readers?.get(binding.aggregateType));
@@ -54,10 +49,6 @@ class MembershipRow {
 
   edit({ targetDocumentId, attach, eventIndex }: GreenfieldMembershipEdit): void {
     if (attach && this.current.has(targetDocumentId)) return;
-    if (this.cardinality === 'single') {
-      this.current.clear();
-      this.attachedAt.clear();
-    }
     if (attach) {
       this.current.add(targetDocumentId);
       this.attachedAt.set(targetDocumentId, eventIndex);
@@ -100,7 +91,6 @@ export class GreenfieldMembership {
   constructor(
     private readonly request: ProjectionGreenfieldSnapshotRequest,
     private readonly snapshot: ProjectionGreenfieldSnapshot,
-    private readonly bindings: ReadonlyMap<string, GreenfieldCardinality>,
     private readonly readers?: ReadonlyMap<string, JoinSeedReader>,
     edited?: ReadonlyMap<string, { binding: ProjectionGreenfieldMemberBinding; saved: ProjectionGreenfieldMembers }>
   ) {
@@ -181,11 +171,9 @@ export class GreenfieldMembership {
   }
 
   private open(binding: ProjectionGreenfieldMemberBinding, saved: ProjectionGreenfieldMembers = { targetDocumentIds: [] }): MembershipRow {
-    const cardinality = this.bindings.get(binding.aggregateType);
-    if (!cardinality) throw new Error(`Unregistered greenfield join: ${binding.aggregateType}.`);
     if (saved.targetDocumentIds.some((id) => !isProjectionGreenfieldIdentifier(id))) {
       throw new ProjectionGreenfieldSnapshotError('Invalid persisted membership target ID.');
     }
-    return new MembershipRow(binding, cardinality, saved, this.readers);
+    return new MembershipRow(binding, saved, this.readers);
   }
 }
