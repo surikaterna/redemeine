@@ -41,7 +41,9 @@ for i in $(seq 1 60); do
   if [[ "$i" == 60 ]]; then echo 'Real stack failed to start' >&2; exit 1; fi
   sleep 1
 done
-bash ../../scripts/check-greenfield-rabbit-provisioning.sh docker exec "$RABBIT" rabbitmqctl --quiet
+rabbitctl=(docker exec --user rabbitmq "$RABBIT" rabbitmqctl --quiet)
+"${rabbitctl[@]}" await_startup --timeout 45
+bash ../../scripts/check-greenfield-rabbit-provisioning.sh "${rabbitctl[@]}"
 docker exec "$MONGO" mongosh --port "$MONGO_PORT" --quiet --eval \
   "rs.initiate({_id:'greenfield',members:[
     {_id:0,host:'127.0.0.1:${MONGO_PORT}'},
