@@ -86,7 +86,7 @@ function laneRoute(targetId: string) {
 function watermarkWrite(name: string, total: number, sequence: number) {
   const checkpoint = { sequence, timestamp: `2026-04-09T00:00:${String(sequence).padStart(2, '0')}.000Z` };
   return {
-    routingKeySource: `${projectionName}:doc-${total}`,
+    routingKeySource: `${projectionName}:doc-${total}` as const,
     documents: [{ documentId: `${name}-doc-${total}`, mode: 'full' as const, fullDocument: { total }, checkpoint }],
     dedupe: { upserts: [{ key: `${name}:dedupe:${sequence}`, checkpoint }] }
   };
