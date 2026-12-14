@@ -13,6 +13,7 @@ import { Meter } from './measure';
 async function benchmark(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
   const shape = process.argv[2];
   assert(shape === 'indexed' || shape === 'hot' || shape === 'disjoint' || shape === 'shared' || shape === 'sailing');
+  if (shape === 'indexed') assert.equal(meter.credit, 1);
   const { deadLetterExchange, deadLetterRoutingKey } = f.options;
   await f.rabbit.assertExchange(deadLetterExchange, 'direct', { durable: true });
   await f.rabbit.assertQueue(f.queue, { durable: true, deadLetterExchange, deadLetterRoutingKey, arguments: { 'x-queue-type': 'classic' } });
@@ -30,7 +31,7 @@ async function benchmark(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
     workload,
     queue: {
       type: 'classic',
-      credit: 1,
+      credit: meter.credit,
       deliveryConcurrency: 1,
       definitions: 1,
       definitionConcurrency: 1,
@@ -73,7 +74,7 @@ async function main() {
     const taps = { mongo: await mongoWire(primary), rabbit: await rabbitAckProxy(url, false) };
     try {
       const f = await fixture(mongo.db(`backlog_${randomUUID()}`), await rabbit.createConfirmChannel(), taps);
-      const result = await benchmark(f, new Meter(taps.mongo, 20, count));
+      const result = await benchmark(f, new Meter(taps.mongo, 20, count, Number(process.argv[3] ?? 1)));
       console.log(JSON.stringify({ environment, ...result }));
     } finally {
       await Promise.all([taps.mongo.close(), taps.rabbit.close()]);

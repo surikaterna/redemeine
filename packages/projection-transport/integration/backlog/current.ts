@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
 import { openGreenfieldProjectionService } from '../../src/greenfield';
 import { definition, type Fixture, keys, majority, ORDER, ORDER_SOURCE, type Row, wireFrom } from '../greenfield/fixture';
-import { type Meter, preload } from './measure';
+import { ingress, type Meter, preload } from './measure';
 
 export type Shape = 'hot' | 'disjoint' | 'shared' | 'sailing';
 
@@ -79,8 +79,12 @@ export async function current(f: Fixture, shape: Shape, meter: Meter) {
   const { observeMongo: _unused, ...options } = f.options;
   const service = await openGreenfieldProjectionService({
     ...options,
+    ...ingress(meter.credit),
     definitions: [registration],
-    observeDeliveryTiming: meter.observe,
+    observeDeliveryTiming: (timing) => {
+      if (timing.messageId !== messages[timing.event.deliveryTag - 1]?.id) meter.fail(new Error('Unexpected ACK order'));
+      meter.observe(timing);
+    },
     observePause: (pause) => meter.fail(new Error(`Worker paused: ${JSON.stringify(pause)}`)),
     observeRabbitLoss: () => meter.fail(new Error('Rabbit connection lost'))
   });

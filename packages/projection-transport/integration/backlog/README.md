@@ -20,7 +20,7 @@ a new Node process, database, queue and owner directory on that same stack.
 All messages are synthetic, persistent, one event per commit. The publisher
 honors backpressure, waits for confirms and checks the **entire** ready count
 with zero consumers before consumption. No timed publishing, source insertion,
-or per-message oracle queries. One durable classic queue, prefetch one, one
+or per-message oracle queries. One durable classic queue, default prefetch one, one
 in-flight delivery, one definition (no parallel definition work), inline progress,
 history off, 16 KiB message limit. These are separate settings, not a concurrency sweep.
 
@@ -56,4 +56,40 @@ container memory or a continuous high-water mark. Proxies affect latency.
 This is a baseline, not a speed gate. Outstanding matrix: repeated randomized
 orders and longer runs on both Mongo majors, history/own-record placement,
 more payload sizes and membership fanouts, multi-definition dispatch, and
-independent credit/delivery sweeps only where the runner safely supports them.
+independent delivery sweeps only where the runner safely supports them.
+
+## Raw credit experiment (redemeine-50t2.26)
+
+```sh
+BACKLOG_CREDITS='1 2 10 25 50' BACKLOG_COUNT=1000 \
+  bash packages/projection-transport/integration/backlog/run.sh credit hot sailing
+```
+
+`credit` runs the fault matrix once, at all five settings. Other cases run once
+per listed credit (indexed accepts only 1). The source-only symbol used here is
+not exported by either package entry point. Production stays at **1**. Neither
+delivery nor definition execution width changes. `queueWaitMs` measures raw
+callback to head start; `turnMs` includes decode through the local settlement
+call. `ackToStartMs` includes telemetry. Indexed has no distinct head timestamp
+and uses callback entry. Session raw peaks include warmups; external and
+array-buffer samples overlap and must not be added together.
+
+The launcher sets and checks Rabbit `max_message_size=65536` **before** loading
+the empty broker. Never infer that bound from the worker decode limit: amqplib
+already has the whole body. Previously queued or imported messages must also
+meet the broker bound. Retained raw bodies including the head are limited to
+P × 65536 (3,276,800 bytes at 50). Without that provisioning, budget production
+credit 1 against Rabbit's actual message limit (up to 512 MiB), plus properties,
+framing, client buffers, decoded head, Mongo and GC. Account for queued turns,
+slow I/O and retries in the consumer acknowledgement timeout.
+
+Fault cases preload P+1. A held synthetic dispatch fills credit with 64 KiB
+bodies and checks one ready successor, retry, exhausted pause/replay, offline
+recovery and actual broker cancellation by queue deletion (no continuity claim
+after deletion). Real Mongo increments check same-source effects and markers
+after asymmetric client loss with an exclusive replacement refused, and after
+the first basic.ack is dropped on the wire (both marker placements). Another
+head can be admitted before socket loss is observable. Replay checks exact IDs,
+redelivery flags and channel-local tags. This is scoped to the pinned, strictly
+declared nonpriority classic broker with one ordered producer and no other
+readers, expiry, overflow or queue recreation, not a general requeue guarantee.
