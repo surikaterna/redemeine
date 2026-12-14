@@ -4,7 +4,7 @@ import * as ts from 'typescript';
 import { canonicalSymbol } from './schemaRegistryIdentity';
 
 export type DefinitionEvidence = { kind: 'aggregate' | 'projection'; commit: boolean };
-const packageNames = new Set(['@redemeine/aggregate', '@redemeine/projection', '@redemeine/projection-runtime-core']);
+const packageNames = new Set(['@redemeine/aggregate', '@redemeine/projection']);
 
 export function canonicalCreatorSignature(signature: ts.Signature): boolean {
   const declaration = signature.declaration;
@@ -15,8 +15,11 @@ export function canonicalCreatorSignature(signature: ts.Signature): boolean {
   return false;
 }
 
-export function aggregateReferenceEvidence(checker: ts.TypeChecker, type: ts.Type,
-  cache: Map<string, string | undefined>): 'built' | 'definition' | 'source' | 'narrow' | undefined {
+export function aggregateReferenceEvidence(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  cache: Map<string, string | undefined>
+): 'built' | 'definition' | 'source' | 'narrow' | undefined {
   for (const key of ['aggregateType', 'process', 'initialState']) {
     for (const node of checker.getPropertyOfType(type, key)?.declarations ?? []) {
       if (declarationEvidence(node, cache)?.kind === 'aggregate') return 'built';
@@ -57,8 +60,9 @@ function declarationEvidence(node: ts.Node, cache: Map<string, string | undefine
   for (let current: ts.Node | undefined = node; current; current = current.parent) {
     if (!ts.isInterfaceDeclaration(current) && !ts.isTypeAliasDeclaration(current)) continue;
     const name = current.name.text;
-    if (packageId === '@redemeine/aggregate' && ['BuiltAggregate', 'DecoratedAggregate', 'BuiltAggregateResult'].includes(name)) return { kind: 'aggregate', commit: false };
-    if (packageId !== '@redemeine/aggregate' && ['ProjectionDefinition', 'ProjectionCommitDefinition'].includes(name)) {
+    if (packageId === '@redemeine/aggregate' && ['BuiltAggregate', 'DecoratedAggregate', 'BuiltAggregateResult'].includes(name))
+      return { kind: 'aggregate', commit: false };
+    if (packageId === '@redemeine/projection' && ['ProjectionDefinition', 'ProjectionCommitDefinition'].includes(name)) {
       return { kind: 'projection', commit: name === 'ProjectionCommitDefinition' };
     }
     if (packageId === '@redemeine/aggregate' && name === 'AggregateBuilder') {
@@ -74,8 +78,12 @@ export function canonicalAggregateDeclaration(node: ts.Node): boolean {
   return declarationEvidence(node, new Map())?.kind === 'aggregate';
 }
 
-export function definitionEvidence(checker: ts.TypeChecker, symbol: ts.Symbol, type: ts.Type,
-  cache: Map<string, string | undefined>): DefinitionEvidence | undefined {
+export function definitionEvidence(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  type: ts.Type,
+  cache: Map<string, string | undefined>
+): DefinitionEvidence | undefined {
   if (type.isUnion()) {
     for (const part of type.types) {
       const evidence = definitionEvidence(checker, symbol, part, cache);
@@ -93,6 +101,10 @@ export function definitionEvidence(checker: ts.TypeChecker, symbol: ts.Symbol, t
       if (evidence) return evidence;
     }
   }
+  return callEvidence(checker, symbol, cache);
+}
+
+function callEvidence(checker: ts.TypeChecker, symbol: ts.Symbol, cache: Map<string, string | undefined>): DefinitionEvidence | undefined {
   let declaration: ts.Declaration | undefined;
   try {
     declaration = canonicalSymbol(checker, symbol).valueDeclaration;
@@ -100,10 +112,21 @@ export function definitionEvidence(checker: ts.TypeChecker, symbol: ts.Symbol, t
     // Without retained contract evidence an unresolved alias is unrelated, not a candidate.
     return;
   }
-  let expression = declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer :
-    declaration && ts.isExportAssignment(declaration) ? declaration.expression : undefined;
-  while (expression && (ts.isAsExpression(expression) || ts.isTypeAssertionExpression(expression) ||
-      ts.isParenthesizedExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isNonNullExpression(expression))) expression = expression.expression;
+  let expression =
+    declaration && ts.isVariableDeclaration(declaration)
+      ? declaration.initializer
+      : declaration && ts.isExportAssignment(declaration)
+        ? declaration.expression
+        : undefined;
+  while (
+    expression &&
+    (ts.isAsExpression(expression) ||
+      ts.isTypeAssertionExpression(expression) ||
+      ts.isParenthesizedExpression(expression) ||
+      ts.isSatisfiesExpression(expression) ||
+      ts.isNonNullExpression(expression))
+  )
+    expression = expression.expression;
   if (!expression || !ts.isCallExpression(expression)) return;
   const signature = checker.getResolvedSignature(expression);
   if (!signature?.declaration) return;
