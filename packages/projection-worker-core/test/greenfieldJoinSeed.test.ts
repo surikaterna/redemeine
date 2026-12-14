@@ -312,3 +312,50 @@ test.each([
   expect(store.inspectTarget({ ...scope, progressPlacement: 'in_document', sourceId: orderSource }, 'A')).not.toHaveProperty('sequence');
   expect(store.inspectHistory()).toEqual([]);
 });
+
+test.each(['producer', 'unrelated'])('width two fences named and opaque seed reads against %s', async (name) => {
+  const producer = createProjection(name, () => ({ n: 0 }))
+    .from(primary, {
+      attach(draft) {
+        draft.n++;
+      }
+    })
+    .identity(() => 'producer-id')
+    .deduplication({ strategy: 'in_document' })
+    .build();
+  const reader = bindJoinSeedReader(named, {
+    seedGeneration: 'g2',
+    policy: 'bestEffort',
+    async readOne(aggregateId) {
+      return {
+        state: { nested: { n: 10 } },
+        provenance: {
+          ...portBinding,
+          aggregateId,
+          documentId: aggregateId,
+          from: 'projection',
+          seedName: 'producer',
+          seedGeneration: 'g2',
+          position: { kind: 'unknown' }
+        }
+      };
+    }
+  });
+  const definition = authored('own_record')
+    .join(port, {})
+    .joinRight(port, {})
+    .onJoinInitialize(named, () => {})
+    .build();
+  const independentContext = jest.fn(() => new InMemoryGreenfieldProjectionStore());
+  const store = Object.assign(new InMemoryGreenfieldProjectionStore(), { independentContext });
+  const read = jest.fn(async () => seedOf(proven));
+  const source = { definition: producer, generation: 'v1' };
+  const consumer = { definition, generation: 'v1', joinSeedReaders: [bind(read), reader] };
+  const write = jest.spyOn(store, 'commitProjectionSourceCommit');
+  write.mockResolvedValueOnce({ status: 'retryable', reason: 'producer failed' });
+  const coordinator = createGreenfieldProjectionCommitCoordinator({ definitionWidth: 2, store, definitions: [source, consumer] });
+  expect((await coordinator.process(attach({ both: true }))).status).toBe('retryable');
+  expect(read).not.toHaveBeenCalled();
+  createGreenfieldProjectionCommitCoordinator({ definitionWidth: 2, store, definitions: [consumer, source] });
+  expect(independentContext).not.toHaveBeenCalled();
+});
