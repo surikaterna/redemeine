@@ -10,7 +10,7 @@ import type {
 } from './leanRabbitContracts';
 import { readLeanRecoveryInterval } from './leanRabbitRecovery';
 import type { RabbitDelivery, RabbitSettlementEvent } from './rabbitWorker';
-import { type DecodeTapewormCommitResult, decodeTapewormProjectionCommit } from './tapewormDecoder';
+import { type DecodeTapewormCommitResult, decodeOwnedTapewormProjectionCommit } from './tapewormDecoder';
 
 interface Session {
   readonly channel: LeanProjectionRabbitChannel;
@@ -234,7 +234,7 @@ export class LeanProjectionRabbitWorker {
     }
     try {
       const wire: unknown = JSON.parse(utf8.decode(message.content));
-      return decodeTapewormProjectionCommit(wire, message.properties.messageId, this.options.partitionId);
+      return decodeOwnedTapewormProjectionCommit(wire, message.properties.messageId, this.options.partitionId);
     } catch {
       return { status: 'malformed', reason: 'Rabbit message is not valid UTF-8 JSON.' };
     }

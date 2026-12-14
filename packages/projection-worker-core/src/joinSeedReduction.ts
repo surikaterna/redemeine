@@ -13,10 +13,9 @@ import type {
   ProjectionSourceCommit,
   ProjectionSourceEvent
 } from '@redemeine/projection-runtime-core';
-import { checkedJoinMembershipKey, isJoinSeedIdentity, ownProjectionState, ProjectionJoinMembershipValidationError } from '@redemeine/projection-runtime-core';
+import { checkedJoinMembershipKey, isJoinSeedIdentity, ProjectionJoinMembershipValidationError } from '@redemeine/projection-runtime-core';
 import type { Draft } from 'immer';
 import type { JoinSeedReader, JoinSeedRead } from './joinSeedReaders';
-import { sourceEventToProjectionEvent } from './projectionCommitRouting';
 import { observeThenable } from './synchronousResult';
 
 export interface JoinSeedInput {
@@ -151,7 +150,7 @@ export class JoinSeedEvent<T> {
     change.present = subscribe;
   }
 
-  finish(draft: Draft<T>): void {
+  finish(draft: Draft<T>, callbackEvent: ProjectionEvent): void {
     const { seeds, event, commit, target, edges, order } = this.settings;
     const changes = [...this.changes.values()];
     const effective = changes.flatMap((change) => (change.requested ? [{ change, request: change.requested }] : []));
@@ -168,7 +167,7 @@ export class JoinSeedEvent<T> {
     for (const { change, request } of effective) {
       const seed = seeds.loaded.get(request.input.key)!;
       const coverage = coverageFor(seed.provenance, event, commit);
-      runInitializer(request.initializer, draft, seed, target, sourceEventToProjectionEvent(event), coverage);
+      runInitializer(request.initializer, draft, seed, target, callbackEvent, coverage);
       this.applied.push(seed.provenance);
       change.retainedProof = seed.provenance;
     }
@@ -187,13 +186,10 @@ function runInitializer<T>(
   event: ProjectionEvent,
   coverage: JoinSeedEventCoverage
 ): void {
-  const detachedEvent = structuredClone(event);
-  // The callback sees a detached source event, not a BSON value to be persisted.
-  if (!ownProjectionState(detachedEvent)) throw new Error('Join initializer event could not be made immutable.');
   const result: unknown = registration.initialize(
     draft,
     seed.state,
-    Object.freeze({ event: detachedEvent, targetDocumentId, provenance: seed.provenance, coverage })
+    Object.freeze({ event, targetDocumentId, provenance: seed.provenance, coverage })
   );
   if (result === undefined) return;
   observeThenable(result);

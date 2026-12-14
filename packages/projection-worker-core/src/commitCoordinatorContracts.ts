@@ -46,6 +46,7 @@ export interface ProjectionCommitCoordinatorOptions<TState = unknown> {
   readonly definitions: readonly ProjectionCommitRegistryDefinition<TState>[];
   readonly store: ProjectionSourceCommitStorePort<TState>;
   readonly sourceOrder: ProjectionSourceOrderPort;
+  /** With any join initializer, the reader transfers complete result graphs for in-place freezing. */
   readonly rangeReader: ProjectionCompleteCommitRangeReader;
   readonly maxCommits: number;
   readonly maxBytes: number;
@@ -69,6 +70,12 @@ export type ProjectionCommitCoordinatorInput<TState = unknown> = Omit<Projection
 );
 
 export interface ProjectionCommitCoordinator {
+  /**
+   * With any join initializer, handing off a commit transfers its entire normalized JSON
+   * graph (including aliases) for in-place freezing, before asynchronous dispatch.
+   * Callers must not mutate transferred data. Without seed initializers, input stays borrowed.
+   */
   process(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
+  /** Same commit-graph ownership contract as process. */
   processPolled(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
 }

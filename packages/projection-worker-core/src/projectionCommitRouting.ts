@@ -7,7 +7,7 @@ import type {
   ProjectionSourceCommitSnapshotLink,
   ProjectionSourceEvent
 } from '@redemeine/projection-runtime-core';
-import { JoinTurnBudget, joinMembershipKey, selectJoinCandidates } from '@redemeine/projection-runtime-core';
+import { isOwnedProjectionJson, JoinTurnBudget, joinMembershipKey, normalizeJoinCandidateResult, selectJoinCandidates } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 
@@ -30,6 +30,17 @@ export interface SetRoutingEntry<TState> {
 
 export type PreplannedSet<T> = { plan: readonly (SetRoutingEntry<T> | null)[]; ids: readonly string[] } | { error: unknown };
 
+const indexedCallbackEvents = new WeakMap<ProjectionSourceEvent, ProjectionEvent>();
+
+function ownedCallbackEvent(source: ProjectionSourceEvent): ProjectionEvent {
+  const cached = indexedCallbackEvents.get(source);
+  if (cached) return cached;
+  if (!isOwnedProjectionJson(source)) throw new Error('Indexed join initialization requires an owned source event.');
+  const event = Object.freeze(sourceEventToProjectionEvent(source));
+  indexedCallbackEvents.set(source, event);
+  return event;
+}
+
 export function preplanSetRouting<TState>(
   definition: ProjectionCommitDefinitionInput<TState>,
   events: readonly ProjectionSourceEvent[]
@@ -49,12 +60,15 @@ export function planSetRouting<TState>(
 ): readonly (SetRoutingEntry<TState> | null)[] {
   const budget = new JoinTurnBudget();
   const rawSelectorBudget = new JoinTurnBudget();
+  const seeded = Boolean(definition.joinInitializers?.length);
   return events.map((source) => {
-    const event = sourceEventToProjectionEvent(source);
+    const event = seeded ? ownedCallbackEvent(source) : sourceEventToProjectionEvent(source);
     const match = findHandler(definition, event);
     if (!match) return null;
     const joined = event.aggregateType !== definition.fromStream.aggregate.aggregateType;
-    const initialTargets = joined ? selectJoinCandidates(event, match.selector, rawSelectorBudget) : identityTargets(definition, event);
+    const initialTargets = !joined ? identityTargets(definition, event)
+      : seeded ? normalizeJoinCandidateResult(match.selector?.(event), rawSelectorBudget)
+      : selectJoinCandidates(event, match.selector, rawSelectorBudget);
     for (const id of initialTargets) budget.add(id);
     return { event, handler: match.handler, initialTargets, ...(joined ? { membershipKey: joinMembershipKey(event.aggregateType, event.aggregateId) } : {}) };
   });

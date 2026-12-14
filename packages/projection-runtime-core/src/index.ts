@@ -30,6 +30,7 @@ export { prepareProjectionSeedWrite } from './contracts/projectionSeedWrite';
 export * from './contracts/dispatchBinding';
 export * from './contracts/greenfieldCommitStore';
 export { validateProjectionGreenfieldSourceCommit } from './contracts/greenfieldSourceCommit';
+export { isOwnedProjectionJson, ownProjectionJson } from './contracts/captureProjectionJson';
 export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets, normalizeJoinCandidateResult } from './joinCandidateRouting';
 export type {
   IProjectionStore,

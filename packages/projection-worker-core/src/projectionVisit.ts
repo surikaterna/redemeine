@@ -53,6 +53,6 @@ export function runProjectionVisit<T>(
   afterEach?: (draft: Draft<T>, event: ProjectionEvent) => void
 ): void {
   context.run(draft, event, handler);
-  seeds?.finish(draft);
+  seeds?.finish(draft, event);
   requireSynchronousResult(afterEach?.(draft, event), 'afterEach');
 }

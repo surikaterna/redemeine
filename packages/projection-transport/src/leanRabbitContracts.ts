@@ -7,6 +7,7 @@ export type LeanProjectionDispatchOutcome =
   | { readonly status: 'retryable' | 'terminal' | 'unresolved'; readonly reason: string };
 
 export interface LeanProjectionDispatch {
+  /** Receives an immutable normalized commit; shared payload references are read-only. */
   process(commit: ProjectionSourceCommit): Promise<LeanProjectionDispatchOutcome>;
 }
 
@@ -43,7 +44,11 @@ export interface LeanProjectionRabbitWorkerOptions {
   readonly maxAttempts?: number;
   readonly retryBackoffMs?: number;
   readonly coordinator: LeanProjectionDispatch;
-  /** Must be scoped to partitionId; the normalized source envelope has no partition field. */
+  /**
+   * Must be scoped to partitionId; the normalized source envelope has no partition field.
+   * Returning a range transfers its entire data graph (including payload/metadata aliases)
+   * to recovery. The worker may freeze it in place; the provider must not mutate it again.
+   */
   readonly recoveryReader?: ProjectionCompleteCommitRangeReader;
   readonly observeSettlement?: (event: RabbitSettlementEvent) => void | Promise<void>;
   readonly observeDeliveryTiming?: (timing: LeanRabbitDeliveryTiming) => void | Promise<void>;

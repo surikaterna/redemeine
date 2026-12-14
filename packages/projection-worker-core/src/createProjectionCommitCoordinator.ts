@@ -2,7 +2,9 @@ import {
   isCompleteCommitRangeCapability,
   createProjectionDispatchBindingProof,
   matchesProjectionDispatchBinding,
+  ownProjectionJson,
   ProjectionDispatchBindingMismatchError,
+  type ProjectionSourceCommitValidationResult,
   validateCompleteCommitRange,
   validateProjectionQueueRegistryManifest,
   validateProjectionSourceCommit
@@ -113,6 +115,7 @@ interface CoordinatorRuntime<TState> {
   targetLanes: ProjectionLaneScheduler;
   maxGapPages: number;
   maxConflictRetries: number;
+  ownsSourceData: boolean;
 }
 
 type GapResult =
@@ -171,6 +174,9 @@ async function readGap<TState>(
     let range;
     try {
       range = await runtime.options.rangeReader.readCompleteRange(request);
+      if (runtime.ownsSourceData && !ownProjectionJson(range)) {
+        return { status: 'failed', outcome: failureOutcome('Complete commit gap must contain plain JSON data.', [], []) };
+      }
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Complete commit gap unavailable.';
       return { status: 'failed', outcome: failureOutcome(reason, [], []) };
@@ -308,8 +314,14 @@ function createRuntime<TState>(options: ProjectionCommitCoordinatorInput<TState>
     sourceLanes: createProjectionLaneScheduler(),
     targetLanes: createProjectionLaneScheduler(),
     maxGapPages: options.maxGapPages ?? DEFAULT_MAX_GAP_PAGES,
-    maxConflictRetries: options.maxConflictRetries ?? DEFAULT_MAX_CONFLICT_RETRIES
+    maxConflictRetries: options.maxConflictRetries ?? DEFAULT_MAX_CONFLICT_RETRIES,
+    ownsSourceData: definitions.some(({ definition }) => Boolean(definition.joinInitializers?.length))
   };
+}
+
+function validateInput(commit: ProjectionSourceCommit, ownsSourceData: boolean): ProjectionSourceCommitValidationResult {
+  if (ownsSourceData && !ownProjectionJson(commit)) return { valid: false, issues: ['commit must be plain JSON data'] };
+  return validateProjectionSourceCommit(commit);
 }
 
 export function createProjectionCommitCoordinator<TState = unknown>(
@@ -320,7 +332,7 @@ export function createProjectionCommitCoordinator<TState = unknown>(
   return {
     process(commit) {
       if (arguments.length !== 1) return Promise.resolve(failureOutcome('Unsupported coordinator process arguments.', [], [], true));
-      const validation = validateProjectionSourceCommit(commit);
+      const validation = validateInput(commit, runtime.ownsSourceData);
       if (!validation.valid) {
         const outcome = failureOutcome(`Invalid source commit: ${validation.issues.join(',')}`, [], [], true);
         return Promise.resolve(outcome);
@@ -328,7 +340,7 @@ export function createProjectionCommitCoordinator<TState = unknown>(
       return runtime.sourceLanes.run([commit.streamId], () => processInSourceLane(runtime, commit));
     },
     processPolled(commit) {
-      const validation = validateProjectionSourceCommit(commit);
+      const validation = validateInput(commit, runtime.ownsSourceData);
       if (!validation.valid) return Promise.resolve(failureOutcome('Invalid polled commit.', [], [], true));
       return runtime.sourceLanes.run([commit.streamId], () => processInSourceLane(runtime, commit, true));
     }
