@@ -302,7 +302,7 @@ Run these focused suites to validate cross-package integration behavior before f
 | Lane ordering + batching modes | `pnpm --dir packages/projection-worker-core run test` | Worker-core tests pass for per-lane ordering, cross-lane parallelism, and micro-batching modes (`none`/`single`/`all`) |
 | Watermark semantics | `pnpm --dir packages/projection-runtime-store-inmemory run test` and `pnpm --dir packages/projection-runtime-store-mongodb run test` | Conformance tests pass for `commitAtomicMany`, `highestWatermark`, `byLaneWatermark`, and rejection semantics |
 | Cross-package router+worker+store integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` | Matrix integration suite passes for router fanout + worker-core execution against both in-memory and mongodb-backed stores |
-| Runtime replay/cutover continuity | `pnpm exec jest packages/projection/test/runtime-core-e6-1-cross-store-e2e.test.ts --config jest.config.js` | E2E catches dedupe/cutover/restart invariants across both stores |
+| Hosted replay and restart | `pnpm exec jest --runInBand greenfieldRestart` and `pnpm run test:projection-greenfield` | In-memory retry and replay across coordinator restarts; separate Rabbit/Mongo delivery and recovery checks. Progress is target-local, not a polling cutover checkpoint. |
 
 ## Worker-lite limitations (intentional, non-blocking)
 

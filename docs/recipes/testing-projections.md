@@ -87,7 +87,7 @@ const byCustomer = createProjection<{ invoices: number }>('customer-summary', ()
 
 ## 5) Unit-test handlers as pure functions (Immer)
 
-You can test a handler without daemon/store setup:
+You can test a handler without runtime/store setup:
 
 ```ts
 import { produce } from 'immer';

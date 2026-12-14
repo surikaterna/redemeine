@@ -44,7 +44,7 @@ createMongoJoinedSourceCommitStore(base);
 mongo.save;
 // @ts-expect-error No blind delete capability.
 memory.delete;
-// @ts-expect-error No daemon writes or checkpoint setter.
+// @ts-expect-error No legacy writes or checkpoint setter.
 mongo.commitAtomic;
 // @ts-expect-error No patch-batch writer.
 memory.commitAtomicMany;

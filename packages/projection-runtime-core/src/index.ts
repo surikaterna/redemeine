@@ -44,9 +44,7 @@ export type { EventStoreCatchUpReader } from './EventStoreCatchUpSubscription';
 export { EventStoreCatchUpSubscription } from './EventStoreCatchUpSubscription';
 export type { IProjectionLinkStore } from './IProjectionLinkStore';
 export type { ProjectionDefinition, ProjectionCommitDefinition } from './runtimeProjectionDefinition';
-export { ProjectionDaemon } from './ProjectionDaemon';
 export { resolveEventHandler } from './resolveEventHandler';
-export type { ProjectionDaemonOptions, BatchStats } from './ProjectionDaemon';
 export type {
   ProjectionIngressPriority,
   ProjectionResumeToken,
