@@ -44,6 +44,32 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
     if (a === b || (a.changes && a.changes.collectionName === b.changes?.collectionName)) return undefined;
     const usesEngine = !a.directOnly || left.progressPlacement !== 'in_document';
     if (usesEngine && (!b.directOnly || right.progressPlacement !== 'in_document')) return undefined;
+    return this.sibling();
+  }
+
+  /** Offline qualification only. The owner must prohibit DDL and reserve disjoint
+   * source and target IDs for the entire turn, including retries, on both sessions. */
+  async existingDirectContext(scopes: readonly ExecutionScope[]): Promise<ProjectionGreenfieldCommitStore | undefined> {
+    this.drained();
+    if (!scopes.length || this.owner.failure()) return undefined;
+    for (const scope of scopes) {
+      const { views, directOnly, changes } = this.namespace(scope);
+      if (!directOnly || changes || scope.progressPlacement !== 'in_document') return undefined;
+      const options = { timeoutMS: this.timeoutMS, readPreference: 'primary' as const };
+      // Cold collections, non-binary equality, capped collections and cross-key
+      // constraints cannot be proven independent by document IDs alone.
+      try {
+        if (Object.keys(await views.options(options)).length) return undefined;
+        const indexes = await views.indexes(options);
+        if (indexes.length !== 1 || indexes[0]?.name !== '_id_') return undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    return this.sibling();
+  }
+
+  private sibling(): ProjectionGreenfieldCommitStore {
     if (this.closed || this.owner.failure()) throw new Error('Greenfield Mongo owner is closed or unresolved.');
     const context = (this.secondary ??= this.context());
     return {
@@ -51,6 +77,12 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
       loadProjectionSourceCommitSnapshot: context.loadProjectionSourceCommitSnapshot.bind(context),
       commitProjectionSourceCommit: context.commitProjectionSourceCommit.bind(context)
     };
+  }
+
+  /** Synchronous admission fence, also covering a sibling still draining. */
+  get unresolved() {
+    const failure = this.owner.failure();
+    return failure && { ...failure };
   }
 
   loadProjectionSourceCommitSnapshot<T>(request: ProjectionGreenfieldSnapshotRequest, callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>) {

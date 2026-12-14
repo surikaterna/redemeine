@@ -113,7 +113,8 @@ function directTargets<T>(definition: GreenfieldDefinition<T>, event: Projection
   requireSynchronousResult(result, 'identity');
   if (typeof result === 'string') return [result];
   if (!Array.isArray(result)) throw new Error('Projection identity must return target IDs synchronously.');
-  return result;
+  // Never retain an identity callback's mutable array across reservation or retry.
+  return Object.freeze([...result]);
 }
 
 function planGreenfieldEvent<T>(

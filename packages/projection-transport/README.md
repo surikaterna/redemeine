@@ -16,6 +16,20 @@ All greenfield joins store target-owned sets. Plain `.join()` observes this memb
 Calling `subscribeTo` or `unsubscribeFrom` edits only the current document's edge.
 Do not rely on the earlier greenfield preview's plain-join replacement or slot clearing.
 
+`GREENFIELD_DIRECT_WINDOW=1 pnpm run test:projection-greenfield` adds a source-only
+two-delivery experiment on a disposable bounded broker. This is not a service option.
+Public Rabbit credit and delivery width remain one. The experiment requires definition
+width one, credit of at least two, exclusive namespaces with no concurrent DDL, immutable
+inputs and deterministic callbacks. Before consuming, it checks that **every** view is an
+existing plain collection with only the default `_id` index. Missing proof, joins, seed
+readers, history or separate progress keep the entire session serial.
+
+At most two decoded deliveries, including results awaiting settlement, share the raw
+FIFO budget. Independent later effects may be durable before an earlier failure. ACK
+calls are individual, ordered and not broker confirmations. Requeue and replay rely on
+the qualified classic queue and target-local progress; unresolved writes still fence
+the owner. Queue deletion tests cancellation only, not preservation of deleted messages.
+
 Run `pnpm run test:projection-greenfield` from the repository root for the integrated
 [qualification](../../docs/architecture/greenfield-projection-qualification.md). To test
 only the lower-level Rabbit adapter with a typed dispatch stub:

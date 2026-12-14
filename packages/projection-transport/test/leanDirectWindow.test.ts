@@ -1,0 +1,180 @@
+import { expect, jest, test } from '@jest/globals';
+import type { ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
+import { openDirect } from '../src/leanDirectWindow';
+import { qualificationIngress } from '../src/leanIngress';
+import type { LeanProjectionDispatchOutcome } from '../src/leanRabbitContracts';
+import { COMPLETED, confirmed, delivery, RETRYABLE, tick, UNRESOLVED, workerFixture } from './leanRabbitFixture';
+
+const limits = { deliveryWidth: 2, credit: 4, brokerBodyBytes: 1024, budgetBytes: 4096 } as const;
+const gate = () => Promise.withResolvers<LeanProjectionDispatchOutcome>();
+const terminal = { status: 'terminal', reason: 'poison' } as const;
+
+async function windowFixture(keys = [['a'], ['b'], ['c'], ['d']], maxAttempts = 1) {
+  const run = jest.fn<(sequence: number, slot: number) => Promise<LeanProjectionDispatchOutcome>>(async () => COMPLETED);
+  const prepare = jest.fn(({ commitSequence: n }: ProjectionSourceCommit, slot: number) => ({ keys: keys[n]!, attempt: () => run(n, slot) }));
+  const unresolved = jest.fn<() => typeof UNRESOLVED | undefined>();
+  const f = workerFixture({ ...qualificationIngress(limits), maxAttempts, [openDirect]: async () => ({ prepare, unresolved }) });
+  await f.worker.resume(confirmed);
+  await f.worker.start(f.channel);
+  const messages = keys.map((_, n) => delivery(n, n + 1));
+  const send = () => messages.forEach((m) => f.channel.deliver(m));
+  return { ...f, prepare, run, messages, send, unresolved };
+}
+
+test('credit and contexts bound the ordered frontier even with a completed follower', async () => {
+  expect(() => workerFixture({ ...qualificationIngress({ ...limits, credit: 1 }), maxAttempts: 1 })).toThrow('ingress limits');
+  const f = await windowFixture();
+  const held = gate();
+  f.run.mockReturnValueOnce(held.promise);
+  f.send();
+  expect(f.prepare).toHaveBeenCalledTimes(2);
+  await tick();
+  expect(f.run.mock.calls).toEqual([
+    [0, 0],
+    [1, 1]
+  ]);
+  expect(f.channel.ack).not.toHaveBeenCalled();
+  expect(f.prepare).toHaveBeenCalledTimes(2);
+  held.resolve(COMPLETED);
+  await tick();
+  expect(f.channel.ack.mock.calls).toEqual(f.messages.map((m) => [m]));
+  expect(f.process).not.toHaveBeenCalled();
+  await f.worker.stop();
+});
+
+test('a source waiter already owns its later shared destination through retry', async () => {
+  const f = await windowFixture([['source'], ['source', 'early', 'shared'], ['other', 'shared']], 2);
+  const first = gate();
+  const retry = gate();
+  const started = Promise.withResolvers<void>();
+  f.run
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(RETRYABLE)
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return retry.promise;
+    });
+  f.send();
+  await tick();
+  expect(f.run.mock.calls).toEqual([[0, 0]]);
+  first.resolve(COMPLETED);
+  await started.promise;
+  expect(f.prepare).toHaveBeenCalledTimes(3);
+  expect(f.run.mock.calls).toEqual([
+    [0, 0],
+    [1, 1],
+    [1, 1]
+  ]);
+  retry.resolve(COMPLETED);
+  await tick();
+  expect(f.run.mock.calls.at(-1)).toEqual([2, 0]);
+  expect(f.channel.ack.mock.calls).toEqual(f.messages.map((m) => [m]));
+  await f.worker.stop();
+});
+
+test.each(['stop', 'cancel', 'loss', 'overflow'])('%s drains both admitted slots but never promotes raw followers', async (signal) => {
+  const f = await windowFixture();
+  const a = gate();
+  const b = gate();
+  f.run.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+  f.send();
+  await tick();
+  if (signal === 'cancel') f.channel.deliver(null);
+  if (signal === 'loss') f.channel.emit('close');
+  if (signal === 'overflow') f.channel.deliver(delivery(4));
+  const stop = signal === 'stop' ? f.worker.stop() : undefined;
+  a.resolve(COMPLETED);
+  await tick();
+  expect(f.run).toHaveBeenCalledTimes(2);
+  expect(f.channel.close).not.toHaveBeenCalled();
+  b.resolve(COMPLETED);
+  await (stop ?? f.worker.stop());
+  expect(f.channel.ack.mock.calls).toEqual(signal === 'loss' ? [] : [[f.messages[0]], [f.messages[1]]]);
+  expect(f.prepare).toHaveBeenCalledTimes(2);
+});
+
+test.each(['cancel', 'exhaustion', 'ack failure'])('never starts a conflict after %s', async (signal) => {
+  const f = await windowFixture([['x'], ['x'], ['y']]);
+  const held = gate();
+  f.run.mockReturnValueOnce(held.promise);
+  f.send();
+  await tick();
+  if (signal === 'cancel') f.channel.deliver(null);
+  if (signal === 'ack failure')
+    f.channel.ack.mockImplementation(() => {
+      throw Error('lost');
+    });
+  held.resolve(signal === 'exhaustion' ? RETRYABLE : COMPLETED);
+  await tick();
+  await f.worker.stop();
+  expect(f.run).toHaveBeenCalledTimes(1);
+});
+
+test.each([true, false])('unknown dominates even after a sibling failure (unknown first: %s)', async (unknownFirst) => {
+  const f = await windowFixture();
+  const a = gate();
+  const b = gate();
+  f.run.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+  f.send();
+  await tick();
+  if (unknownFirst) a.resolve(UNRESOLVED);
+  else b.resolve(terminal);
+  await tick();
+  const stopped = f.worker.stop();
+  a.resolve(UNRESOLVED);
+  b.resolve(terminal);
+  await stopped;
+  expect(f.worker.paused).toMatchObject({ kind: 'unresolved', recoveryRequired: true });
+  expect(f.channel.ack).not.toHaveBeenCalled();
+  expect(f.channel.nack).not.toHaveBeenCalled();
+  expect(f.run).toHaveBeenCalledTimes(2);
+});
+
+test('a read fenced by a draining peer is not permanently rejected', async () => {
+  const f = await windowFixture();
+  const held = gate();
+  f.run.mockReturnValueOnce(held.promise).mockReturnValueOnce(held.promise);
+  f.send();
+  await tick();
+  f.unresolved.mockReturnValue(UNRESOLVED);
+  held.resolve(terminal);
+  await f.worker.stop();
+  expect(f.worker.paused?.kind).toBe('unresolved');
+  expect(f.channel.nack).not.toHaveBeenCalled();
+});
+
+test('a later success stays unsettled when the head fails or its ACK throws', async () => {
+  for (const outcome of [COMPLETED, RETRYABLE, UNRESOLVED, terminal]) {
+    const f = await windowFixture();
+    const held = gate();
+    f.run.mockReturnValueOnce(held.promise);
+    f.channel.ack.mockImplementation(() => {
+      throw Error('lost');
+    });
+    f.send();
+    await tick();
+    held.resolve(outcome);
+    await tick();
+    await f.worker.stop();
+    expect(f.worker.paused).toBeDefined();
+    expect(f.run).toHaveBeenCalledTimes(2);
+    expect(f.channel.ack.mock.calls).toEqual(outcome === COMPLETED ? [[f.messages[0]]] : []);
+    expect(f.channel.nack.mock.calls).toEqual(outcome === terminal ? [[f.messages[0], false, false]] : []);
+  }
+});
+
+test('malformed follower is individually rejected only after an earlier ACK', async () => {
+  const f = await windowFixture();
+  const held = gate();
+  f.run.mockReturnValueOnce(held.promise);
+  f.messages[1] = { ...f.messages[1]!, content: Buffer.from('{') };
+  f.send();
+  await tick();
+  expect(f.channel.nack).not.toHaveBeenCalled();
+  held.resolve(COMPLETED);
+  await tick();
+  expect(f.channel.nack.mock.calls).toEqual([[f.messages[1], false, false]]);
+  expect(f.channel.nack.mock.invocationCallOrder[0]).toBeGreaterThan(f.channel.ack.mock.invocationCallOrder[0]!);
+  expect(f.channel.ack.mock.calls).toEqual([[f.messages[0]], [f.messages[2]], [f.messages[3]]]);
+  await f.worker.stop();
+});

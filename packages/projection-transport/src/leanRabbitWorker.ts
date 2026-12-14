@@ -1,7 +1,7 @@
-import { setTimeout as delay } from 'node:timers/promises';
-import { TextDecoder } from 'node:util';
-import type { ProjectionCompleteCommitRangeRequest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
-import { ingressLimits, RawIngress, type RawTurn } from './leanIngress';
+import type { ProjectionCompleteCommitRangeRequest } from '@redemeine/projection-runtime-core';
+import { type DirectOptions, DirectWindow, dominantPause, openDirect } from './leanDirectWindow';
+import { dispatch } from './leanDispatch';
+import { decodeTurn, defaultRecoveryReadTimeoutMs, ingressLimits, RawIngress, type RawTurn, validateOptions } from './leanIngress';
 import type {
   LeanProjectionDispatchOutcome,
   LeanProjectionRabbitChannel,
@@ -11,9 +11,9 @@ import type {
 } from './leanRabbitContracts';
 import { readLeanRecoveryInterval } from './leanRabbitRecovery';
 import type { RabbitDelivery, RabbitSettlementEvent } from './rabbitWorker';
-import { type DecodeTapewormCommitResult, decodeOwnedTapewormProjectionCommit } from './tapewormDecoder';
 
 interface Session {
+  window?: DirectWindow;
   readonly ingress: RawIngress;
   readonly channel: LeanProjectionRabbitChannel;
   readonly onClose: () => void;
@@ -21,23 +21,6 @@ interface Session {
   accepting: boolean;
   closed: boolean;
   closing: boolean;
-}
-
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const defaultRecoveryReadTimeoutMs = 30_000;
-
-function validateOptions(options: LeanProjectionRabbitWorkerOptions): void {
-  const { queue, partitionId, deadLetterExchange, maxMessageBytes, maxAttempts = 1, retryBackoffMs = 0 } = options;
-  if (!queue || !partitionId || !deadLetterExchange) throw new Error('Queue, partition and dead-letter exchange are required.');
-  if (!Number.isSafeInteger(maxMessageBytes) || maxMessageBytes < 1) throw new Error('maxMessageBytes must be positive.');
-  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) throw new Error('maxAttempts must be between 1 and 10.');
-  if (!Number.isSafeInteger(retryBackoffMs) || retryBackoffMs < 0 || retryBackoffMs > 60_000) {
-    throw new Error('retryBackoffMs must be between 0 and 60000.');
-  }
-  const { recoveryReadTimeoutMs = defaultRecoveryReadTimeoutMs } = options;
-  if (!Number.isSafeInteger(recoveryReadTimeoutMs) || recoveryReadTimeoutMs < 1 || recoveryReadTimeoutMs > 2_147_483_647) {
-    throw new Error('recoveryReadTimeoutMs must be between 1 and 2147483647.');
-  }
 }
 
 function notify<T>(observer: ((event: T) => void | Promise<void>) | undefined, event: T): void {
@@ -153,7 +136,7 @@ export class LeanProjectionRabbitWorker {
       signal.throwIfAborted();
       if (this.stopping) throw new Error('Recovery read cancelled by owner stop.');
       for (const commit of commits) {
-        const outcome = await this.dispatch(commit);
+        const outcome = await dispatch(this.options, () => this.options.coordinator.process(commit));
         if (outcome.status !== 'completed') this.failRecovery(outcome);
       }
       this.setPause({ kind: 'recovery', reason: 'Requested interval completed; confirm continuity before reopening Rabbit.' });
@@ -175,6 +158,7 @@ export class LeanProjectionRabbitWorker {
   }
 
   private setPause(pause: LeanProjectionRabbitPause): void {
+    if (this.session?.window && this.pause) pause = dominantPause(this.pause, pause);
     this.closeAdmission();
     this.pause = pause;
     notify(this.options.observePause, { ...pause });
@@ -230,11 +214,28 @@ export class LeanProjectionRabbitWorker {
       ...(deadLetterRoutingKey !== undefined ? { deadLetterRoutingKey } : {})
     });
     await channel.prefetch(this.limits.credit);
+    if (this.limits.deliveryWidth === 2) await this.openWindow(session);
     if (this.stopping || session.closed) throw new Error('Rabbit session stopped before consume.');
     session.accepting = true;
     // The local close event cannot prove the broker has requeued the prior consumer's unacked turn.
     await channel.consume(queue, (message) => this.onDelivery(session, message), { noAck: false, exclusive: true });
     if (session.closed) throw new Error('Rabbit session closed during consume.');
+  }
+
+  private async openWindow(session: Session) {
+    const context = await (this.options as DirectOptions)[openDirect]?.();
+    if (!context) return;
+    session.window = new DirectWindow(
+      {
+        ingress: session.ingress,
+        accepting: () => session.accepting,
+        decode: (turn) => decodeTurn(turn, this.options),
+        dispatch: (attempt) => dispatch(this.options, attempt),
+        pause: (pause) => this.setPause(pause),
+        settle: (turn, kind, reason) => this.settle(session, turn, kind, reason)
+      },
+      context
+    );
   }
 
   private closeAdmission(): void {
@@ -248,6 +249,7 @@ export class LeanProjectionRabbitWorker {
     await this.turn;
     const session = this.session;
     if (!session) return;
+    await session.window?.drain();
     try {
       if (!session.closed) {
         session.closing = true;
@@ -279,7 +281,8 @@ export class LeanProjectionRabbitWorker {
       this.setPause({ kind: 'settlement_uncertain', reason: 'Rabbit exceeded the agreed credit or broker body limit; close the channel.' });
       return;
     }
-    this.promote(session);
+    if (session.window) session.window.promote();
+    else this.promote(session);
   }
 
   private promote(session: Session): void {
@@ -296,45 +299,16 @@ export class LeanProjectionRabbitWorker {
       });
   }
 
-  private decode(message: RabbitDelivery): DecodeTapewormCommitResult {
-    if (message.content.byteLength > this.options.maxMessageBytes) {
-      return { status: 'malformed', reason: 'Rabbit message exceeds maxMessageBytes.' };
-    }
-    try {
-      const wire: unknown = JSON.parse(utf8.decode(message.content));
-      return decodeOwnedTapewormProjectionCommit(wire, message.properties.messageId, this.options.partitionId);
-    } catch {
-      return { status: 'malformed', reason: 'Rabbit message is not valid UTF-8 JSON.' };
-    }
-  }
-
   private async deliver(session: Session, turn: RawTurn): Promise<void> {
-    turn.started = this.options.observeDeliveryTiming ? performance.now() : 0;
-    const decoded = this.decode(turn.message);
-    if (decoded.status === 'malformed') return this.settle(session, turn, 'permanent', decoded.reason);
-    const outcome = await this.dispatch(decoded.commit);
-    if (outcome.status === 'completed') return this.settle(session, turn, 'ack');
+    const decoded = decodeTurn(turn, this.options);
+    if (decoded.status === 'malformed') return void this.settle(session, turn, 'permanent', decoded.reason);
+    const outcome = await dispatch(this.options, () => this.options.coordinator.process(decoded.commit));
+    if (outcome.status === 'completed') return void this.settle(session, turn, 'ack');
     this.setPause({ kind: outcome.status === 'retryable' ? 'retry_exhausted' : outcome.status, reason: outcome.reason });
     if (outcome.status === 'terminal') this.settle(session, turn, 'permanent', outcome.reason);
   }
 
-  private async dispatch(commit: ProjectionSourceCommit): Promise<LeanProjectionDispatchOutcome> {
-    const { coordinator, maxAttempts = 1, retryBackoffMs = 0 } = this.options;
-    try {
-      for (let attempt = 1; ; attempt += 1) {
-        const outcome = await coordinator.process(commit);
-        if (outcome.status === 'completed' || outcome.status === 'unresolved' || outcome.status === 'terminal') return outcome;
-        if (outcome.status !== 'retryable') break;
-        if (attempt === maxAttempts) return outcome;
-        await delay(retryBackoffMs);
-      }
-    } catch {
-      // Dispatch exceptions do not establish definitive nonapplication.
-    }
-    return { status: 'unresolved', reason: 'Dispatch did not establish a definitive operation outcome.' };
-  }
-
-  private settle(session: Session, { message, received, started }: RawTurn, kind: 'ack' | 'permanent', reason?: string): void {
+  private settle(session: Session, { message, received, started }: RawTurn, kind: 'ack' | 'permanent', reason?: string): boolean {
     const { deliveryTag, redelivered } = message.fields;
     const { observeSettlement, observeDeliveryTiming } = this.options;
     const timing = observeDeliveryTiming && {
@@ -358,9 +332,10 @@ export class LeanProjectionRabbitWorker {
     } catch {
       if (!this.pause) this.setPause({ kind: 'settlement_uncertain', reason: 'Rabbit settlement is uncertain.' });
       observe({ kind: kind === 'ack' ? 'ack_uncertain' : 'settlement_uncertain', deliveryTag, reason: 'Rabbit settlement is uncertain.' });
-      return;
+      return false;
     }
     const event: RabbitSettlementEvent = { kind, deliveryTag, ...(reason !== undefined ? { reason } : {}) };
     observe(event);
+    return true;
   }
 }
