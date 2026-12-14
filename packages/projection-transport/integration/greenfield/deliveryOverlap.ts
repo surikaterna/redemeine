@@ -214,3 +214,86 @@ export async function directOverlap(f: Fixture, mongo: MongoClient, scenario: Sc
   assert(!f.trace.drain().some(({ start }) => start.commandName === 'listCollections'));
   await service.shutdown();
 }
+
+export const routingCases = [2, 10, 50].flatMap((credit) =>
+  (['throw', 'empty', 'staggered'] as const).map((mode) => ({ credit, mode, label: `routing_${credit}_${mode}` }))
+);
+
+async function provisionRoutingQueue(f: Fixture) {
+  const { deadLetterExchange, deadLetterRoutingKey } = f.options;
+  await f.rabbit.assertExchange(deadLetterExchange, 'direct', { durable: true });
+  await f.rabbit.assertQueue(f.queue, { durable: true, deadLetterExchange, deadLetterRoutingKey, arguments: { 'x-queue-type': 'classic' } });
+  await f.deadLetterQueue();
+}
+
+export async function routingFailure(f: Fixture, mongo: MongoClient, { credit, mode }: (typeof routingCases)[number]) {
+  const p = direct();
+  const q = definition(['in_document', false], 'direct', 'viewsQ');
+  const source = randomUUID();
+  const messages = ['a', 'b', 'c'].map((target, i) => message(target, source, i));
+  const routed: string[] = [];
+  q.definition.identity = ({ payload }) => {
+    routed.push(String(payload.target));
+    if (payload.target !== 'b') return 'shared';
+    if (mode === 'empty') return '';
+    throw new Error('Rejected by Q');
+  };
+  await viewRows(f.db, p, 'a', 'b', 'c');
+  await viewRows(f.db, q, 'shared');
+  await provisionRoutingQueue(f);
+  const held = barrier();
+  const started = signal();
+  const { primary } = await mongo.db('admin').command({ hello: 1 });
+  const relay = await mongoWire(primary, () => {
+    started.notify();
+    return mode === 'staggered' ? held.promise : undefined;
+  });
+  const service = await f.open([p, q], { ...windowLimits(credit), mongoUri: relay.uri });
+  try {
+    const preload = mode === 'staggered' ? 1 : messages.length;
+    for (const m of messages.slice(0, preload)) await f.publish(m);
+    assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, preload);
+    await service.start();
+    if (mode === 'staggered') {
+      await awaitEvidence(started.seen, 'held predecessor update');
+      for (const m of messages.slice(1)) await f.publish(m);
+      await awaitEvidence(() => routed.length === 2 || undefined, 'second routing failed before release');
+      held.resolve();
+    }
+    await awaitEvidence(() => service.paused, 'ordered routing failure');
+    await service.stop();
+    assert.equal(service.paused?.kind, 'terminal');
+    await assert.rejects(service.resumeDelivery(), /not established/);
+    assert.deepEqual(routed, ['a', 'b']);
+    await checkRoutingFailure(f, p, q, messages);
+  } finally {
+    held.resolve();
+    await service.shutdown().finally(() => relay.close());
+  }
+}
+
+async function checkRoutingFailure(f: Fixture, p: ReturnType<typeof direct>, q: ReturnType<typeof direct>, messages: ReturnType<typeof message>[]) {
+  assert.deepEqual(
+    f.trace.settled.map(({ event }) => [event.kind, event.deliveryTag]),
+    [
+      ['ack', 1],
+      ['permanent', 2]
+    ]
+  );
+  assert.deepEqual(
+    f.trace
+      .drain()
+      .filter(({ start }) => start.commandName === 'find')
+      .map(({ start }) => start.command.filter._id),
+    ['a', 'shared']
+  );
+  assert.equal(await count(f.db, p, 'a'), 1);
+  assert.equal(await count(f.db, q, 'shared'), 1);
+  for (const id of ['b', 'c']) assert.equal(await count(f.db, p, id), 0);
+  assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 1);
+  const ready = await f.rabbit.get(f.queue, { noAck: true });
+  assert(ready && ready.properties.messageId === messages[2]!.id);
+  const dead = await awaitEvidence(async () => (await f.rabbit.get(f.dead, { noAck: true })) || undefined, 'routing failure dead letter');
+  assert.equal(dead.properties.messageId, messages[1]!.id);
+  assert.equal((await f.rabbit.checkQueue(f.dead)).messageCount, 0);
+}

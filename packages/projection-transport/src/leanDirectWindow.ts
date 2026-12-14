@@ -19,7 +19,7 @@ export function dominantPause(current: LeanProjectionRabbitPause, next: LeanProj
   return { ...(current.kind === 'unresolved' ? current : next), ...(recovery && { recoveryRequired: true as const }) };
 }
 
-type Result = LeanProjectionDispatchOutcome | { status: 'malformed'; reason: string } | { status: 'skipped' };
+type Result = LeanProjectionDispatchOutcome | { status: 'malformed' | 'routing_failed'; reason: string } | { status: 'skipped' };
 type Entry = { turn: RawTurn; slot: number; result?: Result; pending?: Promise<void> };
 interface Host {
   ingress: RawIngress;
@@ -72,7 +72,9 @@ export class DirectWindow {
     try {
       prepared = this.context.prepare(decoded.commit, entry.slot);
     } catch (error) {
-      return this.finish(entry, { status: 'terminal', reason: error instanceof Error ? error.message : 'Direct routing failed.' });
+      // Preparation has no effects. Keep this slot occupied until the frontier
+      // reaches it: pausing now would cancel a predecessor still awaiting its lane.
+      return this.finish(entry, { status: 'routing_failed', reason: error instanceof Error ? error.message : 'Direct routing failed.' });
     }
     // Install every tail synchronously, including later definitions' destinations
     // even when an earlier source lane is still occupied.
@@ -89,7 +91,7 @@ export class DirectWindow {
 
   private finish(entry: Entry, result: Result) {
     entry.result = result;
-    if (result.status !== 'completed' && result.status !== 'malformed' && result.status !== 'skipped') {
+    if (result.status === 'retryable' || result.status === 'terminal' || result.status === 'unresolved') {
       this.host.pause({ kind: result.status === 'retryable' ? 'retry_exhausted' : result.status, reason: result.reason });
     }
     while (this.entries[0]?.result) {
@@ -103,7 +105,8 @@ export class DirectWindow {
   private settle(turn: RawTurn, result: Result) {
     if (result.status === 'completed') return this.host.settle(turn, 'ack');
     if (result.status === 'malformed') return this.host.settle(turn, 'permanent', result.reason);
-    if (result.status === 'terminal') this.host.settle(turn, 'permanent', result.reason);
+    if (result.status === 'routing_failed') this.host.pause({ kind: 'terminal', reason: result.reason });
+    if (result.status === 'terminal' || result.status === 'routing_failed') this.host.settle(turn, 'permanent', result.reason);
     return false;
   }
 }

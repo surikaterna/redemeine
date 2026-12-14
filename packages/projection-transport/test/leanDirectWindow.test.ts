@@ -9,9 +9,12 @@ const limits = { deliveryWidth: 2, credit: 4, brokerBodyBytes: 1024, budgetBytes
 const gate = () => Promise.withResolvers<LeanProjectionDispatchOutcome>();
 const terminal = { status: 'terminal', reason: 'poison' } as const;
 
-async function windowFixture(keys = [['a'], ['b'], ['c'], ['d']], maxAttempts = 1) {
+async function windowFixture(keys = [['a'], ['b'], ['c'], ['d']], maxAttempts = 1, badRoute?: number) {
   const run = jest.fn<(sequence: number, slot: number) => Promise<LeanProjectionDispatchOutcome>>(async () => COMPLETED);
-  const prepare = jest.fn(({ commitSequence: n }: ProjectionSourceCommit, slot: number) => ({ keys: keys[n]!, attempt: () => run(n, slot) }));
+  const prepare = jest.fn(({ commitSequence: n }: ProjectionSourceCommit, slot: number) => {
+    if (n === badRoute) throw new Error('invalid identity');
+    return { keys: keys[n]!, attempt: () => run(n, slot) };
+  });
   const unresolved = jest.fn<() => typeof UNRESOLVED | undefined>();
   const f = workerFixture({ ...qualificationIngress(limits), maxAttempts, [openDirect]: async () => ({ prepare, unresolved }) });
   await f.worker.resume(confirmed);
@@ -20,6 +23,62 @@ async function windowFixture(keys = [['a'], ['b'], ['c'], ['d']], maxAttempts = 
   const send = () => messages.forEach((m) => f.channel.deliver(m));
   return { ...f, prepare, run, messages, send, unresolved };
 }
+
+test.each([1, 2, 3])('same-tick bad route at index %i cannot preempt a reserved source predecessor', async (index) => {
+  const f = await windowFixture(
+    Array.from({ length: limits.credit }, () => ['shared']),
+    1,
+    index
+  );
+  f.send();
+  await tick();
+  await f.worker.stop();
+  expect(f.run.mock.calls.map(([n]) => n)).toEqual(Array.from({ length: index }, (_, n) => n));
+  expect(f.prepare).toHaveBeenCalledTimes(index + 1);
+  expect(f.channel.ack.mock.calls).toEqual(f.messages.slice(0, index).map((m) => [m]));
+  expect(f.channel.nack.mock.calls).toEqual([[f.messages[index], false, false]]);
+  expect(f.channel.nack.mock.invocationCallOrder[0]).toBeGreaterThan(f.channel.ack.mock.invocationCallOrder[index - 1]!);
+  expect(f.worker.paused).toEqual({ kind: 'terminal', reason: 'invalid identity' });
+});
+
+test('a buffered routing failure waits through the head retry and prevents younger promotion', async () => {
+  const f = await windowFixture(undefined, 2, 1);
+  const retry = gate();
+  const started = Promise.withResolvers<void>();
+  f.run.mockResolvedValueOnce(RETRYABLE).mockImplementationOnce(() => {
+    started.resolve();
+    return retry.promise;
+  });
+  f.send();
+  await tick();
+  expect(f.run).toHaveBeenCalled();
+  await started.promise;
+  expect(f.prepare).toHaveBeenCalledTimes(2);
+  expect(f.worker.paused).toBeUndefined();
+  expect(f.channel.nack).not.toHaveBeenCalled();
+  retry.resolve(COMPLETED);
+  await tick();
+  await f.worker.stop();
+  expect(f.channel.ack.mock.calls).toEqual([[f.messages[0]]]);
+  expect(f.channel.nack.mock.calls).toEqual([[f.messages[1], false, false]]);
+  expect(f.worker.paused?.kind).toBe('terminal');
+  expect(f.prepare).toHaveBeenCalledTimes(2);
+});
+
+test.each(['unresolved', 'settlement_uncertain', 'retry_exhausted'])('a buffered routing failure cannot cross head failure: %s', async (kind) => {
+  const f = await windowFixture(undefined, 1, 1);
+  const held = gate();
+  f.run.mockReturnValueOnce(held.promise);
+  f.send();
+  await tick();
+  if (kind === 'settlement_uncertain') f.channel.emit('close');
+  held.resolve(kind === 'unresolved' ? UNRESOLVED : kind === 'retry_exhausted' ? RETRYABLE : COMPLETED);
+  await f.worker.stop();
+  expect(f.worker.paused?.kind).toBe(kind);
+  expect(f.channel.ack).not.toHaveBeenCalled();
+  expect(f.channel.nack).not.toHaveBeenCalled();
+  expect(f.run).toHaveBeenCalledTimes(1);
+});
 
 test('credit and contexts bound the ordered frontier even with a completed follower', async () => {
   expect(() => workerFixture({ ...qualificationIngress({ ...limits, credit: 1 }), maxAttempts: 1 })).toThrow('ingress limits');
