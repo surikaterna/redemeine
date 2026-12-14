@@ -1,109 +1,97 @@
-import type {
-  IEventSubscription,
-  IProjectionStore,
-  IProjectionLinkStore
-} from '@redemeine/projection-runtime-core';
-import type {
-  ProjectionDefinition as RuntimeProjectionDefinition
-} from '@redemeine/projection';
+import { randomUUID } from 'node:crypto';
+import { clearUncommittedEvents, extractUncommittedEvents } from '@redemeine/mirage';
+import type { ProjectionDefinition } from '@redemeine/projection';
+import { validateProjectionGreenfieldSourceCommit, type ProjectionGreenfieldScope } from '@redemeine/projection-runtime-core';
+import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+import { createGreenfieldProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 
-type Checkpoint = {
-  sequence: number;
-  timestamp?: string;
-};
+type Events = ReturnType<typeof extractUncommittedEvents>;
+type Stream = { streamId: string; sequence: number; version: number };
+const generation = 'test';
 
-type ProjectionEvent = {
-  aggregateType: string;
-  aggregateId: string;
-  type: string;
-  payload: Record<string, unknown>;
-  sequence: number;
-  timestamp: string;
-  metadata?: Record<string, unknown>;
-};
-
-type ProjectionDefinition<TState = unknown> = RuntimeProjectionDefinition<TState>;
-
-type ProjectionDaemonLike<TState> = {
-  processBatch(): Promise<{ eventsProcessed: number }>;
-};
-
-type ProjectionRuntimeCoreModule = {
-  ProjectionDaemon: new <TState extends Record<string, unknown>>(options: {
-    projection: ProjectionDefinition<TState>;
-    subscription: IEventSubscription;
-    store: IProjectionStore<TState>;
-    batchSize: number;
-    linkStore: IProjectionLinkStore;
-  }) => ProjectionDaemonLike<TState>;
-};
-
-type ProjectionRuntimeStoreInMemoryModule = {
-  InMemoryProjectionStore: new <TState>() => IProjectionStore<TState>;
-  InMemoryProjectionLinkStore: new () => IProjectionLinkStore;
-};
-
-export type ProjectionRuntimeModule = {
-  core: ProjectionRuntimeCoreModule;
-  inmemory: ProjectionRuntimeStoreInMemoryModule;
-};
-
-export type EventQueueSubscription = IEventSubscription & {
-  push(events: readonly ProjectionEvent[]): void;
-  hasPendingEventsAfter(cursor: Checkpoint): boolean;
-};
-
-export type ProjectionRuntime = {
-  readonly projection: ProjectionDefinition<any>;
-  readonly store: IProjectionStore<any>;
-  readonly subscription: EventQueueSubscription;
-  readonly daemon: ProjectionDaemonLike<any>;
-};
-
-/**
- * Adds no application-level import cache; module initialization follows host/bundler semantics.
- * A failed evaluation may remain cached, so later depot creation does not guarantee recovery.
- * Successfully loaded constructors are shared, but each depot owns its runtime state.
- */
-export async function loadProjectionRuntimeModule(): Promise<ProjectionRuntimeModule> {
-  try {
-    const core = await import('@redemeine/projection-runtime-core');
-    const inmemory = await import('@redemeine/projection-runtime-store-inmemory');
-    return { core, inmemory };
-  } catch (error) {
-    throw new Error(
-      `createTestDepot: unable to load bundled projection runtime v3 core/store-inmemory modules: ${String(error)}`,
-      { cause: error }
-    );
+function registration<T>(projection: ProjectionDefinition<T>) {
+  if (projection.subscriptions?.length) {
+    throw new Error(`createTestDepot: projection "${projection.name}" cannot preconfigure subscriptions; subscribe from a handler.`);
   }
+  if (projection.joinInitializers?.length) {
+    throw new Error(`createTestDepot: projection "${projection.name}" requires join seed readers, which the depot does not provide.`);
+  }
+  const { deduplication = { strategy: 'in_document' as const } } = projection;
+  if (deduplication?.strategy !== 'in_document' && deduplication?.strategy !== 'own_record') {
+    throw new Error(`createTestDepot: projection "${projection.name}" requires in_document or own_record deduplication.`);
+  }
+  return { generation, definition: { ...projection, deduplication } };
 }
 
-export function createEventQueueSubscription(): EventQueueSubscription {
-  let queue: ProjectionEvent[] = [];
+function sourceCommit(stream: Stream, aggregateType: string, aggregateId: string, events: Events) {
+  const timestamp = new Date().toISOString();
+  const result = validateProjectionGreenfieldSourceCommit({
+    streamId: stream.streamId,
+    commitId: randomUUID(),
+    commitSequence: stream.sequence + 1,
+    events: events.map((event, eventIndex) => ({
+      eventId: randomUUID(),
+      eventIndex,
+      streamVersion: stream.version + eventIndex + 1,
+      aggregateType,
+      aggregateId,
+      type: event.type,
+      payload: event.payload ?? {},
+      timestamp,
+      ...(event.metadata !== undefined && { metadata: event.metadata })
+    }))
+  });
+  if (!result.valid) throw new Error(`Invalid depot source commit: ${result.issues.join(', ')}`);
+  return result.value;
+}
 
-  return {
-    push(events) {
-      queue.push(...events);
-      queue = queue
-        .slice()
-        .sort((left, right) => left.sequence - right.sequence || left.timestamp.localeCompare(right.timestamp));
-    },
-    hasPendingEventsAfter(cursor) {
-      return queue.some((event) => event.sequence > cursor.sequence);
-    },
-    async poll(cursor, batchSize) {
-      const events = queue.filter((event) => event.sequence > cursor.sequence).slice(0, batchSize);
-      const nextCursor = events.length > 0
-        ? {
-            sequence: events[events.length - 1]!.sequence,
-            timestamp: events[events.length - 1]!.timestamp
-          }
-        : cursor;
+export class DepotProjections {
+  private readonly store = new InMemoryGreenfieldProjectionStore();
+  private readonly scopes = new Map<object, ProjectionGreenfieldScope>();
+  private readonly streams = new Map<string, Stream>();
+  private readonly coordinator;
+  private failure?: Error;
 
-      return {
-        events,
-        nextCursor
-      };
+  constructor(projections: readonly ProjectionDefinition[]) {
+    const definitions = projections.map((projection) => {
+      const entry = registration(projection);
+      this.scopes.set(projection, { projectionName: entry.definition.name, projectionGeneration: generation });
+      return entry;
+    });
+    this.coordinator = createGreenfieldProjectionCommitCoordinator({ definitions, store: this.store });
+  }
+
+  assertHealthy() {
+    if (this.failure) throw this.failure;
+  }
+
+  fail(stage: 'Mirage application' | 'projection', cause: unknown): never {
+    // Neither Mirage advancement nor a previously committed definition can be rolled back.
+    this.failure = new Error(`createTestDepot: ${stage} failed; discard this depot.`, { cause });
+    if (cause instanceof Error) this.failure.message += ` ${cause.message}`;
+    throw this.failure;
+  }
+
+  async project(aggregateType: string, aggregateId: string, mirage: Parameters<typeof extractUncommittedEvents>[0]) {
+    try {
+      const events = this.scopes.size ? extractUncommittedEvents(mirage) : [];
+      clearUncommittedEvents(mirage);
+      if (!events.length) return;
+      const key = JSON.stringify([aggregateType, aggregateId]);
+      const stream = this.streams.get(key) ?? { streamId: randomUUID(), sequence: 0, version: 0 };
+      const commit = sourceCommit(stream, aggregateType, aggregateId, events);
+      const outcome = await this.coordinator.process(commit);
+      if (outcome.status !== 'completed') throw new Error(`${outcome.status}: ${outcome.reason}`);
+      this.streams.set(key, { streamId: stream.streamId, sequence: commit.commitSequence, version: stream.version + events.length });
+    } catch (cause) {
+      this.fail('projection', cause);
     }
-  };
+  }
+
+  async get<T>(projection: ProjectionDefinition<T>, id: string): Promise<T | null> {
+    const scope = this.scopes.get(projection);
+    if (!scope) throw new Error(`createTestDepot.projections.get: projection "${projection.name}" is not registered`);
+    this.assertHealthy();
+    return this.store.readView(scope, id) as T | null;
+  }
 }

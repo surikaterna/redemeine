@@ -146,6 +146,11 @@ export class InMemoryGreenfieldProjectionStore implements ProjectionGreenfieldCo
     return { status: 'committed' };
   }
 
+  readView(scope: ProjectionGreenfieldScope, targetDocumentId: string): ProjectionJsonValue | null {
+    const view = this.state.views.get(viewKey(scope, targetDocumentId));
+    return view ? structuredClone(view.state) : null;
+  }
+
   inspectTarget(
     request: Pick<ProjectionGreenfieldSnapshotRequest, keyof ProjectionGreenfieldScope | 'sourceId' | 'progressPlacement'>,
     targetDocumentId: string
