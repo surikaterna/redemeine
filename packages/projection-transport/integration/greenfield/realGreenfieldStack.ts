@@ -7,6 +7,7 @@ import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './
 import { asymmetricLoss } from './exclusiveAdmission';
 import { fixture, modes, required } from './fixture';
 import { hostIo } from './hostIo';
+import { indexedRecovery } from './indexedRecovery';
 import { latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
 import { refusesQueue, unsupportedQueues } from './queueTopology';
@@ -54,6 +55,8 @@ async function main() {
     };
     const benchmarks: Record<string, unknown> = {};
     for (const [index, mode] of modes.entries()) {
+      await withWire(`indexed_recovery_${index}`, (f) => indexedRecovery(f, mode));
+      console.log(`Indexed offline recovery and notification gates passed: ${mode.join('/')}`);
       await run(`asymmetric_same_${index}`, (f) => asymmetricLoss(f, mode, false));
       await run(`asymmetric_handoff_${index}`, (f) => asymmetricLoss(f, mode, true));
     }
@@ -116,6 +119,7 @@ async function main() {
             'p2AndOwnerRollback',
             'lostAck',
             'exceptionalRecovery',
+            'indexedRecovery',
             'cleanPausedRecovery',
             'latePublication',
             'seededTurns',
