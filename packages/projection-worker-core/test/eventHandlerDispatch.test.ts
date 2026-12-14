@@ -56,6 +56,46 @@ test.each(['indexed', 'greenfield'] as const)('%s uses a structural public handl
   expect(await runtime.load('chosen')).toEqual({ id: 'chosen', visits: ['prefix-only'] });
 });
 
+test.each(['indexed', 'greenfield'] as const)('%s persists effects of a non-enumerable primary handler', async (engine) => {
+  const definition = builder().join(order, {}).joinRight(order, {}).build();
+  const primary = jest.fn(visit('primary'));
+  const handlers = Object.defineProperty({}, 'Board.changed.event', { value: primary });
+  const runtime = nativeFixture(engine, { ...definition, fromStream: { aggregate: root, handlers } });
+  expect(await runtime.process(turn(sourceId, 0, 'board', [['Board.changed.event']], 'Board'))).toMatchObject({ status: 'completed' });
+  expect(await runtime.load('board')).toEqual({ id: 'board', visits: ['primary'] });
+  expect(primary).toHaveBeenCalledTimes(1);
+});
+
+test.each(['indexed', 'greenfield'] as const)('%s snapshots hidden joined callbacks before alias fallback', async (engine) => {
+  const definition = builder().join(order, {}).joinRight(order, {}).build();
+  const joined = jest.fn(visit('joined'));
+  const select = jest.fn(() => 'chosen');
+  const readHandler = jest.fn(() => joined);
+  const readSelector = jest.fn(() => select);
+  const handlers = Object.defineProperty({ changed: visit('wrong') }, 'Order.changed.event', { get: readHandler });
+  const candidateSelectors = Object.defineProperty({ changed: () => 'wrong' }, 'Order.changed.event', { get: readSelector });
+  const runtime = nativeFixture(engine, { ...definition, joinStreams: [{ aggregate: order, handlers, candidateSelectors }] });
+  readHandler.mockReturnValue(jest.fn(visit('drift')));
+  readSelector.mockReturnValue(jest.fn(() => 'drift'));
+  expect(await runtime.process(turn(sourceId, 0, orderId, [['Order.changed.event']]))).toMatchObject({ status: 'completed' });
+  expect(await runtime.load('chosen')).toEqual({ id: 'chosen', visits: ['joined'] });
+  expect(await runtime.load('wrong')).toBeNull();
+  for (const callback of [readHandler, readSelector, joined, select]) expect(callback).toHaveBeenCalledTimes(1);
+});
+
+test.each(['indexed', 'greenfield'] as const)('%s retains a hidden selector for an enumerable joined handler', async (engine) => {
+  const definition = builder().join(order, {}).joinRight(order, {}).build();
+  const select = jest.fn(() => 'chosen');
+  const candidateSelectors = Object.defineProperty({}, 'changed', { value: select });
+  const runtime = nativeFixture(engine, {
+    ...definition,
+    joinStreams: [{ aggregate: order, handlers: { changed: visit('joined') }, candidateSelectors }]
+  });
+  expect(await runtime.process(turn(sourceId, 0, orderId, [['Order.changed.event']]))).toMatchObject({ status: 'completed' });
+  expect(await runtime.load('chosen')).toEqual({ id: 'chosen', visits: ['joined'] });
+  expect(select).toHaveBeenCalledTimes(1);
+});
+
 test.each(['indexed', 'greenfield'] as const)('%s invokes only the winning own selector and handler', async (engine) => {
   const definition = builder().join(order, {}).joinRight(order, {}).build();
   const chosen = jest.fn(function (this: unknown) {
