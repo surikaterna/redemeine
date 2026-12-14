@@ -18,14 +18,16 @@ trap cleanup EXIT
 port=${BACKLOG_PORT:-37234}
 [[ "$port" =~ ^[1-5][0-9]{4}$ ]] || exit 2
 network=$(docker network create "projection-backlog-$$-$RANDOM")
+test_commands=0
+if [[ ${1:-} == smoke ]]; then test_commands=1; fi
 mongo=$(docker run --rm -d --network "$network" -p "127.0.0.1:$port-$((port+2)):$port-$((port+2))" "$MONGO_IMAGE" bash -ec '
   for p in "$1" "$(($1+1))" "$(($1+2))"; do
     mkdir "/tmp/db-$p"
     mongod --fork --logpath "/tmp/log-$p" --dbpath "/tmp/db-$p" --port "$p" \
-      --bind_ip_all --replSet greenfield --wiredTigerCacheSizeGB 0.25
+      --bind_ip_all --setParameter enableTestCommands="$2" --replSet greenfield --wiredTigerCacheSizeGB 0.25
   done
   exec tail -f /dev/null
-' -- "$port")
+' -- "$port" "$test_commands")
 rabbit=$(docker run --rm -d --network "$network" -p "127.0.0.1:$((port+3)):5672" \
   -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 -rabbit max_message_size 65536 quorum_relaxed_checks_on_redeclaration false' rabbitmq:4.1.4-alpine)
 ctl=(docker exec --user rabbitmq "$rabbit" rabbitmqctl --quiet)
@@ -47,6 +49,11 @@ export REDEMEINE_MONGO_URI="mongodb://127.0.0.1:$port,127.0.0.1:$((port+1)),127.
 export REDEMEINE_RABBIT_URI="amqp://guest:guest@127.0.0.1:$((port+3))"
 export REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION" GREENFIELD_TEST_DIRECTORY="$work"
 export GREENFIELD_REVISION="$(git rev-parse HEAD)" GREENFIELD_DIRTY="$(if [[ -n "$(git status --porcelain)" ]]; then echo true; else echo false; fi)"
+if [[ ${1:-} == matrix || ${1:-} == smoke ]]; then
+  exec_mode=$1
+  source integration/backlog/matrix.sh
+  exit 0
+fi
 if (( $# == 0 )); then set -- hot indexed disjoint shared sailing; fi
 for shape in "$@"; do
   if [[ "$shape" == credit ]]; then

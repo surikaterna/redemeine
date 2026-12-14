@@ -128,3 +128,55 @@ adjacent decreases in measured ACK tags. Every delivery must still be fresh,
 match its preloaded ID and tag, and be ACKed once. Session raw peaks include
 warmup. These local runs share host resources; compare repeated trials before
 drawing throughput or latency conclusions.
+
+## Matched trials (redemeine-50t2.38)
+
+```sh
+B=packages/projection-transport/integration/backlog/run.sh
+REDEMEINE_MONGO_MAJOR=8 BACKLOG_PORT=38458 bash "$B" smoke > /tmp/opencode/smoke.jsonl
+REDEMEINE_MONGO_MAJOR=8 BACKLOG_PORT=38468 BACKLOG_COUNT=500 bash "$B" matrix > /tmp/opencode/m8.jsonl
+REDEMEINE_MONGO_MAJOR=6 BACKLOG_PORT=38478 BACKLOG_COUNT=500 bash "$B" matrix > /tmp/opencode/m6.jsonl
+```
+
+Run sequentially on a quiet host. `matrix` runs 88 cells, then their exact reverse,
+one process per cell. `BACKLOG_FROM` resumes at a one-based ordinal on a new stack;
+record any interruption and retain failures. Never combine dirty or mixed-revision receipts.
+One definition: `indexed` (.37 genuine worker, real bootstrap, source range reader,
+accepted baseline, coverage and notification validation; no competing periodic poller),
+`serial` D1 A1 and `window` D2 A1. Separately, two definitions over two collections:
+`pair` D1 A1, `parallel` D1 A2, `chain` D2 A1. Only compare within the same group,
+shape and P. P=1/2/10/25/50 except D2 needs P>=2. No D2 A2. D2 qualification is
+source-only: exclusive ownership, no DDL, pre-existing plain _id-only collections,
+immutable deterministic direct inline projections, no history. P50 D2 requests
+`history`, `separate`, `both` and `joined` must remain serial; the latter uses
+Sailing above and isn't a matched direct case. No runtime or default changes.
+
+Each direct shape uses identical deterministic body bytes (SHA-256 of concatenated
+warmup + measured bodies), Order amendments, state and touched IDs across variants.
+Hot: one source. Disjoint/shared: 50 round-robin stream IDs with 50/one target ID(s).
+Shared artificially maps distinct streams to the same Order ID; this is contention,
+not a claim about aggregate identity in production. Check majority-read business state,
+revision, per-source progress and untouched D against the serial count fold, plus
+indexed coverage or applicable cursors/patches. The increment commutes; indexed
+cross-source order is not guaranteed. Greenfield checks measured direct write order
+by revision, source marker and value. Greenfield trusts delivery, has no source
+coverage or routine source I/O, and ACKs in order. Indexed can settle out of order.
+
+50 warmups touch all streams; drain and stop/cancel, preload a separate confirmed
+batch, then time first measured callback through last ACK call. Greenfield opens a
+fresh Rabbit session; D2 startup catalog probes are outside the interval. Report
+aggregate matched OP_MSG pairs (including requests spanning earlier ACKs), not
+per-delivery wire attribution. Sampled process memory includes fixtures and observers.
+`queueWaitMs` is greenfield raw callback to decode; `turnMs` includes lane and
+settlement-frontier waits. `peakDecodeToAckSlots` includes completed followers.
+Indexed `peakActiveDeliveries` is callback occupancy, not execution width. Direct
+`execution` measures indexed coordinator entry/return (dispatch delay includes source
+resolution), or greenfield first view find start through last view update success
+(dispatch delay after decode start includes lane wait). `peakContexts` counts those
+coordinators or individual definition find-to-update spans; execution-to-ACK includes
+frontier wait. These subintervals are **not** identical semantics. Driver outstanding
+view updates are distinct from simultaneous server work. Only `smoke` enables Mongo
+test commands: it holds the first two updates during untimed warmup and requires
+`currentOp` active on separate sessions at the expected targets for disjoint D2 and
+sibling A2. Proof establishes capability, not a timed server concurrency fraction.
+No ACK durability, recovery, general join speedup or retirement inference.

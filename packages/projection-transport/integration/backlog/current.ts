@@ -66,7 +66,47 @@ function registrationFor(shape: Shape): ReturnType<typeof definition> {
   };
 }
 
-export async function current(f: Fixture, shape: Shape, meter: Meter) {
+async function deliver(
+  f: Fixture,
+  meter: Meter,
+  registration: ReturnType<typeof definition>,
+  messages: ReturnType<typeof plan>['messages'],
+  fallback: boolean
+) {
+  let offset = 0;
+  let ready = await preload(f, fallback ? messages.slice(0, meter.warmup) : messages);
+  const { observeMongo: _unused, ...options } = f.options;
+  const service = await openGreenfieldProjectionService({
+    ...options,
+    ...ingress(meter.credit, fallback ? 2 : 1),
+    definitions: [registration],
+    observeDeliveryTiming: (timing) => {
+      if (timing.messageId !== messages[offset + timing.event.deliveryTag - 1]?.id) meter.fail(new Error('Unexpected ACK order'));
+      meter.observe(timing);
+    },
+    observePause: (pause) => meter.fail(new Error(`Worker paused: ${JSON.stringify(pause)}`)),
+    observeRabbitLoss: () => meter.fail(new Error('Rabbit connection lost'))
+  });
+  try {
+    await service.start();
+    if (fallback) {
+      await meter.waitWarmup();
+      await service.stop();
+      offset = meter.warmup;
+      ready += await preload(f, messages.slice(offset));
+      meter.beginBatch(false);
+      await service.start();
+    }
+    await meter.wait();
+    assert.equal(service.paused, undefined);
+  } finally {
+    await service.shutdown();
+  }
+  await f.mark(false);
+  return ready;
+}
+
+export async function current(f: Fixture, shape: Shape, meter: Meter, fallback = false) {
   const joined = shape === 'sailing';
   const registration = registrationFor(shape);
   const { initial, expected, messages, members, width, paddingBytes } = plan(shape, meter.warmup + meter.count);
@@ -75,27 +115,7 @@ export async function current(f: Fixture, shape: Shape, meter: Meter) {
   await views.insertMany(initial);
   const membership = { _id: keys(registration).member, kind: 'members' };
   if (joined) await engine.insertOne({ ...membership, targetDocumentIds: ['A', 'B'] });
-  const ready = await preload(f, messages);
-  const { observeMongo: _unused, ...options } = f.options;
-  const service = await openGreenfieldProjectionService({
-    ...options,
-    ...ingress(meter.credit),
-    definitions: [registration],
-    observeDeliveryTiming: (timing) => {
-      if (timing.messageId !== messages[timing.event.deliveryTag - 1]?.id) meter.fail(new Error('Unexpected ACK order'));
-      meter.observe(timing);
-    },
-    observePause: (pause) => meter.fail(new Error(`Worker paused: ${JSON.stringify(pause)}`)),
-    observeRabbitLoss: () => meter.fail(new Error('Rabbit connection lost'))
-  });
-  try {
-    await service.start();
-    await meter.wait();
-    assert.equal(service.paused, undefined);
-  } finally {
-    await service.shutdown();
-  }
-  await f.mark(false);
+  const ready = await deliver(f, meter, registration, messages, fallback);
   const actual = await views.find({}, majority).project<Row>({ state: 1, revision: 1, sourceProgress: 1 }).toArray();
   const sort = (a: Row, b: Row) => a._id.localeCompare(b._id);
   const rows = expected.map(({ sourceProgress, ...row }) => (Object.keys(sourceProgress).length ? { ...row, sourceProgress } : row));

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
 import type { Db, MongoClient } from 'mongodb';
 import { MongoProjectionTransportStore, type ProjectionTransportDocument, projectionQueueRegistryDigest } from '../../src';
 import { type Fixture, prepareFixture } from '../deliveryIoFixture';
+import { type Direct, fold, initial, workload } from './workload';
 
 const timestamp = '2026-12-02T00:00:00.000Z';
 
@@ -40,8 +40,24 @@ async function register(f: Fixture, lanes: ReturnType<typeof lane>[], client: Mo
   return { ...f, manifest, transport, transportRows };
 }
 
-export async function plan(db: Db, client: MongoClient, queue: string, count: number, disjoint: boolean) {
+export async function plan(db: Db, client: MongoClient, queue: string, count: number, disjoint: boolean, matched?: Direct) {
   const f = await prepareFixture(db, client, queue, { joined: false, recording: false });
+  if (matched) {
+    const { lanes, commits, baseline } = workload(matched, count);
+    await f.source.deleteOne({ streamId: f.sourceId, commitSequence: 0 });
+    await f.source.insertMany(baseline);
+    if (matched === 'disjoint')
+      await f.views.insertMany(
+        lanes.slice(1).map(({ id }) => ({
+          _id: id,
+          state: initial(id),
+          updatedAt: timestamp,
+          v2Revision: 1,
+          v2WriteId: randomUUID()
+        }))
+      );
+    return { indexed: await register(f, lanes, client, db), lanes, commits };
+  }
   const lanes = [lane(f.sourceId, 'Order42')];
   function commit(i: number, baseline = false) {
     const item = lanes[i % lanes.length]!;
@@ -62,13 +78,16 @@ export async function plan(db: Db, client: MongoClient, queue: string, count: nu
 
 export async function verify({ indexed: f, lanes, commits }: Awaited<ReturnType<typeof plan>>) {
   const docs = await f.views.find().toArray();
-  assert.equal(docs.length, lanes.length + 1);
-  for (const { id, sourceId, sequence } of [...lanes, lane('', 'D')]) {
-    const row = docs.find((doc) => doc._id === id);
+  const expected = fold(lanes);
+  assert.equal(docs.length, expected.length);
+  for (const { _id, state, revision, sourceProgress } of expected) {
+    const row = docs.find((doc) => doc._id === _id);
     assert(row);
-    assert.equal(row.v2Revision, sequence + 1);
-    assert.deepEqual(row.state, { id, amendments: sequence, attached: true });
-    assert.deepEqual(row.sourceProgress, sequence ? { [projectionUuidToBase64Url22(sourceId)]: sequence } : undefined);
+    assert.equal(row.v2Revision, revision);
+    assert.deepEqual(row.state, state);
+    assert.deepEqual(row.sourceProgress, sourceProgress);
+  }
+  for (const { sourceId, sequence } of lanes) {
     if (sequence) assert.equal(await f.transport.loadCoveredThrough(f.manifest.queueId, sourceId), sequence);
   }
   assert.equal(await f.source.countDocuments(), lanes.length + commits.length);

@@ -6,9 +6,11 @@ import { qualificationIngress } from '../../src/leanIngress';
 import { awaitEvidence, type Fixture } from '../greenfield/fixture';
 import type { MongoWire } from '../greenfield/mongoWire';
 
-export function ingress(credit: number) {
+import { Execution, quantiles } from './execution';
+
+export function ingress(credit: number, deliveryWidth: 1 | 2 = 1) {
   assert([1, 2, 10, 25, 50].includes(credit));
-  return qualificationIngress({ credit, brokerBodyBytes: 65536, budgetBytes: 50 * 65536 });
+  return qualificationIngress({ credit, deliveryWidth, brokerBodyBytes: 65536, budgetBytes: 50 * 65536 });
 }
 
 export async function preload(f: Fixture, messages: readonly { id: string; body: Buffer }[]) {
@@ -20,12 +22,6 @@ export async function preload(f: Fixture, messages: readonly { id: string; body:
   assert.equal(ready.consumerCount, 0);
   assert.equal(ready.messageCount, messages.length);
   return ready.messageCount;
-}
-
-function quantiles(samples: number[]) {
-  samples.sort((a, b) => a - b);
-  const at = (p: number) => samples[Math.ceil(samples.length * p) - 1];
-  return { p50: at(0.5), p95: at(0.95), p99: at(0.99) };
 }
 
 export class Meter {
@@ -53,14 +49,25 @@ export class Meter {
   private peakHeapUsed = 0;
   private error?: Error;
 
+  readonly execution: Execution;
+  private phase = false;
+  private priorAck = 0;
+  private lastStart = 0;
+  private peakSlots = 1;
+
   constructor(
     private readonly mongo: Pick<MongoWire, 'exchanges'>,
     readonly warmup: number,
     readonly count: number,
     readonly credit = 1,
-    readonly indexed = false
+    readonly indexed = false,
+    readonly width: 1 | 2 = 1,
+    readonly matched = false,
+    definitions = 1
   ) {
     assert([1, 2, 10, 25, 50].includes(credit));
+    assert(width <= credit && (!indexed || width === 1));
+    this.execution = new Execution(indexed, definitions);
   }
 
   receive(message: RabbitDelivery, expectedId: string | undefined, now = performance.now()) {
@@ -71,6 +78,10 @@ export class Meter {
     if (this.receivedCount === this.warmup + 1) {
       assert.equal(this.settled, this.warmup, 'Warmup still active');
       this.recordWire(false);
+      if (this.matched) {
+        this.peakRawBytes = this.peakRawCount = 0;
+        this.execution.enable();
+      }
       this.previous = this.start = now;
     }
     this.active.set(message, now);
@@ -91,6 +102,7 @@ export class Meter {
     this.previousTag = deliveryTag;
     this.observe({
       received,
+      messageId: message.properties.messageId!,
       settlementCall,
       redelivered,
       bodyBytes: message.content.length,
@@ -106,21 +118,36 @@ export class Meter {
         if (this.error) throw this.error;
         return this.settled === this.warmup || undefined;
       },
-      'indexed warmup drain',
+      'warmup drain',
       480_000
     );
     assert.equal(this.active.size, 0);
+  }
+
+  // A fresh greenfield Rabbit session restarts tags at one.
+  beginBatch(direct = true) {
+    assert(!this.indexed && !this.phase && this.settled === this.warmup);
+    assert(!this.error, this.error?.message);
+    this.recordWire(false);
+    this.phase = true;
+    this.peakRawBytes = this.peakRawCount = 0;
+    this.peakSlots = 1;
+    if (direct) this.execution.enable();
   }
 
   private recordWire(measured: boolean) {
     // Retain pending request objects for the proxy to attach their eventual replies.
     for (const [id, { request, reply }] of this.mongo.exchanges) {
       if (!reply) {
-        assert(this.indexed && this.active.size > 0, 'Incomplete Mongo exchange at drain');
+        assert(
+          this.indexed ? this.active.size > 0 : this.width === 2 && this.settled !== this.warmup && this.settled < this.count + this.warmup,
+          'Incomplete Mongo exchange at drain'
+        );
         continue;
       }
       this.mongo.exchanges.delete(id);
       if (!measured) continue;
+      if (this.phase && ['listCollections', 'listIndexes'].includes(request.kind)) continue;
       const item = (this.commands[request.kind] ??= { count: 0, requestBytes: 0, replyBytes: 0 });
       item.count++;
       item.requestBytes += request.bytes;
@@ -141,30 +168,46 @@ export class Meter {
     this.error ??= error;
   };
 
-  observe = ({ event, redelivered, received, started = received, settlementCall, bodyBytes, peakRawCount, peakRawBytes }: LeanRabbitDeliveryTiming) => {
+  private ordering(started: number, received: number, tag: number) {
+    assert.equal(tag, this.settled - (this.phase ? this.warmup : 0));
+    assert(started >= this.lastStart);
+    this.lastStart = started;
+    if (this.phase && tag === 1) {
+      assert(received >= this.previous, 'Measured delivery entered during warmup');
+      this.previous = this.start = received;
+    }
+    if (started < this.previous) {
+      assert(this.width === 2 && started >= this.priorAck, 'Delivery width exceeded');
+      this.peakSlots = 2;
+    }
+  }
+
+  observe = (timing: LeanRabbitDeliveryTiming) => {
     try {
+      const { event, redelivered, received, started = received, settlementCall, bodyBytes, peakRawCount, peakRawBytes } = timing;
       assert.equal(event.kind, 'ack', event.reason);
       assert(!redelivered);
       this.settled++;
-      if (!this.indexed) assert.equal(event.deliveryTag, this.settled);
       assert(this.settled <= this.warmup + this.count);
+      if (!this.indexed) this.ordering(started, received, event.deliveryTag);
       assert(settlementCall >= this.previous && started >= received && settlementCall >= started);
-      if (!this.indexed) assert(started >= this.previous);
       this.peakRawCount = peakRawCount ?? 1;
       this.peakRawBytes = peakRawBytes ?? Math.max(this.peakRawBytes, bodyBytes);
       assert(this.peakRawCount <= this.credit && this.peakRawBytes <= this.credit * 65536);
       this.recordWire(this.settled > this.warmup);
       if (this.settled === this.warmup) this.start = settlementCall;
       if (this.settled > this.warmup) {
+        this.execution.settle(timing.messageId ?? '', started, settlementCall);
         if (!this.indexed) {
           this.waitMs.push(started - received);
           this.turnMs.push(settlementCall - started);
-          this.gapMs.push(started - this.previous);
+          if (this.width === 1) this.gapMs.push(started - this.previous);
         }
         this.service.push(settlementCall - received);
         this.intervals.push(settlementCall - this.previous);
         this.rabbitBodyBytes += bodyBytes;
       }
+      this.priorAck = this.previous;
       this.previous = settlementCall;
       if (this.settled >= this.warmup && this.service.length % 10 === 0) this.memory();
     } catch (error) {
@@ -191,6 +234,7 @@ export class Meter {
     assert(this.commands.find && this.commands.update);
     const elapsedMs = this.previous - this.start;
     return {
+      ...this.execution.report(this.count),
       warmup: this.warmup,
       measured: this.count,
       elapsedMs,
@@ -202,7 +246,8 @@ export class Meter {
         : {
             queueWaitMs: quantiles(this.waitMs),
             turnMs: quantiles(this.turnMs),
-            ackToStartMs: quantiles(this.gapMs)
+            peakDecodeToAckSlots: this.peakSlots,
+            ...(this.width === 1 && { ackToStartMs: quantiles(this.gapMs) })
           }),
       peakRawCount: this.peakRawCount,
       peakRawBytes: this.peakRawBytes,

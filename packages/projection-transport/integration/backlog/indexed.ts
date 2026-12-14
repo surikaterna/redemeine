@@ -7,10 +7,30 @@ import type { Fixture } from '../greenfield/fixture';
 import { adaptChannel } from '../realStackFixtures';
 import { plan, verify } from './indexedPlan';
 import { type Meter, preload } from './measure';
+import type { Direct } from './workload';
 
 // As in deliveryIoBenchmark, keep real bootstrap and notification validation but no competing periodic tail.
 class DeliveryOnlyTail extends SourceTailPoller {
   override start(): void {}
+}
+
+function timedCoordinator(
+  coordinator: ReturnType<typeof createProjectionCommitCoordinator>,
+  meter: Meter
+): ReturnType<typeof createProjectionCommitCoordinator> {
+  return !meter.matched
+    ? coordinator
+    : {
+        processPolled: (commit) => coordinator.processPolled(commit),
+        async process(commit) {
+          meter.execution.begin(commit.commitId);
+          try {
+            return await coordinator.process(commit);
+          } finally {
+            meter.execution.finish(commit.commitId, commit.commitId);
+          }
+        }
+      };
 }
 
 function workerFor(f: Fixture, indexed: IndexedFixture, meter: Meter) {
@@ -45,7 +65,7 @@ function workerFor(f: Fixture, indexed: IndexedFixture, meter: Meter) {
     maxMessageBytes,
     prefetch: meter.credit,
     retryBackoffMs: 100,
-    coordinator,
+    coordinator: timedCoordinator(coordinator, meter),
     sourceTail,
     initialize: () => transport.initialize(),
     scheduleRetry: async (_msg, reason) => {
@@ -116,12 +136,19 @@ async function drain(f: Fixture, workload: Workload, meter: Meter, adapter: Adap
   };
 }
 
-export async function indexedBacklog(f: Fixture, meter: Meter, disjoint: boolean) {
-  const client = new MongoClient(f.options.mongoUri, { readConcern: { level: 'majority' } });
+export async function indexedBacklog(f: Fixture, meter: Meter, disjoint: boolean, matched?: Direct) {
+  const client = new MongoClient(f.options.mongoUri, { readConcern: { level: 'majority' }, monitorCommands: !!matched });
+  if (matched) {
+    const observers = meter.execution.observers(new Map(), meter.fail);
+    client.on('commandStarted', observers.started!);
+    client.on('commandSucceeded', observers.succeeded!);
+    client.on('commandFailed', observers.failed!);
+  }
   const connection = await connect(f.options.rabbitUrl);
   try {
-    const indexed = await plan(client.db(f.db.databaseName), client, f.queue, meter.warmup + meter.count, disjoint);
-    return await drain(f, indexed, meter, adaptChannel(await connection.createChannel()));
+    const indexed = await plan(client.db(f.db.databaseName), client, f.queue, meter.warmup + meter.count, disjoint, matched);
+    const result = await drain(f, indexed, meter, adaptChannel(await connection.createChannel()));
+    return matched ? { ...result, shape: matched, targets: disjoint ? 50 : 1 } : result;
   } finally {
     await Promise.all([client.close(), connection.close()]);
   }
