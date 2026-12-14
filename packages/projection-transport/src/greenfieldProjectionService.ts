@@ -24,6 +24,8 @@ export interface GreenfieldProjectionServiceOptions<TStates extends readonly unk
   readonly database: string;
   readonly engineCollection?: string;
   readonly timeoutMS?: number;
+  /** Opt in to pairs of independent definitions within one delivery. Defaults to serial. */
+  readonly definitionWidth?: 1 | 2;
   readonly definitions: readonly [...{ [K in keyof TStates]: GreenfieldProjectionRegistration<TStates[K]> }];
   /** Optional passive, synchronous command telemetry. Observers must not change command data. */
   readonly observeMongo?: GreenfieldMongoObservers;
@@ -34,7 +36,7 @@ export interface GreenfieldProjectionService {
   start(): Promise<void>;
   /** Stops Rabbit and cancels a read-only recovery fetch; drains admitted mutations. */
   stop(): Promise<void>;
-  /** Retries the original pending commit only; throws and stays paused if not proven committed. */
+  /** Retries only original pending transaction commits; throws and stays paused if not proven committed. */
   resolvePendingCommit(): Promise<void>;
   /** Retry a known-safe unacknowledged turn, or reconnect after uncertain broker settlement. */
   resumeDelivery(): Promise<void>;
@@ -203,7 +205,19 @@ function openMongo(uri: string, observers: GreenfieldMongoObservers | undefined)
 export async function openGreenfieldProjectionService<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionServiceOptions<TStates>
 ): Promise<GreenfieldProjectionService> {
-  const { ownerDirectory, rabbitUrl, mongoUri, database, engineCollection, timeoutMS, definitions, observeMongo, observeRabbitLoss, ...rabbit } = options;
+  const {
+    ownerDirectory,
+    rabbitUrl,
+    mongoUri,
+    database,
+    engineCollection,
+    timeoutMS,
+    definitionWidth = 1,
+    definitions,
+    observeMongo,
+    observeRabbitLoss,
+    ...rabbit
+  } = options;
   if (definitions.length === 0) throw new Error('Greenfield projection service requires at least one definition.');
   const client = openMongo(mongoUri, observeMongo);
   let epoch: Awaited<ReturnType<typeof acquireGreenfieldOwner>> | undefined;
@@ -221,7 +235,7 @@ export async function openGreenfieldProjectionService<const TStates extends read
         ...(projectionChanges !== undefined && { changesCollection: projectionChanges })
       }))
     });
-    const coordinator = createGreenfieldProjectionCommitCoordinator({ definitions, store });
+    const coordinator = createGreenfieldProjectionCommitCoordinator({ definitions, store, definitionWidth });
     const worker = new LeanProjectionRabbitWorker({ ...rabbit, coordinator });
     epoch = await acquireGreenfieldOwner(ownerDirectory);
     await worker.resume(async ({ kind }) => kind === 'ownership_unconfirmed', epoch.inheritedPause);
