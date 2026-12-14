@@ -7,18 +7,18 @@ import { fixture, required } from '../greenfield/fixture';
 import { mongoWire } from '../greenfield/mongoWire';
 import { rabbitAckProxy } from '../greenfield/rabbitAckProxy';
 import { current } from './current';
-import { indexedHot } from './indexed';
+import { indexedBacklog } from './indexed';
 import { Meter } from './measure';
 
 async function benchmark(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
   const shape = process.argv[2];
-  assert(shape === 'indexed' || shape === 'hot' || shape === 'disjoint' || shape === 'shared' || shape === 'sailing');
-  if (shape === 'indexed') assert.equal(meter.credit, 1);
+  assert(shape === 'indexed-disjoint' || shape === 'indexed' || shape === 'hot' || shape === 'disjoint' || shape === 'shared' || shape === 'sailing');
   const { deadLetterExchange, deadLetterRoutingKey } = f.options;
   await f.rabbit.assertExchange(deadLetterExchange, 'direct', { durable: true });
   await f.rabbit.assertQueue(f.queue, { durable: true, deadLetterExchange, deadLetterRoutingKey, arguments: { 'x-queue-type': 'classic' } });
   await f.deadLetterQueue();
-  const workload = shape === 'indexed' ? await indexedHot(f, meter) : await current(f, shape, meter);
+  const workload =
+    shape === 'indexed' || shape === 'indexed-disjoint' ? await indexedBacklog(f, meter, shape === 'indexed-disjoint') : await current(f, shape, meter);
   const ackFrames = f.measured?.rabbit.methods.filter((method) => method === '60.80').length;
   assert.equal(ackFrames, workload.ready);
   const final = await f.rabbit.checkQueue(f.queue);
@@ -26,13 +26,14 @@ async function benchmark(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
   assert.equal(final.messageCount, 0);
   const dead = (await f.rabbit.checkQueue(f.dead)).messageCount;
   assert.equal(dead, 0);
+  const metrics = meter.report();
   return {
-    runner: shape === 'indexed' ? 'indexed' : 'greenfield',
+    runner: meter.indexed ? 'indexed' : 'greenfield',
     workload,
     queue: {
       type: 'classic',
       credit: meter.credit,
-      deliveryConcurrency: 1,
+      deliveryConcurrency: 'peakActiveDeliveries' in metrics ? metrics.peakActiveDeliveries : 1,
       definitions: 1,
       definitionConcurrency: 1,
       ackFrames,
@@ -43,7 +44,7 @@ async function benchmark(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
     history: false,
     placement: 'in_document',
     durableOracle: 'passed',
-    ...meter.report()
+    ...metrics
   };
 }
 
@@ -74,7 +75,7 @@ async function main() {
     const taps = { mongo: await mongoWire(primary), rabbit: await rabbitAckProxy(url, false) };
     try {
       const f = await fixture(mongo.db(`backlog_${randomUUID()}`), await rabbit.createConfirmChannel(), taps);
-      const result = await benchmark(f, new Meter(taps.mongo, 20, count, Number(process.argv[3] ?? 1)));
+      const result = await benchmark(f, new Meter(taps.mongo, 20, count, Number(process.argv[3] ?? 1), process.argv[2]?.startsWith('indexed')));
       console.log(JSON.stringify({ environment, ...result }));
     } finally {
       await Promise.all([taps.mongo.close(), taps.rabbit.close()]);
