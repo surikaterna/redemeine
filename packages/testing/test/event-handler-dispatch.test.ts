@@ -65,6 +65,7 @@ const edgeCases = [
   { title: 'prefix-only', type: withoutSuffix, table: handlers([bare]), winner: bare },
   { title: 'suffix-only', type: withoutPrefix, table: handlers([bare]), winner: bare },
   { title: 'overlapping prefix and suffix', type: 'Order.event', table: handlers(['Order', 'event', '']), winner: 'event' },
+  { title: 'distinct suffix alias after overlapping prefix miss', type: 'Order.event', table: handlers(['Order']), winner: 'Order' },
   { title: 'foreign prefix retained', type: 'Other.changed.event', table: handlers([bare, 'Other.changed']), winner: 'Other.changed' },
   { title: 'no interior peeling', type: 'Order.line.changed.event', table: handlers([bare, 'line.changed']), winner: 'line.changed' },
   { title: 'no case/name guessing', type: 'Order.item_added.event', table: handlers(['itemAdded', 'Item_added']), winner: '-' },
@@ -80,9 +81,9 @@ const edgeCases = [
   ])
 ];
 
-async function assertDispatch(consumer: 'fixture' | 'daemon', type: string, table: Handlers, winner: string) {
-  const projection = { ...definition, fromStream: { aggregate: order, handlers: table } };
-  const event = { type, aggregateType: 'Order', aggregateId: 'one', payload: {}, sequence: 1, timestamp: '2026-12-01T00:00:00Z' };
+async function assertDispatch(consumer: 'fixture' | 'daemon', type: string, table: Handlers, winner: string, aggregateType = 'Order') {
+  const projection = { ...definition, fromStream: { aggregate: { aggregateType }, handlers: table } };
+  const event = { type, aggregateType, aggregateId: 'one', payload: {}, sequence: 1, timestamp: '2026-12-01T00:00:00Z' };
   const expected = { winner, seen: 1 };
   if (consumer === 'fixture') {
     expect(testProjection(projection).applyEvent(event)).toEqual({
@@ -168,6 +169,23 @@ test.each(['fixture', 'daemon'] as const)('%s keeps the callable from an own get
   await assertDispatch(consumer, wire, table, 'own');
   expect(Object.hasOwn(table, wire)).toBe(false);
   expect({ ownReads, inheritedReads }).toEqual({ ownReads: 1, inheritedReads: 0 });
+});
+
+test.each([
+  ['event.event.event', 'event.event'],
+  ['event.event', 'event'],
+  ['event.event.event.event', 'event.event.event']
+])('reads coincident aliases once: %s (%s)', async (type, alias) => {
+  for (const consumer of ['fixture', 'daemon'] as const) {
+    let reads = 0;
+    const table: Handlers = Object.defineProperty({}, alias, {
+      get() {
+        return ++reads === 1 ? undefined : handler('duplicate read');
+      }
+    });
+    await assertDispatch(consumer, type, table, '-', 'event');
+    expect(reads).toBe(1);
+  }
 });
 
 test('public structural source alias survives fixture patches and depot command dispatch', async () => {

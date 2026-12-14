@@ -76,3 +76,22 @@ test('built testing ESM applies a public structural alias without importing a pr
   const raw = { ...definition, fromStream: { ...definition.fromStream, handlers } };
   assert.equal(testing.testProjection(raw).applyEvent(event).state.count, 1);
 });
+
+test('built testing ESM does not read coincident aliases twice', async () => {
+  const { testProjection } = await import(pathToFileURL(resolve(root, 'dist/index.js')).href);
+  let reads = 0;
+  const handlers = {
+    get 'event.event'() {
+      return ++reads === 1 ? undefined : (state) => { state.invoked = true; };
+    }
+  };
+  const fixture = testProjection({
+    fromStream: { aggregate: { aggregateType: 'event' }, handlers },
+    initialState: () => ({ invoked: false })
+  });
+  const { state } = fixture.applyEvent({
+    aggregateType: 'event', aggregateId: 'one', type: 'event.event.event',
+    payload: {}, sequence: 1, timestamp: '2026-12-01T00:00:00Z'
+  });
+  assert.deepEqual({ reads, state }, { reads: 1, state: { invoked: false } });
+});
