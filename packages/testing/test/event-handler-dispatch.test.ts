@@ -1,0 +1,123 @@
+import { expect, test } from '@jest/globals';
+import { createAggregate } from '@redemeine/aggregate';
+import { createProjection, type ProjectionHandler } from '@redemeine/projection';
+import { ProjectionDaemon } from '@redemeine/projection-runtime-core';
+import { InMemoryProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+import { createTestDepot, testProjection } from '../src';
+
+type View = { winner: string; seen: number };
+type Handlers = Record<string, ProjectionHandler<View>>;
+const order = {
+  aggregateType: 'Order',
+  pure: { eventProjectors: { 'changed.event': () => {} } }
+};
+const initialState = (): View => ({ winner: '-', seen: 0 });
+const definition = createProjection('dispatch', initialState)
+  .from(order, {
+    'changed.event': (state) => {
+      state.winner = 'structural';
+    }
+  })
+  .hooks({
+    afterEach: (state) => {
+      state.seen++;
+    }
+  })
+  .build();
+
+const wire = 'Order.changed.event';
+const bare = 'changed';
+const withoutSuffix = 'Order.changed';
+const withoutPrefix = 'changed.event';
+const precedence = [wire, bare, withoutSuffix, withoutPrefix];
+const handler =
+  (key: string): ProjectionHandler<View> =>
+  (state) => {
+    state.winner = key;
+  };
+const handlers = (keys: string[]): Handlers => Object.fromEntries(keys.map((key) => [key, handler(key)]));
+
+const qualifiedCases = precedence.flatMap((first, index) => [
+  { title: `only ${first}`, type: wire, table: handlers([first]), winner: first },
+  ...precedence.slice(index + 1).map((second) => ({
+    title: `${first} beats ${second}`,
+    type: wire,
+    table: handlers([second, first]),
+    winner: first
+  }))
+]);
+
+const inherited = Object.create(
+  Object.defineProperty({}, wire, {
+    get() {
+      throw new Error('inherited handler must not be read');
+    }
+  })
+) as Handlers;
+inherited[bare] = handler(bare);
+const nullPrototype = Object.assign(Object.create(null), handlers([withoutPrefix])) as Handlers;
+const nonCallable = { ...handlers([bare]), [wire]: true } as unknown as Handlers;
+
+const edgeCases = [
+  { title: 'all aliases', type: wire, table: handlers([...precedence].reverse()), winner: wire },
+  { title: 'no handler', type: wire, table: {}, winner: '-' },
+  { title: 'plain', type: bare, table: handlers([wire, bare]), winner: bare },
+  { title: 'prefix-only', type: withoutSuffix, table: handlers([bare]), winner: bare },
+  { title: 'suffix-only', type: withoutPrefix, table: handlers([bare]), winner: bare },
+  { title: 'overlapping prefix and suffix', type: 'Order.event', table: handlers(['Order', 'event', '']), winner: 'event' },
+  { title: 'foreign prefix retained', type: 'Other.changed.event', table: handlers([bare, 'Other.changed']), winner: 'Other.changed' },
+  { title: 'no interior peeling', type: 'Order.line.changed.event', table: handlers([bare, 'line.changed']), winner: 'line.changed' },
+  { title: 'no case/name guessing', type: 'Order.item_added.event', table: handlers(['itemAdded', 'Item_added']), winner: '-' },
+  { title: 'only one suffix stripped', type: 'Order.changed.event.event', table: handlers([bare, withoutPrefix]), winner: withoutPrefix },
+  { title: 'empty own key', type: 'Order..event', table: handlers(['']), winner: '' },
+  { title: 'null prototype', type: wire, table: nullPrototype, winner: withoutPrefix },
+  { title: 'inherited getter', type: wire, table: inherited, winner: bare },
+  { title: 'inherited callable', type: wire, table: Object.assign(Object.create(handlers([wire])), handlers([bare])), winner: bare },
+  { title: 'non-callable exact key', type: wire, table: nonCallable, winner: bare },
+  ...['toString', 'constructor', '__proto__'].flatMap((key) => [
+    { title: `inherited ${key}`, type: `Order.${key}.event`, table: {}, winner: '-' },
+    { title: `own ${key}`, type: `Order.${key}.event`, table: handlers([key]), winner: key }
+  ])
+];
+
+test.each([...qualifiedCases, ...edgeCases])('$title through fixture and daemon', async ({ type, table, winner }) => {
+  const projection = { ...definition, fromStream: { aggregate: order, handlers: table } };
+  const event = { type, aggregateType: 'Order', aggregateId: 'one', payload: {}, sequence: 1, timestamp: '2026-12-01T00:00:00Z' };
+  const expected = { winner, seen: 1 };
+  expect(testProjection(projection).applyEvent(event)).toEqual({
+    state: expected,
+    patches: [...(winner === '-' ? [] : [{ op: 'replace', path: ['winner'], value: winner }]), { op: 'replace', path: ['seen'], value: 1 }]
+  });
+  const store = new InMemoryProjectionStore<View>();
+  const daemon = new ProjectionDaemon({
+    projection,
+    store,
+    subscription: { poll: async () => ({ events: [event], nextCursor: { sequence: 1 } }) }
+  });
+  await daemon.processBatch();
+  await expect(store.load('one')).resolves.toEqual(expected);
+});
+
+test('public structural source alias survives fixture patches and depot command dispatch', async () => {
+  const aggregate = createAggregate('Order', {})
+    .events({ changed: () => {} })
+    .commands((emit) => ({ change: (_state, _payload: { id: string }) => emit.changed({}) }))
+    .build();
+  const command = aggregate.commandCreators.change({ id: 'one' });
+  const [emitted] = aggregate.process(aggregate.initialState, command);
+  expect(emitted?.type).toBe(wire);
+  expect(
+    testProjection(definition).applyEvent({
+      aggregateType: 'Order',
+      aggregateId: 'one',
+      type: wire,
+      payload: {},
+      sequence: 1,
+      timestamp: '2026-12-01T00:00:00Z'
+    }).patches
+  ).toContainEqual({ op: 'replace', path: ['winner'], value: 'structural' });
+  const depot = createTestDepot({ aggregates: [aggregate], projections: [definition] });
+  await depot.dispatch(command);
+  await depot.waitForIdle();
+  await expect(depot.projections.get(definition, 'one')).resolves.toEqual({ winner: 'structural', seen: 1 });
+});

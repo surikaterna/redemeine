@@ -364,7 +364,7 @@ for (const create of [createProjection, require(name).createProjection]) {
 
 const greenfield = createProjection('greenfield-packed', () => ({ count: 0 }))
   .from({ aggregateType: 'counter', pure: { eventProjectors: {} } }, {
-    incremented: (state) => { state.count++; }
+    'incremented.event': (state) => { state.count++; }
   })
   .deduplication({ strategy: 'own_record' })
   .build();
@@ -376,7 +376,7 @@ const sourceId = '00112233-4455-6677-8899-aabbccddeeff';
 const input = {
   streamId: sourceId, commitId: '00000000-0000-4000-8000-000000000001', commitSequence: 0,
   events: [{ aggregateType: 'counter', aggregateId: 'A', eventId: '00000000-0000-4000-8000-000000000002',
-    eventIndex: 0, streamVersion: 1, type: 'incremented',
+    eventIndex: 0, streamVersion: 1, type: 'counter.incremented.event',
     payload: { nested: JSON.parse('['.repeat(4000) + '0' + ']'.repeat(4000)) }, timestamp: '2026-12-02T00:00:00Z' }]
 };
 assert.equal((await dispatch.process(input)).status, 'completed');

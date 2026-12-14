@@ -5,6 +5,7 @@ import type { Checkpoint, EventBatch, ProjectionEvent, ProjectionWarning } from 
 import type { ProjectionContext, ProjectionHandler } from '@redemeine/projection';
 import type { ProjectionDefinition } from './runtimeProjectionDefinition';
 import { encodeProjectionDedupeKey } from './contracts';
+import { resolveEventHandlerKey } from './resolveEventHandlerKey';
 
 type RuntimeMode = 'catching_up' | 'ready_to_cutover' | 'live';
 
@@ -578,54 +579,12 @@ export class ProjectionDaemon<TState = unknown> {
    */
   private findHandler(event: ProjectionEvent): ProjectionHandler<TState> | null {
     const { projection } = this.options;
-    const resolve = (handlers: Record<string, ProjectionHandler<TState>>): ProjectionHandler<TState> | null => {
-      const candidateKeys = this.getHandlerCandidateKeys(event);
-      for (const key of candidateKeys) {
-        const handler = handlers[key];
-        if (handler) return handler;
-      }
-      return null;
-    };
-
-    // Check .from stream handlers
-    const fromHandlers = projection.fromStream.handlers;
-    if (event.aggregateType === projection.fromStream.aggregate.aggregateType) {
-      return resolve(fromHandlers);
-    }
-
-    // Check .join stream handlers
-    for (const joinStream of projection.joinStreams || []) {
-      if (event.aggregateType === joinStream.aggregate.aggregateType) {
-        return resolve(joinStream.handlers);
-      }
-    }
-
-    return null;
-  }
-
-  private getHandlerCandidateKeys(event: ProjectionEvent): string[] {
-    const keys = new Set<string>();
-    const eventType = event.type;
-    const aggregatePrefix = `${event.aggregateType}.`;
-    const hasAggregatePrefix = eventType.startsWith(aggregatePrefix);
-    const hasEventSuffix = eventType.endsWith('.event');
-
-    keys.add(eventType);
-
-    if (hasAggregatePrefix) {
-      keys.add(eventType.slice(aggregatePrefix.length));
-    }
-
-    if (hasEventSuffix) {
-      const withoutEventSuffix = eventType.slice(0, -'.event'.length);
-      keys.add(withoutEventSuffix);
-
-      if (withoutEventSuffix.startsWith(aggregatePrefix)) {
-        keys.add(withoutEventSuffix.slice(aggregatePrefix.length));
-      }
-    }
-
-    return Array.from(keys);
+    const stream = event.aggregateType === projection.fromStream.aggregate.aggregateType
+      ? projection.fromStream
+      : projection.joinStreams?.find(({ aggregate }) => aggregate.aggregateType === event.aggregateType);
+    if (!stream) return null;
+    const key = resolveEventHandlerKey(stream.handlers, event.type, event.aggregateType);
+    return key === undefined ? null : stream.handlers[key] ?? null;
   }
 
   /**

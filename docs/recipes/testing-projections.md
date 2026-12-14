@@ -34,6 +34,15 @@ const invoiceSummary = createProjection<{
 - `event.payload` is inferred per handler key, so payload fields are type-safe without manual casts.
 - `event.type` narrows to the selected handler key and may include the aggregate’s canonical scoped event type (for example, `'created' | 'invoice.created.event'`).
 
+Handler keys from a typed aggregate, including mounted aliases such as
+`lines:qtyUpdated`, are resolved when the projection is built. For raw handler
+maps or structural sources without an event-name map, the fixture, depot, and
+native workers select the first own function. For `Order.changed.event` the
+order is `Order.changed.event`, `changed`, `Order.changed`, then `changed.event`.
+The fixture and depot used to prefer `changed.event` over the other fallbacks.
+Avoid registering multiple raw aliases for the same event. Native join selectors
+are looked up only at the winning handler key.
+
 Example (`.from()` + `.join()`):
 
 ```ts

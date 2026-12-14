@@ -13,10 +13,11 @@ import {
   isProjectionGreenfieldIdentifier,
   JoinTurnBudget,
   normalizeJoinCandidateResult,
-  projectionGreenfieldMemberKey
+  projectionGreenfieldMemberKey,
+  resolveEventHandlerKey
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
-import { handlerCandidates, sourceEventToProjectionEvent } from './projectionCommitRouting';
+import { sourceEventToProjectionEvent } from './projectionCommitRouting';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 import { assertJoinSeedBindings } from './joinSeedReaders';
 
@@ -145,9 +146,9 @@ function planGreenfieldEvent<T>(
   const join = joins.get(source.aggregateType);
   const stream = direct ? definition.fromStream : join;
   if (!stream) return undefined;
-  const key = handlerCandidates(source.type, source.aggregateType).find((key) => Object.hasOwn(stream.handlers, key));
-  const handler = key && stream.handlers[key];
-  if (!key || !handler) return undefined;
+  const key = resolveEventHandlerKey(stream.handlers, source.type, source.aggregateType);
+  if (key === undefined) return undefined;
+  const handler = stream.handlers[key]!;
   // The coordinator owns a deeply frozen commit; only the shallow callback wrapper is new.
   const event = Object.freeze(sourceEventToProjectionEvent(source));
   if (direct) return { event, source, handler, candidates: directTargets(registration, event) };

@@ -1,5 +1,6 @@
 import { enablePatches, produceWithPatches, type Draft, type Patch } from 'immer';
 import type { ProjectionContext } from '@redemeine/projection';
+import { resolveEventHandlerKey } from '@redemeine/projection-runtime-core';
 
 export interface TestProjectionEvent {
   readonly aggregateType: string;
@@ -73,60 +74,16 @@ function createContext(): TestProjectionContext {
   };
 }
 
-function getHandlerCandidateKeys(event: TestProjectionEvent): string[] {
-  const keys = new Set<string>();
-  const eventType = event.type;
-  const aggregatePrefix = `${event.aggregateType}.`;
-  const hasAggregatePrefix = eventType.startsWith(aggregatePrefix);
-  const hasEventSuffix = eventType.endsWith('.event');
-
-  keys.add(eventType);
-
-  if (hasAggregatePrefix) {
-    keys.add(eventType.slice(aggregatePrefix.length));
-  }
-
-  if (hasEventSuffix) {
-    const withoutEventSuffix = eventType.slice(0, -'.event'.length);
-    keys.add(withoutEventSuffix);
-
-    if (withoutEventSuffix.startsWith(aggregatePrefix)) {
-      keys.add(withoutEventSuffix.slice(aggregatePrefix.length));
-    }
-  }
-
-  return Array.from(keys);
-}
-
 function findHandler<TState>(
   projection: TestProjectionDefinition<TState>,
   event: TestProjectionEvent
 ): ((state: Draft<TState>, event: TestProjectionEvent, ctx: TestProjectionContext) => void) | null {
-  const resolve = (
-    handlers: Record<string, (state: Draft<TState>, event: TestProjectionEvent, ctx: TestProjectionContext) => void>
-  ): ((state: Draft<TState>, event: TestProjectionEvent, ctx: TestProjectionContext) => void) | null => {
-    const candidateKeys = getHandlerCandidateKeys(event);
-    for (const key of candidateKeys) {
-      const handler = handlers[key];
-      if (handler) {
-        return handler;
-      }
-    }
-
-    return null;
-  };
-
-  if (event.aggregateType === projection.fromStream.aggregate.aggregateType) {
-    return resolve(projection.fromStream.handlers);
-  }
-
-  for (const joinStream of projection.joinStreams || []) {
-    if (event.aggregateType === joinStream.aggregate.aggregateType) {
-      return resolve(joinStream.handlers);
-    }
-  }
-
-  return null;
+  const stream = event.aggregateType === projection.fromStream.aggregate.aggregateType
+    ? projection.fromStream
+    : projection.joinStreams?.find(({ aggregate }) => aggregate.aggregateType === event.aggregateType);
+  if (!stream) return null;
+  const key = resolveEventHandlerKey(stream.handlers, event.type, event.aggregateType);
+  return key === undefined ? null : stream.handlers[key] ?? null;
 }
 
 export function testProjection<TState>(projection: TestProjectionDefinition<TState>): TestProjectionFixture<TState> {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
 
@@ -45,4 +47,23 @@ test('testing ships private implementation, not private dependency edges or decl
   for (const name of ['@redemeine/mirage', '@redemeine/saga', '@redemeine/projection', 'immer']) {
     assert.ok(imports.includes(name), `Public boundary must remain external: ${name}`);
   }
+});
+
+test('built testing ESM applies a public structural alias without importing a private runtime', async () => {
+  const testing = await import(pathToFileURL(resolve(root, 'dist/index.js')).href);
+  const require = createRequire(resolve(root, 'package.json'));
+  const projection = require('@redemeine/projection');
+  assert.ok(!('resolveEventHandlerKey' in testing));
+  assert.ok(!('resolveEventHandlerKey' in projection));
+  const source = { aggregateType: 'Order', pure: { eventProjectors: { 'changed.event': () => {} } } };
+  const definition = projection.createProjection('orders', () => ({ count: 0 }))
+    .from(source, { 'changed.event': (state) => { state.count++; } })
+    .build();
+  const event = {
+    aggregateType: 'Order', aggregateId: 'one', type: 'Order.changed.event',
+    payload: {}, sequence: 1, timestamp: '2026-12-01T00:00:00Z'
+  };
+  assert.deepEqual(testing.testProjection(definition).applyEvent(event), {
+    state: { count: 1 }, patches: [{ op: 'replace', path: ['count'], value: 1 }]
+  });
 });

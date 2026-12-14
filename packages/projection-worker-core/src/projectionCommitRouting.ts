@@ -7,7 +7,7 @@ import type {
   ProjectionSourceCommitSnapshotLink,
   ProjectionSourceEvent
 } from '@redemeine/projection-runtime-core';
-import { JoinTurnBudget, joinMembershipKey, selectJoinCandidates } from '@redemeine/projection-runtime-core';
+import { JoinTurnBudget, joinMembershipKey, resolveEventHandlerKey, selectJoinCandidates } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 
@@ -72,14 +72,6 @@ export function sourceEventToProjectionEvent(event: ProjectionSourceEvent): Proj
   };
 }
 
-export function handlerCandidates(type: string, aggregateType: string): readonly string[] {
-  const keys = new Set([type]);
-  const prefix = `${aggregateType}.`;
-  if (type.startsWith(prefix)) keys.add(type.slice(prefix.length).replace(/\.event$/, ''));
-  if (type.endsWith('.event')) keys.add(type.slice(0, -'.event'.length));
-  return [...keys];
-}
-
 function findHandler<TState>(
   definition: ProjectionCommitDefinitionInput<TState>,
   event: ProjectionEvent
@@ -91,12 +83,10 @@ function findHandler<TState>(
   }[] = [definition.fromStream, ...(definition.joinStreams ?? []), ...(definition.reverseSubscribeStreams ?? [])];
   const stream = streams.find((candidate) => candidate.aggregate.aggregateType === event.aggregateType);
   if (!stream) return null;
-  for (const key of handlerCandidates(event.type, event.aggregateType)) {
-    const handler = Object.hasOwn(stream.handlers, key) ? stream.handlers[key] : undefined;
-    if (handler)
-      return { handler, ...(stream.candidateSelectors && Object.hasOwn(stream.candidateSelectors, key) ? { selector: stream.candidateSelectors[key] } : {}) };
-  }
-  return null;
+  const key = resolveEventHandlerKey(stream.handlers, event.type, event.aggregateType);
+  if (key === undefined) return null;
+  const selectors = stream.candidateSelectors;
+  return { handler: stream.handlers[key]!, ...(selectors && Object.hasOwn(selectors, key) ? { selector: selectors[key] } : {}) };
 }
 
 export function routeEvent<TState>(

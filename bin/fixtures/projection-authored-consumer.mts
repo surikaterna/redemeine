@@ -6,15 +6,15 @@ import { createProjectionCommitCoordinator, type ProjectionCommitRegistryDefinit
 type View = { count: number };
 const board = { aggregateType: 'Board', pure: { eventProjectors: {} } };
 const order = { aggregateType: 'Order', pure: { eventProjectors: {
-  added: (_state: unknown, _event: { payload: { boardId: string; amount: number } }) => undefined
+  'added.event': (_state: unknown, _event: { payload: { boardId: string; amount: number } }) => undefined
 } } };
 const definition = createProjection('boards', (): View => ({ count: 0 }))
   .from(board, {})
-  .join(order, { added(view, event, ctx) {
+  .join(order, { 'added.event'(view, event, ctx) {
     view.count += event.payload.amount;
     ctx.subscribeTo(order, event.aggregateId);
   } })
-  .joinRight(order, { added: (event) => event.payload.boardId })
+  .joinRight(order, { 'added.event': (event) => event.payload.boardId })
   .deduplication({ strategy: 'own_record' })
   .build();
 
@@ -35,7 +35,7 @@ const manifest: ProjectionQueueRegistryManifest = {
 };
 const input: ProjectionSourceCommit = { streamId: sourceId, commitId: '00000000-0000-4000-8000-000000000011',
   commitSequence: 0, events: [{ eventId: '00000000-0000-4000-8000-000000000012', eventIndex: 0, streamVersion: 0,
-    aggregateType: 'Order', aggregateId: 'one', type: 'added', timestamp: '2026-11-19T00:00:00.000Z',
+    aggregateType: 'Order', aggregateId: 'one', type: 'Order.added.event', timestamp: '2026-11-19T00:00:00.000Z',
     payload: { boardId: 'chosen', amount: 4 } }] };
 export async function verifyAuthoredDispatch(store: ProjectionSourceCommitStorePort<View>) {
   let covered: number | null = null;
