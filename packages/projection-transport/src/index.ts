@@ -35,6 +35,7 @@ export {
   type LeanProjectionRabbitChannel,
   type LeanProjectionRabbitPause,
   type LeanRabbitDeliveryTiming,
+  type LeanRabbitLoss,
   type LeanProjectionRabbitWorkerOptions
 } from './leanRabbitContracts';
 export { LeanProjectionRabbitWorker } from './leanRabbitWorker';

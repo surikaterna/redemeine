@@ -32,6 +32,7 @@ export interface GreenfieldProjectionServiceOptions<TStates extends readonly unk
 export interface GreenfieldProjectionService {
   readonly paused: LeanProjectionRabbitWorker['paused'];
   start(): Promise<void>;
+  /** Stops Rabbit and cancels a read-only recovery fetch; drains admitted mutations. */
   stop(): Promise<void>;
   /** Retries the original pending commit only; throws and stays paused if not proven committed. */
   resolvePendingCommit(): Promise<void>;
@@ -52,6 +53,8 @@ interface RabbitConnection {
 class Service implements GreenfieldProjectionService {
   private rabbit?: RabbitConnection;
   private active?: Promise<unknown>;
+  private stopping?: Promise<void>;
+  private stopSignal = new AbortController();
   private shuttingDown?: Promise<void>;
   private recovered = false;
 
@@ -80,8 +83,8 @@ class Service implements GreenfieldProjectionService {
       try {
         const channel = await model.createChannel();
         channel.on('error', ignorePeerError);
-        if (this.shuttingDown) throw new Error('Greenfield projection service is shutting down.');
-        await this.worker.start(adaptLeanRabbitChannel(channel));
+        if (this.stopping || this.shuttingDown || rabbit.closed) throw new Error('Rabbit connection stopped during startup.');
+        await this.worker.start(adaptLeanRabbitChannel(channel, model));
       } catch (error) {
         await this.disconnect();
         throw error;
@@ -90,7 +93,21 @@ class Service implements GreenfieldProjectionService {
   }
 
   stop() {
-    return this.control(() => this.disconnect());
+    if (this.stopping) return this.stopping;
+    if (this.shuttingDown) return this.shuttingDown;
+    this.stopSignal.abort(new Error('Recovery read cancelled by owner stop.'));
+    const drain = this.worker.stop();
+    const active = this.active;
+    return (this.stopping = Promise.resolve().then(async () => {
+      try {
+        const [drained] = await Promise.allSettled([drain, active]);
+        if (drained.status === 'rejected') throw drained.reason;
+        await this.closeRabbit();
+      } finally {
+        this.stopSignal = new AbortController();
+        delete this.stopping;
+      }
+    }));
   }
 
   resolvePendingCommit() {
@@ -113,7 +130,7 @@ class Service implements GreenfieldProjectionService {
     return this.control(async () => {
       this.recovered = false;
       await this.disconnect();
-      await this.worker.recover(interval);
+      await this.worker.recover(interval, this.stopSignal.signal);
       this.recovered = true;
     });
   }
@@ -128,10 +145,10 @@ class Service implements GreenfieldProjectionService {
   }
 
   shutdown() {
-    return (this.shuttingDown ??= Promise.resolve().then(async () => {
-      const [drained] = await Promise.allSettled([this.worker.stop(), this.active]);
-      if (drained.status === 'rejected') throw drained.reason;
-      await this.disconnect();
+    if (this.shuttingDown) return this.shuttingDown;
+    const drained = this.stop();
+    return (this.shuttingDown = Promise.resolve().then(async () => {
+      await drained;
       const kind = this.paused?.kind;
       if (kind && !isCleanGreenfieldPause(kind)) {
         await this.client.close();
@@ -153,6 +170,10 @@ class Service implements GreenfieldProjectionService {
 
   private async disconnect() {
     await this.worker.stop();
+    await this.closeRabbit();
+  }
+
+  private async closeRabbit() {
     const rabbit = this.rabbit;
     if (rabbit && !rabbit.closed) {
       try {
@@ -165,7 +186,7 @@ class Service implements GreenfieldProjectionService {
   }
 
   private async control(operation: () => Promise<void>) {
-    if (this.active || this.shuttingDown) throw new Error('Greenfield projection owner is busy or shutting down.');
+    if (this.active || this.stopping || this.shuttingDown) throw new Error('Greenfield projection owner is busy or shutting down.');
     const work = Promise.resolve().then(operation);
     this.active = work;
     try {
@@ -203,6 +224,7 @@ export async function openGreenfieldProjectionService<const TStates extends read
   options: GreenfieldProjectionServiceOptions<TStates>
 ): Promise<GreenfieldProjectionService> {
   const { ownerDirectory, rabbitUrl, mongoUri, database, engineCollection, timeoutMS, definitions, observeMongo, ...rabbit } = options;
+  if (definitions.length === 0) throw new Error('Greenfield projection service requires at least one definition.');
   const client = openMongo(mongoUri, observeMongo);
   let epoch: Awaited<ReturnType<typeof acquireGreenfieldOwner>> | undefined;
   try {
