@@ -30,7 +30,7 @@ export class LeanAmqpSession {
       close: async () => {
         this.closingChannel = true;
         try {
-          await channel.close();
+          await closeAmqpPeer(channel);
         } finally {
           this.closingChannel = false;
         }
@@ -50,7 +50,7 @@ export class LeanAmqpSession {
     if (!this.modelClosed) {
       this.closingModel = true;
       try {
-        await this.model.close();
+        await closeAmqpPeer(this.model);
       } catch (error) {
         if (!this.modelClosed) throw error;
       } finally {
@@ -64,13 +64,15 @@ export class LeanAmqpSession {
     delete this.workerClose;
   }
 
-  private readonly onModelClose = () => {
+  private readonly onModelClose = (error?: Error) => {
     this.modelClosed = true;
-    this.signalClose(this.closingModel);
+    this.model.removeListener('error', ignorePeerError);
+    this.signalClose(this.closingModel && error == null);
   };
 
   private readonly onChannelClose = () => {
     this.channelClosed = true;
+    this.channel?.removeListener('error', ignorePeerError);
     this.signalClose(this.closingModel || this.closingChannel);
   };
 
@@ -85,6 +87,20 @@ export class LeanAmqpSession {
       void Promise.resolve()
         .then(() => observe({ kind: 'rabbit_lost' }))
         .catch(() => undefined);
+  }
+}
+
+async function closeAmqpPeer(peer: Channel | ChannelModel): Promise<void> {
+  let onClose!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    onClose = resolve;
+  });
+  peer.once('close', onClose);
+  try {
+    // Socket loss emits terminal close even when amqplib never settles the CloseOk RPC.
+    await Promise.race([closed, peer.close()]);
+  } finally {
+    peer.removeListener('close', onClose);
   }
 }
 
