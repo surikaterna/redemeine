@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { LeanRabbitDeliveryTiming } from '../../src/greenfield';
+import { qualificationIngress } from '../../src/leanIngress';
 import { awaitEvidence, type Fixture } from '../greenfield/fixture';
 import type { MongoWire } from '../greenfield/mongoWire';
+
+export function ingress(credit: number) {
+  assert([1, 2, 10, 25, 50].includes(credit));
+  return qualificationIngress({ credit, brokerBodyBytes: 65536, budgetBytes: 50 * 65536 });
+}
 
 export async function preload(f: Fixture, messages: readonly { id: string; body: Buffer }[]) {
   for (const { id, body } of messages) {
@@ -24,6 +30,13 @@ function quantiles(samples: number[]) {
 export class Meter {
   private readonly service: number[] = [];
   private readonly intervals: number[] = [];
+  private readonly waitMs: number[] = [];
+  private readonly turnMs: number[] = [];
+  private readonly gapMs: number[] = [];
+  private peakRawCount = 0;
+  private peakRawBytes = 0;
+  private peakExternal = 0;
+  private peakArrayBuffers = 0;
   private readonly commands: Record<string, { count: number; requestBytes: number; replyBytes: number }> = {};
   private previous = 0;
   private start = 0;
@@ -36,7 +49,8 @@ export class Meter {
   constructor(
     private readonly mongo: MongoWire,
     readonly warmup: number,
-    readonly count: number
+    readonly count: number,
+    readonly credit = 1
   ) {}
 
   private recordWire() {
@@ -50,7 +64,9 @@ export class Meter {
   }
 
   private memory() {
-    const { rss, heapUsed } = process.memoryUsage();
+    const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
+    this.peakExternal = Math.max(this.peakExternal, external);
+    this.peakArrayBuffers = Math.max(this.peakArrayBuffers, arrayBuffers);
     this.peakRss = Math.max(this.peakRss, rss);
     this.peakHeapUsed = Math.max(this.peakHeapUsed, heapUsed);
   }
@@ -60,16 +76,22 @@ export class Meter {
     this.error ??= error;
   };
 
-  observe = ({ event, redelivered, received, settlementCall, bodyBytes }: LeanRabbitDeliveryTiming) => {
+  observe = ({ event, redelivered, received, started = received, settlementCall, bodyBytes, peakRawCount, peakRawBytes }: LeanRabbitDeliveryTiming) => {
     try {
       assert.equal(event.kind, 'ack', event.reason);
       assert(!redelivered);
       assert.equal(event.deliveryTag, ++this.settled);
       assert(this.settled <= this.warmup + this.count);
-      assert(received >= this.previous && settlementCall >= received);
+      assert(started >= this.previous && started >= received && settlementCall >= started);
+      this.peakRawCount = peakRawCount ?? 1;
+      this.peakRawBytes = peakRawBytes ?? Math.max(this.peakRawBytes, bodyBytes);
+      assert(this.peakRawCount <= this.credit && this.peakRawBytes <= this.credit * 65536);
       if (this.settled === this.warmup) this.start = settlementCall;
       if (this.settled > this.warmup) {
         this.recordWire();
+        this.waitMs.push(started - received);
+        this.turnMs.push(settlementCall - started);
+        this.gapMs.push(started - this.previous);
         this.service.push(settlementCall - received);
         this.intervals.push(settlementCall - this.previous);
         this.rabbitBodyBytes += bodyBytes;
@@ -106,7 +128,12 @@ export class Meter {
       settledPerSecond: (this.count * 1000) / elapsedMs,
       receiveToAckCallMs: quantiles(this.service),
       interAckCallMs: quantiles(this.intervals),
-      sampledPeakBytes: { rss: this.peakRss, heapUsed: this.peakHeapUsed },
+      queueWaitMs: quantiles(this.waitMs),
+      turnMs: quantiles(this.turnMs),
+      ackToStartMs: quantiles(this.gapMs),
+      peakRawCount: this.peakRawCount,
+      peakRawBytes: this.peakRawBytes,
+      sampledPeakBytes: { rss: this.peakRss, heapUsed: this.peakHeapUsed, external: this.peakExternal, arrayBuffers: this.peakArrayBuffers },
       rabbitBodyBytes: this.rabbitBodyBytes,
       mongoOpMsg: this.commands
     };

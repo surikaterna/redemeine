@@ -27,7 +27,7 @@ mongo=$(docker run --rm -d --network "$network" -p "127.0.0.1:$port-$((port+2)):
   exec tail -f /dev/null
 ' -- "$port")
 rabbit=$(docker run --rm -d --network "$network" -p "127.0.0.1:$((port+3)):5672" \
-  -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 -rabbit quorum_relaxed_checks_on_redeclaration false' rabbitmq:4.1.4-alpine)
+  -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 -rabbit max_message_size 65536 quorum_relaxed_checks_on_redeclaration false' rabbitmq:4.1.4-alpine)
 ctl=(docker exec --user rabbitmq "$rabbit" rabbitmqctl --quiet)
 for attempt in {1..30}; do
   if "${ctl[@]}" await_startup --timeout 45 >/dev/null 2>&1 &&
@@ -36,6 +36,7 @@ for attempt in {1..30}; do
   sleep 1
 done
 bash ../../scripts/check-greenfield-rabbit-provisioning.sh "${ctl[@]}" >&2
+[[ $("${ctl[@]}" eval 'application:get_env(rabbit, max_message_size).') == '{ok,65536}' ]]
 docker exec "$mongo" mongosh --port "$port" --quiet --eval \
   "rs.initiate({_id:'greenfield',members:[
     {_id:0,host:'127.0.0.1:$port'},
@@ -48,5 +49,11 @@ export REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION" GREENFIELD_TEST_DIRECTO
 export GREENFIELD_REVISION="$(git rev-parse HEAD)" GREENFIELD_DIRTY="$(if [[ -n "$(git status --porcelain)" ]]; then echo true; else echo false; fi)"
 if (( $# == 0 )); then set -- hot indexed disjoint shared sailing; fi
 for shape in "$@"; do
-  timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/backlog/run.ts "$shape"
+  if [[ "$shape" == credit ]]; then
+    timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/credit/run.ts
+    continue
+  fi
+  for credit in ${BACKLOG_CREDITS:-1}; do
+    timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/backlog/run.ts "$shape" "$credit"
+  done
 done
