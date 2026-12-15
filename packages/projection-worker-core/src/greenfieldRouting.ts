@@ -13,7 +13,7 @@ import {
   projectionGreenfieldMemberKey,
   resolveEventHandler
 } from '@redemeine/projection-runtime-core';
-import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
+import type { ProjectionCommitRegistryInput } from './commitRegistrationContracts';
 import { assertJoinSeedBindings } from './joinSeedReaders';
 import { sourceEventToProjectionEvent } from './projectionCallbackEvent';
 import { requireSynchronousResult } from './projectionCommitCallbacks';

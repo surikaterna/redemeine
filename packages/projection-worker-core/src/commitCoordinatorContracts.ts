@@ -1,5 +1,4 @@
 import type {
-  ProjectionCommitDefinition,
   ProjectionCompleteCommitRangeReader,
   ProjectionQueueRegistryManifest,
   ProjectionSourceCommit,
@@ -7,18 +6,7 @@ import type {
   ProjectionSourceOrderPort
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionStateValidation } from './projectionCommitReducer';
-import type { JoinSeedReader } from './joinSeedReaders';
-
-export interface ProjectionCommitRegistryDefinition<TState = unknown> {
-  readonly generation: string;
-  readonly definition: ProjectionCommitDefinition<TState>;
-  /** Enables history for this generation and names its logical target collection. */
-  readonly projectionChanges?: string;
-  readonly joinSeedReaders?: readonly JoinSeedReader[];
-}
-
-export type ProjectionCommitDefinitionInput<TState = unknown> = ProjectionCommitDefinition<TState>;
-export type ProjectionCommitRegistryInput<TState = unknown> = ProjectionCommitRegistryDefinition<TState>;
+import type { ProjectionCommitRegistryDefinition, ProjectionCommitRegistryInput } from './commitRegistrationContracts';
 
 export type ProjectionDefinitionCommitOutcome =
   | { status: 'committed' | 'deduplicated'; attempts: number }
@@ -65,9 +53,9 @@ export interface ProjectionCommitStoreBinding<TState = unknown> {
 export type ProjectionCommitCoordinatorInput<TState = unknown> = Omit<ProjectionCommitCoordinatorOptions<TState>, 'definitions' | 'store'> & {
   readonly definitions: readonly ProjectionCommitRegistryInput<TState>[];
 } & (
-  | { readonly store: ProjectionSourceCommitStorePort<TState>; readonly storeBindings?: never }
-  | { readonly store?: never; readonly storeBindings: readonly ProjectionCommitStoreBinding<TState>[] }
-);
+    | { readonly store: ProjectionSourceCommitStorePort<TState>; readonly storeBindings?: never }
+    | { readonly store?: never; readonly storeBindings: readonly ProjectionCommitStoreBinding<TState>[] }
+  );
 
 export interface ProjectionCommitCoordinator {
   /**

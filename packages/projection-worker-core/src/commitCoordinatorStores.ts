@@ -1,18 +1,24 @@
 import type { ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
-import type { ProjectionCommitCoordinatorInput, ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
+import type { ProjectionCommitCoordinatorInput } from './commitCoordinatorContracts';
+import type { ProjectionCommitRegistryInput } from './commitRegistrationContracts';
 import { assertJoinSeedConfiguration } from './joinSeedReaders';
 
 const key = (name: string, generation: string) => JSON.stringify([name, generation]);
 
 function assertPort<T>(entry: ProjectionCommitRegistryInput<T>, store: ProjectionSourceCommitStorePort<T>, explicit: boolean): void {
   const { definition, generation } = entry;
-  if (!store || typeof store.loadProjectionSourceCommitSnapshot !== 'function'
-    || typeof store.commitProjectionSourceCommit !== 'function') throw new Error('Invalid projection source commit store port.');
+  if (!store || typeof store.loadProjectionSourceCommitSnapshot !== 'function' || typeof store.commitProjectionSourceCommit !== 'function')
+    throw new Error('Invalid projection source commit store port.');
   const scope = store.joinedSourceCommitScope;
-  if ((explicit && definition.joinMembership === 'set-v1' && !scope) || (scope && (
-    definition.joinMembership !== 'set-v1' || scope.projectionName !== definition.name || scope.projectionGeneration !== generation
-    || (definition.joinInitializers?.length && scope.joinSeedVersion !== 1)
-  ))) throw new Error(`Projection store scope mismatch for '${definition.name}' generation '${generation}'.`);
+  if (
+    (explicit && definition.joinMembership === 'set-v1' && !scope) ||
+    (scope &&
+      (definition.joinMembership !== 'set-v1' ||
+        scope.projectionName !== definition.name ||
+        scope.projectionGeneration !== generation ||
+        (definition.joinInitializers?.length && scope.joinSeedVersion !== 1)))
+  )
+    throw new Error(`Projection store scope mismatch for '${definition.name}' generation '${generation}'.`);
 }
 
 function selectBindings<T>(options: ProjectionCommitCoordinatorInput<T>): readonly ProjectionSourceCommitStorePort<T>[] {
@@ -57,12 +63,10 @@ export function resolveCoordinatorStores<T>(options: ProjectionCommitCoordinator
   for (const [index, entry] of options.definitions.entries()) {
     const manifest = options.manifest.definitions[index]!;
     const store = stores[index]!;
-    if (manifest.joinMembership && (store.joinMembershipCapability !== manifest.joinMembership
-      || entry.definition.deduplication.strategy === 'in_document')) {
+    if (manifest.joinMembership && (store.joinMembershipCapability !== manifest.joinMembership || entry.definition.deduplication.strategy === 'in_document')) {
       throw new Error('Join membership sets require a capable store and own_record or none.');
     }
-    assertJoinSeedConfiguration(entry.definition, entry.joinSeedReaders ?? [], manifest.joinSeeds,
-      store.joinSeedCapability === 'atomic-join-seed-v1');
+    assertJoinSeedConfiguration(entry.definition, entry.joinSeedReaders ?? [], manifest.joinSeeds, store.joinSeedCapability === 'atomic-join-seed-v1');
     if (entry.projectionChanges !== undefined && store.projectionChangesCapability !== 'atomic-turn-receipts-v1') {
       throw new Error('Store does not support atomic projection_changes turn receipts.');
     }

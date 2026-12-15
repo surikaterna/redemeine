@@ -37,13 +37,15 @@ export type {
   ProjectionCommitCoordinatorInput,
   ProjectionCommitCoordinatorOptions,
   ProjectionCommitCoordinatorOutcome,
-  ProjectionCommitDefinitionInput,
-  ProjectionCommitRegistryDefinition,
-  ProjectionCommitRegistryInput,
   ProjectionCommitStoreBinding,
   ProjectionDefinitionCommitOutcome,
   ProjectionDefinitionCommitResult
 } from './commitCoordinatorContracts';
+export type {
+  ProjectionCommitDefinitionInput,
+  ProjectionCommitRegistryDefinition,
+  ProjectionCommitRegistryInput
+} from './commitRegistrationContracts';
 export type {
   ProjectionCommitDispatch,
   ProjectionCommitDispatchOutcome,

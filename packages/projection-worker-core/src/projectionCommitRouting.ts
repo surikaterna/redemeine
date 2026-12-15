@@ -8,7 +8,7 @@ import {
   resolveEventHandler,
   selectJoinCandidates
 } from '@redemeine/projection-runtime-core';
-import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
+import type { ProjectionCommitDefinitionInput } from './commitRegistrationContracts';
 import { sourceEventToProjectionEvent } from './projectionCallbackEvent';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
 

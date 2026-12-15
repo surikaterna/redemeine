@@ -31,7 +31,7 @@ import { createReductionContext, indexedJoinSeedEdges, type ReductionLinks } fro
 import { runProjectionVisit } from './projectionVisit';
 import { JoinSeedEvent, NeedsJoinSeedMemberships, NeedsJoinSeeds, type JoinSeedInput, type JoinSeedInputs } from './joinSeedReduction';
 import { discoverSiblingKeys } from './joinSeedSiblingDiscovery';
-import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
+import type { ProjectionCommitDefinitionInput } from './commitRegistrationContracts';
 
 export type ProjectionReductionResult<TState> =
   | { status: 'planned'; request: CommitProjectionSourceCommitRequest<TState> }

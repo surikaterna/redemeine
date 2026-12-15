@@ -4,7 +4,7 @@ import {
   type ProjectionSourceCommit,
   validateProjectionGreenfieldSourceCommit
 } from '@redemeine/projection-runtime-core';
-import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
+import type { ProjectionCommitRegistryInput } from './commitRegistrationContracts';
 import type { ProjectionCommitDispatch, ProjectionCommitDispatchOutcome, ProjectionDispatchDefinitionResult } from './commitDispatchContracts';
 import { reserveDefinition } from './greenfieldDefinitionTurn';
 import { directPreparation } from './greenfieldDirectDelivery';
