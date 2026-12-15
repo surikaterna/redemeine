@@ -444,9 +444,9 @@ import { createMongoJoinedSourceCommitStore, MongoGreenfieldProjectionStore, Mon
 import * as transport from '@redemeine/projection-transport';
 import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
 import { verifyAuthoredDispatch } from './compiled/projection-authored-consumer.mjs';
+await verifyAuthoredDispatch();
 const scope = { projectionName: 'boards', projectionGeneration: 'v1' };
 const { store: memory } = createInMemoryJoinedSourceCommitStore(scope);
-await verifyAuthoredDispatch(memory);
 const client = new MongoClient('mongodb://127.0.0.1:1');
 const db = client.db('packed_joined');
 const obsolete = { collection: db.collection('views'), joinMembershipCollection: db.collection('members'),
