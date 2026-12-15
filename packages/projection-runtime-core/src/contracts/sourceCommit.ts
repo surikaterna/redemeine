@@ -1,3 +1,5 @@
+import { isOwnedProjectionJson } from './captureProjectionJson';
+
 export type ProjectionJsonPrimitive = string | number | boolean | null;
 export type ProjectionJsonValue =
   | ProjectionJsonPrimitive
@@ -176,7 +178,7 @@ function validateEvents(events: unknown, checkJsonRecord: CheckJsonRecord): stri
 }
 
 export function validateProjectionSourceCommit(candidate: unknown): ProjectionSourceCommitValidationResult {
-  return validateSourceCommit(candidate, isProjectionJsonObject);
+  return validateSourceCommit(candidate, isOwnedProjectionJson(candidate) ? isJsonRecord : isProjectionJsonObject);
 }
 
 /** Internal: only for data already captured as JSON. Validate the envelope without rescanning payload trees. */

@@ -53,7 +53,7 @@ async function topology(lane) {
     await channel.assertExchange('dead', 'direct', { durable: true });
     await channel.assertQueue('quarantine', { durable: true });
     await channel.bindQueue('quarantine', 'dead', 'failed');
-    await channel.assertQueue(queue, { durable: true, deadLetterExchange: 'dead', deadLetterRoutingKey: 'failed' });
+    await channel.assertQueue(queue, { durable: true, arguments: { 'x-queue-type': 'classic' }, deadLetterExchange: 'dead', deadLetterRoutingKey: 'failed' });
     await channel.assertQueue(watch, { durable: true });
     const routing = { 'x-match': 'all', collection: 'commits', partitionId: 'master', tenant: 'positive' };
     if (lane === 'positive') {

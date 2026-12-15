@@ -1,4 +1,5 @@
-import type { ProjectionHandler, ProjectionQueueRegistryManifest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
+import type { ProjectionHandler } from '@redemeine/projection';
+import type { ProjectionQueueRegistryManifest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import type { Channel, ConsumeMessage } from 'amqplib';
 import type { IBaseEvent, ICommit } from 'tapeworm';
 import type { ProjectionRabbitChannel, RabbitDelivery } from '../src';

@@ -146,6 +146,7 @@ export class Qualification {
         return false;
       }
     }, 'Rabbit startup');
+    execFileSync('bash', [join(import.meta.dirname, '../check-greenfield-rabbit-provisioning.sh'), 'docker', 'exec', this.rabbit, 'rabbitmqctl', '--quiet']);
   }
 
   startController() {

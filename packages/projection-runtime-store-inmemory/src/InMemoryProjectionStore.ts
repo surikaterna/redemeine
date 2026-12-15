@@ -10,8 +10,8 @@ import type {
   ProjectionStoreAtomicManyResult,
   ProjectionStoreCommitAtomicManyRequest
 } from '@redemeine/projection-runtime-core';
+import { prepareProjectionSeedWrite, validateCommitProjectionSourceCommitRelationships } from '@redemeine/projection-runtime-core';
 import { executeCommitAtomicMany } from './internal/commitAtomicMany';
-import { matchesJoinedCommit, observeJoinedCommit, type JoinedCommitEvidence } from './internal/joinedCommitEvidence';
 import type { StoredDocument } from './internal/storedDocument';
 import {
   collectWarnings,
@@ -29,13 +29,11 @@ import {
 export class InMemoryProjectionStore<TState = unknown> implements IProjectionStore<TState> {
   readonly projectionChangesCapability = 'atomic-turn-receipts-v1' as const;
   readonly sourceCommitSnapshotCapability = 'revision-cas-v1' as const;
-  readonly joinMembershipCapability = 'set-v1' as const;
   private documents = new Map<string, StoredDocument<TState>>();
   private links = new Map<string, string>();
   private dedupe = new Map<string, Checkpoint>();
   private v2 = createV2State();
   private readonly emittedWarnings = new Set<string>();
-  private readonly joinedEvidence = new WeakMap<ProjectionSourceCommitSnapshot<TState>, JoinedCommitEvidence<TState>>();
 
   constructor(private readonly options: { onDedupeWarning?: (warning: ProjectionDedupeWarning) => void } = {}) {}
 
@@ -77,26 +75,26 @@ export class InMemoryProjectionStore<TState = unknown> implements IProjectionSto
   async loadProjectionSourceCommitSnapshot(
     request: LoadProjectionSourceCommitSnapshotRequest
   ): Promise<ProjectionSourceCommitSnapshot<TState>> {
-    const snapshot = loadV2Snapshot(request, this.documents, this.v2);
-    if (!request.joinMembership) return snapshot;
-    const evidence = observeJoinedCommit(request, snapshot, this.documents);
-    snapshot.joinedCommitEvidenceCapability = 'read-bound-original-v2';
-    Object.defineProperty(snapshot, 'joinedCommitReadId', { value: evidence.readId, enumerable: true });
-    this.joinedEvidence.set(snapshot, evidence);
-    return snapshot;
+    if (request.joinMembership !== undefined || request.joinSeedVersion !== undefined || request.joinedTargetDiscovery !== undefined) {
+      throw new Error('Use createInMemoryJoinedSourceCommitStore for set-v1 joined storage.');
+    }
+    return loadV2Snapshot(request, this.documents, this.v2);
   }
 
   async commitProjectionSourceCommit(
     request: CommitProjectionSourceCommitRequest<TState>,
     snapshot?: ProjectionSourceCommitSnapshot<TState>
   ): Promise<CommitProjectionSourceCommitResult> {
-    const witnessed = request.mode === 'atomic-all-joined-witnessed';
-    const original = witnessed && snapshot ? this.joinedEvidence.get(snapshot) : undefined;
-    if (witnessed && (!original || !matchesJoinedCommit(request, original))) {
-      return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: 'Joined commit requires the original snapshot from this store.' };
+    const prepared = prepareProjectionSeedWrite(request);
+    if (typeof prepared === 'string') return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: prepared };
+    request = prepared;
+    const malformed = validateCommitProjectionSourceCommitRelationships(request);
+    if (malformed) return { version: 1, status: 'rejected', category: 'terminal', retryable: false, reason: malformed };
+    if (request.joinMembershipFences !== undefined) {
+      return { version: 1, status: 'rejected', category: 'terminal', retryable: false,
+        reason: 'Use createInMemoryJoinedSourceCommitStore for set-v1 joined storage.' };
     }
-    const unchanged = original && (() => request.finalDocuments.every(({ targetDocumentId: id }) => original.targets.get(id) === this.documents.get(id)));
-    const execution = commitV2(request, this.documents, this.v2, witnessed ? original?.scope.prepareSourceCommit : snapshot !== undefined, unchanged);
+    const execution = commitV2(request, this.documents, this.v2, snapshot !== undefined);
     if (!execution.documents || !execution.state) return execution.result;
     this.documents = execution.documents;
     this.v2 = execution.state;

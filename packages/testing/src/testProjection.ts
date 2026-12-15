@@ -1,4 +1,6 @@
 import { enablePatches, produceWithPatches, type Draft, type Patch } from 'immer';
+import type { ProjectionContext } from '@redemeine/projection';
+import { resolveEventHandler } from '@redemeine/projection-runtime-core';
 
 export interface TestProjectionEvent {
   readonly aggregateType: string;
@@ -10,14 +12,13 @@ export interface TestProjectionEvent {
   readonly metadata?: Record<string, unknown>;
 }
 
-export interface TestProjectionContext {
-  subscribeTo(aggregate: { aggregateType: string }, aggregateId: string): void;
-  unsubscribeFrom(aggregate: { aggregateType: string }, aggregateId: string): void;
+export interface TestProjectionContext extends ProjectionContext {
   getSubscriptions(): Array<{ aggregate: { aggregateType: string }; aggregateId: string }>;
 }
 
 export interface TestProjectionDefinition<TState> {
   readonly joinMembership?: 'set-v1';
+  readonly joinInitializers?: readonly unknown[];
   readonly fromStream: {
     readonly aggregate: { aggregateType: string };
     readonly handlers: Record<string, (state: Draft<TState>, event: TestProjectionEvent, ctx: TestProjectionContext) => void>;
@@ -51,6 +52,7 @@ function createContext(): TestProjectionContext {
 
   return {
     subscribeTo(aggregate, aggregateId) {
+      if (!('aggregateType' in aggregate)) throw new Error('Join initialization requires the native source-commit coordinator.');
       subscriptions.push({ aggregate, aggregateId });
     },
     unsubscribeFrom(aggregate, aggregateId) {
@@ -72,63 +74,19 @@ function createContext(): TestProjectionContext {
   };
 }
 
-function getHandlerCandidateKeys(event: TestProjectionEvent): string[] {
-  const keys = new Set<string>();
-  const eventType = event.type;
-  const aggregatePrefix = `${event.aggregateType}.`;
-  const hasAggregatePrefix = eventType.startsWith(aggregatePrefix);
-  const hasEventSuffix = eventType.endsWith('.event');
-
-  keys.add(eventType);
-
-  if (hasAggregatePrefix) {
-    keys.add(eventType.slice(aggregatePrefix.length));
-  }
-
-  if (hasEventSuffix) {
-    const withoutEventSuffix = eventType.slice(0, -'.event'.length);
-    keys.add(withoutEventSuffix);
-
-    if (withoutEventSuffix.startsWith(aggregatePrefix)) {
-      keys.add(withoutEventSuffix.slice(aggregatePrefix.length));
-    }
-  }
-
-  return Array.from(keys);
-}
-
 function findHandler<TState>(
   projection: TestProjectionDefinition<TState>,
   event: TestProjectionEvent
 ): ((state: Draft<TState>, event: TestProjectionEvent, ctx: TestProjectionContext) => void) | null {
-  const resolve = (
-    handlers: Record<string, (state: Draft<TState>, event: TestProjectionEvent, ctx: TestProjectionContext) => void>
-  ): ((state: Draft<TState>, event: TestProjectionEvent, ctx: TestProjectionContext) => void) | null => {
-    const candidateKeys = getHandlerCandidateKeys(event);
-    for (const key of candidateKeys) {
-      const handler = handlers[key];
-      if (handler) {
-        return handler;
-      }
-    }
-
-    return null;
-  };
-
-  if (event.aggregateType === projection.fromStream.aggregate.aggregateType) {
-    return resolve(projection.fromStream.handlers);
-  }
-
-  for (const joinStream of projection.joinStreams || []) {
-    if (event.aggregateType === joinStream.aggregate.aggregateType) {
-      return resolve(joinStream.handlers);
-    }
-  }
-
-  return null;
+  const stream = event.aggregateType === projection.fromStream.aggregate.aggregateType
+    ? projection.fromStream
+    : projection.joinStreams?.find(({ aggregate }) => aggregate.aggregateType === event.aggregateType);
+  if (!stream) return null;
+  return resolveEventHandler(stream.handlers, event.type, event.aggregateType)?.handler ?? null;
 }
 
 export function testProjection<TState>(projection: TestProjectionDefinition<TState>): TestProjectionFixture<TState> {
+  if (projection.joinInitializers?.length) throw new Error('.onJoinInitialize() requires the native source-commit coordinator.');
   const { joinMembership, fromStream, joinStreams } = projection;
   if (joinMembership || 'candidateSelectors' in fromStream || joinStreams?.some(stream => 'candidateSelectors' in stream)) {
     throw new Error('.joinRight() requires the native source-commit coordinator.');

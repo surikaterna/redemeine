@@ -190,7 +190,7 @@ describe('Pure Unit Testing of Projection Handlers', () => {
         }
       };
       
-      // Apply events in sequence (like the daemon does)
+      // Apply events in sequence
       state = produce(state, (draft) => {
         draft.orderId = createdEvent.payload.orderId;
         draft.customerId = createdEvent.payload.customerId;

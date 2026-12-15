@@ -1,4 +1,5 @@
 import type { ProjectionChangeTarget } from './projectionChanges';
+import type { JoinSeedEdge } from './joinSeedProvenance';
 import { isCanonicalProjectionUuid, type ProjectionJsonValue } from './sourceCommit';
 import type { ProjectionUuidBase64Url22 } from './uuidCodec';
 
@@ -38,14 +39,14 @@ export interface ProjectionGreenfieldSnapshotRequest extends ProjectionGreenfiel
 export interface ProjectionGreenfieldSnapshot {
   /** Includes explicit null entries for absent views, including absent selector candidates. */
   readonly targets: ReadonlyMap<string, ProjectionGreenfieldTarget | null>;
-  /** Missing rows may be omitted and mean []. */
-  readonly memberships: ReadonlyMap<string, readonly string[]>;
+  /** Missing rows may be omitted and mean an empty membership. */
+  readonly memberships: ReadonlyMap<string, ProjectionGreenfieldMembers>;
   /**
    * For previously unread bindings edited by a handler; only valid inside the snapshot callback.
    * Prove existing members' views exist in the same observation, without reading their state or markers.
    * Reject dangling membership with ProjectionGreenfieldSnapshotError, even on a replace/clear.
    */
-  loadMemberships(bindings: readonly ProjectionGreenfieldMemberBinding[]): Promise<ReadonlyMap<string, readonly string[]>>;
+  loadMemberships(bindings: readonly ProjectionGreenfieldMemberBinding[]): Promise<ReadonlyMap<string, ProjectionGreenfieldMembers>>;
 }
 
 export interface ProjectionGreenfieldViewWrite {
@@ -56,10 +57,13 @@ export interface ProjectionGreenfieldViewWrite {
   readonly state: ProjectionJsonValue;
 }
 
-export interface ProjectionGreenfieldMemberWrite extends ProjectionGreenfieldMemberBinding {
+export interface ProjectionGreenfieldMembers {
   /** Empty deletes the row. */
   readonly targetDocumentIds: readonly string[];
+  readonly seeds?: readonly JoinSeedEdge[];
 }
+
+export interface ProjectionGreenfieldMemberWrite extends ProjectionGreenfieldMemberBinding, ProjectionGreenfieldMembers {}
 
 export interface ProjectionGreenfieldHistoryReceipt extends ProjectionGreenfieldScope {
   readonly _id: string;
@@ -97,16 +101,15 @@ export class ProjectionGreenfieldSnapshotError extends Error {}
 
 /** Called under the single serialized owner. Never reads history for planning or resolution. */
 export interface ProjectionGreenfieldCommitStore {
+  /** Attests to reading and atomically persisting membership provenance with the owning view writes. */
+  readonly joinSeedCapability?: 'atomic-v1';
   /**
    * Invoke plan once using a coherent majority-committed observation at least as recent as
    * the owner's confirmed writes. A direct inline turn can use one majority view find.
    * Any additional membership reads must share that observation. No mutations here.
    * The returned plan/no-work is usable only after the snapshot call succeeds.
    */
-  loadProjectionSourceCommitSnapshot<T>(
-    request: ProjectionGreenfieldSnapshotRequest,
-    plan: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>
-  ): Promise<T>;
+  loadProjectionSourceCommitSnapshot<T>(request: ProjectionGreenfieldSnapshotRequest, plan: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>): Promise<T>;
 
   /**
    * Commit all records atomically and acknowledge only durable success. A zero-match

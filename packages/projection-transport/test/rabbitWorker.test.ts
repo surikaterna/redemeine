@@ -2,13 +2,17 @@ import { describe, expect, it, jest } from '@jest/globals';
 import type { ProjectionCommitCoordinator, ProjectionCommitCoordinatorOutcome } from '@redemeine/projection-worker-core';
 import type { ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import {
+  decodeTapewormProjectionCommit,
+  MongoProjectionTransportStore,
   ProjectionRabbitWorker,
   type ProjectionRabbitChannel,
   type RabbitDelivery,
   type RabbitSettlementEvent
 } from '../src';
-import type { SourceTailPoller } from '../src/sourceTailPoller';
-import { HistoricalNotificationRejectedError } from '../src/sourceTailPoller';
+import type { AcceptedBaseline } from '../src/acceptedBaseline';
+import { HistoricalNotificationRejectedError, SourceTailPoller } from '../src/sourceTailPoller';
+import type { TapewormMongoRangeReader } from '../src/tapewormMongoRangeReader';
+import { trustsRabbitCommit } from '../src/trustedRabbitDispatch';
 
 const commitWire = {
   id: '22222222-2222-4222-8222-222222222222',
@@ -68,12 +72,114 @@ function workerOptions(source: ProjectionCommitCoordinator, events: RabbitSettle
     queue: 'projection-direct', deadLetterExchange: 'projection-dlx', deadLetterRoutingKey: 'projection.failed',
     prefetch: 4, maxMessageBytes: 64_000, retryBackoffMs: 1_000, now: () => 10_000, coordinator: source,
     initialize: jest.fn(async () => undefined),
-    sourceTail: { verifyCutover: jest.fn(async () => undefined), bootstrap: jest.fn(async () => undefined), start: jest.fn(), stop: jest.fn(async () => undefined),
+    sourceTail: { assertRabbitQueue: jest.fn(), verifyCutover: jest.fn(async () => undefined), bootstrap: jest.fn(async () => undefined), start: jest.fn(), stop: jest.fn(async () => undefined),
       isHealthy: () => true, resolveNotification: jest.fn(async (commit: ProjectionSourceCommit) => ({ status: 'authoritative', commit })) } as unknown as SourceTailPoller,
     scheduleRetry: jest.fn(async () => ({ durable: true as const, notBeforeEpochMs: 11_000 })),
     observeSettlement: jest.fn(async (event: RabbitSettlementEvent) => { events.push(event); })
   };
 }
+
+function queueScopeFixture(mode: 'default' | 'indexed', tailQueue: string, manifestQueue: string) {
+  const { streamId: sourceId } = commitWire;
+  const decoded = decodeTapewormProjectionCommit(commitWire, commitWire.id);
+  if (decoded.status !== 'valid') throw new Error(decoded.reason);
+  const config = { manifest: { queueId: manifestQueue } } as ConstructorParameters<typeof MongoProjectionTransportStore>[0];
+  const transport = new MongoProjectionTransportStore(config);
+  const record = { lastAcceptedSequence: -1, manifestId: 'manifest', queueBindingId: manifestQueue, sourceId } as AcceptedBaseline;
+  const verifyJoinedCutover = jest.spyOn(transport, 'verifyJoinedCutover').mockResolvedValue(undefined);
+  const initializeTransport = jest.spyOn(transport, 'initialize').mockResolvedValue(undefined);
+  const probe = jest.spyOn(transport, 'probeRegisteredSource').mockResolvedValue({ record, highWatermark: -1 });
+  jest.spyOn(transport, 'loadCoveredThrough').mockResolvedValue(null);
+  jest.spyOn(transport, 'readQueueBinding').mockResolvedValue({
+    queueId: manifestQueue, manifestId: record.manifestId
+  } as NonNullable<Awaited<ReturnType<typeof transport.readQueueBinding>>>);
+  const initializeReader = jest.fn(async () => undefined);
+  const readCompleteRange = jest.fn(async () => ({ status: 'complete' as const,
+    commits: [{ commit: decoded.commit, encodedByteLength: 100 }], encodedByteLength: 100,
+    continuationAfterSequence: 0, hasMore: false }));
+  const reader = { initialize: initializeReader, readCompleteRange } as unknown as TapewormMongoRangeReader;
+  const observedTrust: boolean[] = [];
+  const source = { ...coordinator(completed), process: jest.fn(async (commit: ProjectionSourceCommit) => {
+    observedTrust.push(trustsRabbitCommit(transport, manifestQueue, commit, record.lastAcceptedSequence));
+    return completed;
+  }) };
+  const options = workerOptions(source);
+  const tailOptions = { queueId: tailQueue, transport, reader, coordinator: source, sourceIds: [sourceId],
+    ...(mode === 'indexed' ? { rabbitPayloadTrust: mode } as const : {}), intervalMs: 60_000,
+    maxBytes: 1000, maxCommits: 1, maxPages: 1, onFailure: jest.fn() };
+  const tail = new SourceTailPoller(tailOptions);
+  return { options, tail, tailOptions, record, probe, verifyJoinedCutover, initializeTransport, initializeReader, readCompleteRange, observedTrust };
+}
+
+describe.each(['default', 'indexed'] as const)('Rabbit queue identity (%s trust)', (mode) => {
+  const queue = 'projection-direct';
+
+  it.each([
+    ['other', queue, 'source-tail queue'],
+    [queue, 'other', 'transport manifest queue']
+  ])('rejects source-tail %s and manifest %s before any startup side effects', async (tailQueue, manifestQueue, mismatch) => {
+    const channel = new FakeChannel();
+    const fixture = queueScopeFixture(mode, tailQueue, manifestQueue);
+    const bootstrap = jest.spyOn(fixture.tail, 'bootstrap');
+    const stop = jest.spyOn(fixture.tail, 'stop');
+    const worker = new ProjectionRabbitWorker({ ...fixture.options, sourceTail: fixture.tail });
+    await expect(worker.start(channel)).rejects.toThrow(mismatch);
+    expect(channel.lifecycle).toEqual([]);
+    expect(channel.consume).not.toHaveBeenCalled();
+    expect(bootstrap).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(fixture.options.initialize).not.toHaveBeenCalled();
+    expect(fixture.verifyJoinedCutover).not.toHaveBeenCalled();
+    expect(fixture.initializeTransport).not.toHaveBeenCalled();
+    expect(fixture.initializeReader).not.toHaveBeenCalled();
+    expect(fixture.probe).not.toHaveBeenCalled();
+    expect(fixture.readCompleteRange).not.toHaveBeenCalled();
+  });
+
+  it.each(['unchanged', 'replaced'] as const)('uses the validated queue and tail through ACK and stop (%s options)', async (config) => {
+    const channel = new FakeChannel();
+    const fixture = queueScopeFixture(mode, queue, queue);
+    const replacement = queueScopeFixture(mode, 'other', 'other');
+    const replacementStop = jest.spyOn(replacement.tail, 'stop');
+    const replacementHealth = jest.spyOn(replacement.tail, 'isHealthy');
+    const replacementResolve = jest.spyOn(replacement.tail, 'resolveNotification');
+    const guard = jest.spyOn(fixture.tail, 'assertRabbitQueue');
+    const originalStop = jest.spyOn(fixture.tail, 'stop');
+    const options = { ...fixture.options, sourceTail: fixture.tail };
+    if (config === 'replaced') options.initialize.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      options.queue = 'other';
+      options.sourceTail = replacement.tail;
+      fixture.tailOptions.queueId = 'other';
+      fixture.tailOptions.transport = replacement.tailOptions.transport;
+    });
+    const worker = new ProjectionRabbitWorker(options);
+    await worker.start(channel);
+    try {
+      expect(channel.checkQueue).toHaveBeenCalledWith(queue);
+      expect(channel.assertQueue).toHaveBeenCalledWith(queue, expect.objectContaining({ durable: true }));
+      expect(channel.consume).toHaveBeenCalledWith(queue, expect.any(Function), { noAck: false });
+      expect(fixture.probe).toHaveBeenCalledTimes(1);
+      expect(fixture.probe).toHaveBeenCalledWith(queue, commitWire.streamId, 'durable_queue_and_dlx_asserted');
+      fixture.probe.mockClear().mockResolvedValue({ record: fixture.record, highWatermark: 0 });
+      const message = delivery();
+      channel.deliver(message);
+      await flush();
+      expect(channel.ack).toHaveBeenCalledWith(message);
+      expect(fixture.observedTrust).toEqual([mode === 'default']);
+      expect(fixture.probe).toHaveBeenCalledTimes(mode === 'indexed' ? 1 : 0);
+      expect(fixture.readCompleteRange).toHaveBeenCalledTimes(mode === 'indexed' ? 1 : 0);
+    } finally { await worker.stop(); }
+    expect(guard.mock.calls).toEqual([[queue]]);
+    expect(channel.cancel).toHaveBeenCalledWith('consumer-1');
+    expect(originalStop).toHaveBeenCalledTimes(1);
+    expect(replacement.verifyJoinedCutover).not.toHaveBeenCalled();
+    expect(replacement.probe).not.toHaveBeenCalled();
+    expect(replacementHealth).not.toHaveBeenCalled();
+    expect(replacementResolve).not.toHaveBeenCalled();
+    expect(replacementStop).not.toHaveBeenCalled();
+  });
+});
 
 describe('ProjectionRabbitWorker', () => {
   it('refuses a missing durable queue before tail bootstrap or consuming', async () => {

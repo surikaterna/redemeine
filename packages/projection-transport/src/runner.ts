@@ -83,7 +83,7 @@ class Runner {
       definitions,
       observePause: () => this.stop('paused'),
       onConsumerCancelled: () => this.stop('consumer_cancelled'),
-      onChannelLost: () => this.stop('channel_lost')
+      observeRabbitLoss: () => this.stop('channel_lost')
     });
     if (this.service.paused) this.stop('paused');
     if (this.reason) return;

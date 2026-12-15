@@ -3,7 +3,7 @@ import { type CommandStartedEvent, type Document, type MongoClient, Timestamp } 
 import { eventually, topologyClient } from '../../../projection-runtime-store-mongodb/integration/greenfield/topology';
 import { decodeTapewormProjectionCommit } from '../../src/tapewormDecoder';
 import { failCommand } from './brokerFaults';
-import { awaitEvidence, count, definition, type Fixture, keys, majority, marker, members, ORDER_SOURCE, type Row, viewRows, wire } from './fixture';
+import { awaitEvidence, count, definition, type Fixture, keys, majority, marker, members, ORDER, ORDER_SOURCE, type Row, viewRows, wire, wireFrom } from './fixture';
 import { epochFence, gates, receive } from './gates';
 
 export const joinedMode = ['own_record', true] as const;
@@ -98,7 +98,7 @@ export async function joinedElectionAndHandoff(f: Fixture, control: MongoClient)
   });
   const first = wire(0, 'amended', { targets: ['A', 'C'] });
   const second = wire(1, 'amended', { targets: ['A', 'B'] });
-  const empty = wire(2, 'bump', {}, false, 'unbound-order');
+  const empty = wireFrom({ ...ORDER, aggregateId: 'unbound-order' }, ORDER_SOURCE, 2, 'bump');
   const expected = gates(joinedMode);
   await service.start();
   await receive(f, first, [epochFence, ...expected.sailing]);

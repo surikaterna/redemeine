@@ -27,7 +27,8 @@ export interface SourceTailPollerOptions {
   readonly intervalMs: number;
   readonly onFailure: (error: Error) => void;
   /**
-   * Defaults to `persisted-complete`: publishers must durably persist the full immutable commit before publishing it.
+   * Defaults to `persisted-complete`: restrict the queue to publishers that durably persist the full immutable
+   * commit before publishing it unchanged.
    * Set `indexed` to verify every post-baseline Rabbit payload against the indexed source before dispatch.
    */
   readonly rabbitPayloadTrust?: 'indexed' | 'persisted-complete';
@@ -39,6 +40,8 @@ interface ResolvedNotification {
 }
 
 export class SourceTailPoller {
+  private readonly queueId: string;
+  private readonly transport: MongoProjectionTransportStore;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private active: Promise<void> | undefined;
   private bootstrapping: Promise<void> | undefined;
@@ -50,6 +53,8 @@ export class SourceTailPoller {
   private readonly rabbitPayloadTrust: NonNullable<SourceTailPollerOptions['rabbitPayloadTrust']>;
 
   constructor(private readonly options: SourceTailPollerOptions) {
+    this.queueId = options.queueId;
+    this.transport = options.transport;
     const trust = 'rabbitPayloadTrust' in options ? options.rabbitPayloadTrust : 'persisted-complete';
     if (trust !== 'indexed' && trust !== 'persisted-complete') {
       throw new Error('rabbitPayloadTrust must be indexed or persisted-complete when supplied.');
@@ -65,9 +70,14 @@ export class SourceTailPoller {
 
   isHealthy(): boolean { return this.healthy && !this.stopping; }
 
+  assertRabbitQueue(queue: string): void {
+    if (queue !== this.queueId) throw new Error('Rabbit consumer queue does not match the source-tail queue.');
+    if (queue !== this.transport.queueId) throw new Error('Rabbit consumer queue does not match the transport manifest queue.');
+  }
+
   async verifyCutover(): Promise<void> {
     for (const sourceId of this.options.sourceIds) {
-      await this.options.transport.verifyJoinedCutover(this.options.queueId, sourceId);
+      await this.transport.verifyJoinedCutover(this.queueId, sourceId);
     }
   }
 
@@ -76,9 +86,9 @@ export class SourceTailPoller {
       if (!this.options.sourceIds.includes(notification.streamId)) throw new Error('Unconfigured Rabbit source UUID.');
       const trusted = this.resolveTrustedPayload(notification);
       if (trusted) return trusted;
-      const { record, highWatermark } = await this.options.transport.probeRegisteredSource(
-        this.options.queueId, notification.streamId, 'durable_queue_and_dlx_asserted');
-      if (record.queueBindingId !== this.options.queueId || record.sourceId !== notification.streamId) {
+      const { record, highWatermark } = await this.transport.probeRegisteredSource(
+        this.queueId, notification.streamId, 'durable_queue_and_dlx_asserted');
+      if (record.queueBindingId !== this.queueId || record.sourceId !== notification.streamId) {
         throw new Error('Rabbit source does not match immutable queue binding.');
       }
       const preBaseline = notification.commitSequence <= record.lastAcceptedSequence;
@@ -119,7 +129,7 @@ export class SourceTailPoller {
       dispatchTrusted: (process) => {
         if (!isReady()) throw new Error('Indexed source tail is unavailable.');
         return withTrustedRabbitDispatch({
-          transport: this.options.transport, queueId: this.options.queueId, commit, lastAcceptedSequence, isReady
+          transport: this.transport, queueId: this.queueId, commit, lastAcceptedSequence, isReady
         }, process);
       }
     };
@@ -139,7 +149,7 @@ export class SourceTailPoller {
     try {
       await this.verifyCutover();
       await this.options.reader.initialize();
-      await this.options.transport.initialize();
+      await this.transport.initialize();
       let result: SourceTailPass = 'continuation';
       for (let attempt = 0; attempt < (this.options.maxBootstrapPasses ?? 1_000); attempt += 1) {
         if (this.stopping) throw new Error('Source tail bootstrap stopped.');
@@ -183,7 +193,7 @@ export class SourceTailPoller {
 
   async pollOnce(): Promise<SourceTailPass> {
     if (this.stopping) return 'continuation';
-    await this.options.transport.initialize();
+    await this.transport.initialize();
     let result: SourceTailPass = 'caught_up';
     for (const sourceId of this.options.sourceIds) {
       if (await this.pollSource(sourceId) === 'continuation') result = 'continuation';
@@ -193,12 +203,12 @@ export class SourceTailPoller {
 
   private async pollSource(sourceId: string): Promise<SourceTailPass> {
     // Sample coverage first: a concurrent Rabbit delivery may advance past a previously sampled tail.
-    let after = await this.options.transport.loadCoveredThrough(this.options.queueId, sourceId);
-    const { record, highWatermark } = await this.options.transport.probeRegisteredSource(this.options.queueId, sourceId,
+    let after = await this.transport.loadCoveredThrough(this.queueId, sourceId);
+    const { record, highWatermark } = await this.transport.probeRegisteredSource(this.queueId, sourceId,
       'durable_queue_and_dlx_asserted');
-    const binding = await this.options.transport.readQueueBinding(this.options.queueId);
-    if (!binding || binding.queueId !== this.options.queueId || binding.manifestId !== record.manifestId
-      || record.queueBindingId !== this.options.queueId || record.sourceId !== sourceId) {
+    const binding = await this.transport.readQueueBinding(this.queueId);
+    if (!binding || binding.queueId !== this.queueId || binding.manifestId !== record.manifestId
+      || record.queueBindingId !== this.queueId || record.sourceId !== sourceId) {
       throw new Error('Configured source does not match immutable queue registry binding.');
     }
     if (after === null) after = record.lastAcceptedSequence;

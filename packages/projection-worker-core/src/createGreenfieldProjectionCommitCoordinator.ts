@@ -1,93 +1,122 @@
 import {
-  type ProjectionGreenfieldCommitPlan,
   type ProjectionGreenfieldCommitStore,
-  type ProjectionGreenfieldWriteOutcome,
+  type ProjectionGreenfieldSnapshotRequest,
   type ProjectionSourceCommit,
-  ProjectionGreenfieldSnapshotError,
   validateProjectionGreenfieldSourceCommit
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionCommitRegistryInput } from './commitCoordinatorContracts';
 import type { ProjectionCommitDispatch, ProjectionCommitDispatchOutcome, ProjectionDispatchDefinitionResult } from './commitDispatchContracts';
-import { GreenfieldProcessingError, reduceGreenfieldCommit } from './greenfieldReducer';
-import { type GreenfieldDefinition, normalizeGreenfieldRegistry, planGreenfieldRouting } from './greenfieldRouting';
+import { reserveDefinition } from './greenfieldDefinitionTurn';
+import { directPreparation } from './greenfieldDirectDelivery';
+import { type DefinitionOutcome, GreenfieldReservations } from './greenfieldReservations';
+import { type GreenfieldDefinition, normalizeGreenfieldRegistry } from './greenfieldRouting';
+
+type ExecutionScope = Pick<ProjectionGreenfieldSnapshotRequest, 'projectionName' | 'projectionGeneration' | 'progressPlacement'>;
+
+/** A built projection plus its deployment's exact, externally bound seed readers. */
+export type GreenfieldProjectionCommitRegistration<TState = unknown> = ProjectionCommitRegistryInput<TState>;
 
 export interface GreenfieldProjectionCommitCoordinatorOptions<TStates extends readonly unknown[] = readonly unknown[]> {
-  readonly definitions: readonly [...{ [K in keyof TStates]: ProjectionCommitRegistryInput<TStates[K]> }];
-  readonly store: ProjectionGreenfieldCommitStore;
-}
-
-type DefinitionOutcome = ProjectionGreenfieldWriteOutcome | { status: 'no_work' };
-
-function reason(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
-}
-
-async function applyPlan(store: ProjectionGreenfieldCommitStore, plan: ProjectionGreenfieldCommitPlan): Promise<DefinitionOutcome> {
-  try {
-    return await store.commitProjectionSourceCommit(plan);
-  } catch (error) {
-    return { status: 'unresolved', reason: reason(error, 'Unknown projection write outcome.') };
-  }
-}
-
-async function executeDefinition<T>(definition: GreenfieldDefinition<T>, store: ProjectionGreenfieldCommitStore,
-  commit: ProjectionSourceCommit): Promise<DefinitionOutcome | undefined> {
-  let routing: ReturnType<typeof planGreenfieldRouting<T>>;
-  try {
-    routing = planGreenfieldRouting(definition, commit);
-  } catch (error) {
-    return { status: 'terminal', reason: reason(error, 'Projection routing failed.') };
-  }
-  const { request, routes } = routing;
-  if (!routes.length) return undefined;
-  if (!request.targetDocumentIds.length && !request.routedMemberships.length) return { status: 'no_work' };
-  let plan: ProjectionGreenfieldCommitPlan | undefined;
-  try {
-    plan = await store.loadProjectionSourceCommitSnapshot(request,
-      (snapshot) => reduceGreenfieldCommit(definition, commit, request, routes, snapshot));
-  } catch (error) {
-    const status = error instanceof GreenfieldProcessingError || error instanceof ProjectionGreenfieldSnapshotError ? 'terminal' : 'retryable';
-    return { status, reason: reason(error, 'Projection snapshot unavailable.') };
-  }
-  return plan ? applyPlan(store, plan) : { status: 'no_work' };
+  readonly definitions: readonly [...{ [K in keyof TStates]: GreenfieldProjectionCommitRegistration<TStates[K]> }];
+  /** Default 1. Width 2 requires positive namespace proof and a separate, owner-fenced context. */
+  readonly definitionWidth?: 1 | 2;
+  readonly store: ProjectionGreenfieldCommitStore & {
+    /** Return a distinct context only for disjoint physical scopes. It must share the owner's
+     * causal clock and synchronously fence all new operations on either context's uncertainty. */
+    independentContext?(left: ExecutionScope, right: ExecutionScope): ProjectionGreenfieldCommitStore | undefined;
+  };
 }
 
 function definitionResult<T>(entry: GreenfieldDefinition<T>, outcome: DefinitionOutcome): ProjectionDispatchDefinitionResult {
-  const scope = { projectionName: entry.definition.name, projectionGeneration: entry.generation };
-  if (!('reason' in outcome)) return { ...scope, outcome: { status: outcome.status, attempts: 1 } };
+  const registration = scope(entry);
+  if (!('reason' in outcome)) return { ...registration, outcome: { status: outcome.status, attempts: 1 } };
   const { status, reason } = outcome;
-  return { ...scope, outcome: status === 'retryable'
-    ? { status: 'transient', retryable: true, reason, attempts: 1 }
-    : { status, retryable: false, reason, attempts: 1 } };
+  return {
+    ...registration,
+    outcome: status === 'retryable' ? { status: 'transient', retryable: true, reason, attempts: 1 } : { status, retryable: false, reason, attempts: 1 }
+  };
+}
+
+type Turn = { entry: GreenfieldDefinition<unknown>; store: ProjectionGreenfieldCommitStore };
+
+function scope<T>(entry: GreenfieldDefinition<T>) {
+  return { projectionName: entry.definition.name, projectionGeneration: entry.generation };
+}
+
+function executionScope(entry: Turn['entry']): ExecutionScope {
+  return { ...scope(entry), progressPlacement: entry.progressPlacement };
+}
+
+function batches(registry: readonly Turn['entry'][], store: GreenfieldProjectionCommitCoordinatorOptions['store'], width = 1) {
+  if (width !== 1 && width !== 2) throw new Error('Invalid greenfield definition width.');
+  const groups: Turn[][] = [];
+  for (let i = 0; i < registry.length; i++) {
+    const left = registry[i]!;
+    const right = registry[i + 1];
+    const group: Turn[] = [{ entry: left, store }];
+    groups.push(group);
+    // Seed readers can consult arbitrary producers, even outside the named binding.
+    if (width === 1 || !right || left.joinSeedReaders?.length || right.joinSeedReaders?.length) continue;
+    if (left.definition.name === right.definition.name || (left.projectionChanges && left.projectionChanges === right.projectionChanges)) continue;
+    const sibling = store.independentContext?.(executionScope(left), executionScope(right));
+    if (!sibling || sibling === store) continue;
+    group.push({ entry: right, store: sibling });
+    i++;
+  }
+  return groups;
+}
+
+async function runBatch(group: Turn[], reservations: GreenfieldReservations, commit: ProjectionSourceCommit, results: ProjectionDispatchDefinitionResult[]) {
+  const outcomes = await Promise.allSettled(group.map(async ({ entry, store }) => reserveDefinition(reservations, entry, store, commit)));
+  const priority = { retryable: 1, terminal: 2, unresolved: 3 };
+  let failure: Extract<DefinitionOutcome, { reason: string }> | undefined;
+  for (const [index, result] of outcomes.entries()) {
+    const outcome: DefinitionOutcome | undefined =
+      result.status === 'fulfilled' ? result.value : { status: 'unresolved', reason: 'Unexpected projection turn failure.' };
+    if (!outcome) continue;
+    results.push(definitionResult(group[index]!.entry, outcome));
+    if ('reason' in outcome && (!failure || priority[outcome.status] > priority[failure.status])) failure = outcome;
+  }
+  return failure;
 }
 
 /**
  * Dispatches one validated turn at a time in registration order. The caller owns serialized
  * admission; after unresolved, it must not dispatch again without definitive store resolution.
- * Identities, selectors, initializers, handlers and hooks must be synchronous, deterministic
+ * Identities, selectors, state factories, handlers and hooks must be synchronous, deterministic
  * and side-effect-free outside staged draft/context edits. A plan may never be published.
  * The event envelope, payload and metadata received by callbacks are immutable.
  */
 export function createGreenfieldProjectionCommitCoordinator<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionCommitCoordinatorOptions<TStates>
-): ProjectionCommitDispatch {
+): ProjectionCommitDispatch & { readonly prepareDirect: ReturnType<typeof directPreparation> } {
   // Erase state types only after checking each input; one definition never consumes another's state.
-  const registry = normalizeGreenfieldRegistry(options.definitions as unknown as readonly ProjectionCommitRegistryInput[]);
   const { store } = options;
+  const reservations = new GreenfieldReservations();
+  const registry = normalizeGreenfieldRegistry(
+    options.definitions as unknown as readonly ProjectionCommitRegistryInput[],
+    store.joinSeedCapability === 'atomic-v1'
+  );
+  const groups = batches(registry, store, options.definitionWidth);
   return {
+    prepareDirect: options.definitionWidth === 2 ? undefined : directPreparation(registry),
     async process(input): Promise<ProjectionCommitDispatchOutcome> {
       const validated = validateProjectionGreenfieldSourceCommit(input);
-      if (!validated.valid) return { status: 'terminal', reason: `Invalid source commit: ${validated.issues.join(', ')}`,
-        processedSequences: [], definitions: [] };
-      const commit = validated.value;
+      const keys = validated.valid ? ['host', `source:${validated.value.streamId}`] : ['host'];
       const definitions: ProjectionDispatchDefinitionResult[] = [];
-      for (const entry of registry) {
-        const outcome = await executeDefinition(entry, store, commit);
-        if (!outcome) continue;
-        definitions.push(definitionResult(entry, outcome));
-        if ('reason' in outcome) return { ...outcome, processedSequences: [], definitions };
-      }
-      return { status: 'completed', processedSequences: [commit.commitSequence], definitions };
+      const processedSequences: number[] = [];
+      // Reserve FIFO position at admission, not after waiting for a source predecessor.
+      const failure = await reservations.run(keys, async () => {
+        if (!validated.valid) return { status: 'terminal', reason: `Invalid source commit: ${validated.issues.join(', ')}` };
+        for (const group of groups) {
+          const outcome = await runBatch(group, reservations, validated.value, definitions);
+          if (outcome) return outcome;
+        }
+        processedSequences.push(validated.value.commitSequence);
+        return undefined;
+      });
+      if (failure && 'reason' in failure) return { ...failure, processedSequences, definitions };
+      return { status: 'completed', processedSequences, definitions };
     }
   };
 }

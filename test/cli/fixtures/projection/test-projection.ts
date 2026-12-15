@@ -1,5 +1,5 @@
 import { createProjection } from '../../../../packages/projection/src';
-import { createProjection as createRuntimeProjection } from '../../../../packages/projection-runtime-core/src';
+import { createProjection as createRuntimeProjection } from '../../../../packages/projection/src';
 
 const source = { aggregateType: 'source', pure: { eventProjectors: {} } };
 type Dictionary<T> = Record<string, T>;

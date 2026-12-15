@@ -28,7 +28,6 @@ Redemeine is a composable toolkit for building event-sourced systems in TypeScri
 | `@redemeine/saga` | Process manager (saga) builder for long-running workflows |
 | `@redemeine/saga-runtime` | Saga execution runtime with aggregate coordination |
 | `@redemeine/projection-runtime-core` | Core projection runtime engine with pluggable storage |
-| `@redemeine/projection-runtime` | High-level projection runtime orchestration |
 | `@redemeine/projection-runtime-store-inmemory` | In-memory storage adapter for projection runtime |
 | `@redemeine/projection-runtime-store-mongodb` | MongoDB storage adapter for projection runtime |
 | `@redemeine/projection-router-core` | Event routing for projection dispatch |
@@ -139,7 +138,7 @@ a contributor prerequisite, installer, or packer. Keep `pnpm-lock.yaml` authorit
 corepack enable
 corepack install
 # Install dependencies
-pnpm install --frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile
 
 # Build all packages
 pnpm exec turbo run build

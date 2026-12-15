@@ -1,5 +1,12 @@
 {
   "extends": "../tsconfig.json",
-  "compilerOptions": { "exactOptionalPropertyTypes": true, "noUncheckedIndexedAccess": true },
+  "compilerOptions": {
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@redemeine/kernel": ["../../../../../packages/kernel/src/index.ts"],
+      "@redemeine/projection": ["../../../../../packages/projection/src/index"]
+    }
+  },
   "include": ["./mixed.ts", "./barrel.ts", "./types.ts", "./typeAndValue.ts"]
 }

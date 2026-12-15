@@ -22,9 +22,10 @@ export function registerJoinedQueue(queues: string[], queueId: string): void {
 export interface JoinedState { count: number; seen: number[] }
 
 export function joinedDefinition(): { generation: string; definition: ProjectionCommitDefinition<JoinedState> } {
+  const rootAggregate = { aggregateType: 'Root', initialState: {}, pure: { eventProjectors: {} } };
   return { generation: JOINED_GENERATION, definition: {
     name: JOINED_NAME,
-    fromStream: { aggregate: { aggregateType: 'Root', initialState: {}, pure: { eventProjectors: {} } }, handlers: {} },
+    fromStream: { aggregate: rootAggregate, handlers: {} },
     joinStreams: [{ aggregate: { aggregateType: JOINED_AGGREGATE_TYPE }, handlers: {
       Changed(state, event) {
         state.count += Number(event.payload.amount);

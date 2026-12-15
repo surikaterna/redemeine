@@ -1,4 +1,5 @@
 import {
+  ownProjectionJson,
   type ProjectionJsonObject,
   type ProjectionSourceCommit,
   validateProjectionSourceCommit
@@ -60,6 +61,24 @@ export function decodeTapewormProjectionCommit(
   expectedMessageId?: string,
   expectedPartitionId?: string
 ): DecodeTapewormCommitResult {
+  return decode(candidate, expectedMessageId, expectedPartitionId, false);
+}
+
+/** Lean Rabbit owns the fresh JSON.parse value and transfers the normalized graph to dispatch. */
+export function decodeOwnedTapewormProjectionCommit(
+  candidate: unknown,
+  expectedMessageId: string | undefined,
+  expectedPartitionId: string
+): DecodeTapewormCommitResult {
+  return decode(candidate, expectedMessageId, expectedPartitionId, true);
+}
+
+function decode(
+  candidate: unknown,
+  expectedMessageId: string | undefined,
+  expectedPartitionId: string | undefined,
+  owned: boolean
+): DecodeTapewormCommitResult {
   if (!isRecord(candidate)) return { status: 'malformed', reason: 'Commit wire must be an object.' };
   if (expectedPartitionId !== undefined && candidate.partitionId !== expectedPartitionId) {
     return { status: 'malformed', reason: 'Commit partitionId does not match the queue partition.' };
@@ -71,6 +90,7 @@ export function decodeTapewormProjectionCommit(
     return { status: 'malformed', reason: 'Rabbit messageId must equal the Tapeworm commit id.' };
   }
   const decoded = toSourceCommit(candidate);
+  if (owned && !ownProjectionJson(decoded)) return { status: 'malformed', reason: 'Commit must contain plain JSON data.' };
   const validation = validateProjectionSourceCommit(decoded);
   if (!validation.valid) return { status: 'malformed', reason: `Invalid Tapeworm commit: ${validation.issues.join(',')}` };
   if (expectedPartitionId !== undefined && !hasLeanCommitIdentities(validation.value)) {
@@ -81,9 +101,11 @@ export function decodeTapewormProjectionCommit(
 
 export function hasLeanCommitIdentities(commit: ProjectionSourceCommit): boolean {
   const seen = new Set<string>();
-  return commit.events.every((event) => {
+  for (let index = 0; index < commit.events.length; index++) {
+    const event = commit.events[index]!;
     if (seen.has(event.eventId) || !Number.isSafeInteger(event.streamVersion)) return false;
     seen.add(event.eventId);
-    return [event.aggregateId, event.aggregateType, event.type].every((identity) => !/\p{Surrogate}/u.test(identity));
-  });
+    if ([event.aggregateId, event.aggregateType, event.type].some((identity) => /\p{Surrogate}/u.test(identity))) return false;
+  }
+  return true;
 }

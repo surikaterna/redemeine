@@ -13,14 +13,19 @@ export function adaptLeanRabbitChannel(channel: Channel): LeanProjectionRabbitCh
     assertExchange: (name, type, options) => channel.assertExchange(name, type, options),
     assertQueue: (name, options) => channel.assertQueue(name, options),
     prefetch: (count) => channel.prefetch(count),
-    consume: (name, handler, options) => channel.consume(name, (message) => {
-      if (!message) return handler(null);
-      const { content, fields } = message;
-      const messageId: unknown = message.properties.messageId;
-      const delivery: RabbitDelivery = { content, fields, properties: typeof messageId === 'string' ? { messageId } : {} };
-      originals.set(delivery, message);
-      handler(delivery);
-    }, options),
+    consume: (name, handler, options) =>
+      channel.consume(
+        name,
+        (message) => {
+          if (!message) return handler(null);
+          const { content, fields } = message;
+          const messageId: unknown = message.properties.messageId;
+          const delivery: RabbitDelivery = { content, fields, properties: typeof messageId === 'string' ? { messageId } : {} };
+          originals.set(delivery, message);
+          handler(delivery);
+        },
+        options
+      ),
     ack: (message) => channel.ack(original(message)),
     nack: (message, allUpTo, requeue) => channel.nack(original(message), allUpTo, requeue),
     close: () => channel.close(),

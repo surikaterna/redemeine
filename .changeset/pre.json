@@ -7,7 +7,6 @@
     "@redemeine/mirage": "0.1.0",
     "@redemeine/projection": "0.1.0",
     "@redemeine/projection-router-core": "0.1.0",
-    "@redemeine/projection-runtime": "0.1.0",
     "@redemeine/projection-runtime-core": "0.1.0",
     "@redemeine/projection-runtime-store-inmemory": "0.1.0",
     "@redemeine/projection-runtime-store-mongodb": "0.1.0",

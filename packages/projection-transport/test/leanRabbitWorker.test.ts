@@ -8,8 +8,15 @@ describe('lean Rabbit admission', () => {
     await expect(worker.start(channel)).rejects.toThrow('ownership_unconfirmed');
     await worker.resume(confirmed);
     await worker.start(channel);
+    expect(channel.assertQueue).toHaveBeenCalledWith('projection', {
+      durable: true,
+      exclusive: false,
+      autoDelete: false,
+      arguments: { 'x-queue-type': 'classic' },
+      deadLetterExchange: 'errors'
+    });
     expect(channel.prefetch).toHaveBeenCalledWith(1);
-    expect(channel.consume).toHaveBeenCalledWith('projection', expect.any(Function), { noAck: false });
+    expect(channel.consume).toHaveBeenCalledWith('projection', expect.any(Function), { noAck: false, exclusive: true });
     for (const [tag, sequence] of [0, 0, 9, Number.MAX_SAFE_INTEGER].entries()) {
       const message = delivery(sequence, tag);
       channel.deliver(message);
@@ -22,16 +29,16 @@ describe('lean Rabbit admission', () => {
   });
 
   it('reports peer channel loss once, not intentional shutdown', async () => {
-    const onChannelLost = jest.fn();
-    const { worker, channel } = workerFixture({ onChannelLost });
+    const observeRabbitLoss = jest.fn();
+    const { worker, channel } = workerFixture({ observeRabbitLoss });
     await worker.resume(confirmed);
     await worker.start(channel);
     await worker.stop();
-    expect(onChannelLost).not.toHaveBeenCalled();
+    expect(observeRabbitLoss).not.toHaveBeenCalled();
     await worker.start(channel);
     channel.emit('close');
     await tick();
-    expect(onChannelLost).toHaveBeenCalledTimes(1);
+    expect(observeRabbitLoss.mock.calls).toEqual([[{ kind: 'rabbit_lost' }]]);
     await worker.stop();
   });
 

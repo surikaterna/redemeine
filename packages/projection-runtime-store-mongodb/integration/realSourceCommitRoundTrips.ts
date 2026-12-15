@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { createProjection } from '@redemeine/projection';
 import {
-  createProjection, projectionUuidToBase64Url22, replayProjectionChangeTransition, type ProjectionSourceCommit, type ProjectionSourceCommitSnapshot
+  projectionUuidToBase64Url22,
+  replayProjectionChangeTransition,
+  type ProjectionSourceCommit,
+  type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
 import type { CommandStartedEvent, Db, MongoClient } from 'mongodb';
 import { executeProjectionDefinition } from '../../projection-worker-core/src/projectionDefinitionExecutor';
