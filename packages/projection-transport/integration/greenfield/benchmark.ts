@@ -24,11 +24,17 @@ async function startup(f: Fixture, service: GreenfieldProjectionService, existin
 async function finish(f: Fixture, service: GreenfieldProjectionService, expected: readonly string[]) {
   await service.shutdown();
   await f.mark(false);
-  assert.deepEqual(f.trace.drain().map(({ start }) => `${start.databaseName}.${start.commandName}`), ['admin.endSessions']);
+  assert.deepEqual(
+    f.trace.drain().map(({ start }) => `${start.databaseName}.${start.commandName}`),
+    ['admin.endSessions']
+  );
   if (f.measured) {
     assert.deepEqual(f.measured.rabbit.methods.slice(-2), ['20.40', '10.50']);
     assert(f.measured.rabbit.methods.slice(rabbitStartup.length, -2).every((method) => method === '60.80'));
-    assert.deepEqual([...f.measured.mongo.exchanges.values()].map(({ request }) => request.kind), ['endSessions']);
+    assert.deepEqual(
+      [...f.measured.mongo.exchanges.values()].map(({ request }) => request.kind),
+      ['endSessions']
+    );
     assert(f.measured.mongo.handshakes.length >= 2);
   }
   assert.deepEqual((await f.db.listCollections({}, { nameOnly: true }).toArray()).map(({ name }) => name).sort(), [...expected].sort());
@@ -62,6 +68,26 @@ export async function benchmarkDirect(f: Fixture, mode: Mode, { warmup, measured
     }
   }
   await finish(f, service, ['views', ...(mode[0] === 'own_record' ? ['engine'] : []), ...(history ? ['changes'] : [])]);
+  return summary(samples.slice(warmup));
+}
+
+export async function benchmarkSingleRoute(f: Fixture, mode: Mode, { warmup, measured }: Repeats) {
+  const registration = definition(mode, 'plain');
+  await viewRows(f.db, registration, 'A');
+  const service = await f.open([registration]);
+  const expected = gates(mode);
+  await startup(f, service, ['views']);
+  await receive(f, wire(0, 'attach', { target: 'A' }, true), [epochFence, ...expected.attach(0)]);
+  assert.deepEqual(await members(f.db, registration), ['A']);
+  const samples: Sample[] = [];
+  for (let n = 0; n < warmup + measured; n++) {
+    samples.push(await receive(f, wire(n, 'bump'), expected.singleRoute));
+  }
+  assert.deepEqual(await members(f.db, registration), ['A']);
+  assert.equal(await marker(f.db, registration, 'A'), warmup + measured - 1);
+  assert.equal(await count(f.db, registration, 'A'), warmup + measured);
+  if (mode[1]) assert.equal(await f.db.collection('changes').countDocuments({}), warmup + measured + 1);
+  await finish(f, service, ['views', 'engine', ...(mode[1] ? ['changes'] : [])]);
   return summary(samples.slice(warmup));
 }
 
@@ -100,7 +126,10 @@ export async function benchmarkSailing(f: Fixture, mode: Mode, { warmup, measure
   const samples: [Sample[], Sample[]] = [[], []];
   const changed: Sample[] = [];
   for (let n = 0; n < warmup + measured; n += 1) {
-    for (const [index, targets] of [['C', 'A', 'A'], ['B', 'A']].entries()) {
+    for (const [index, targets] of [
+      ['C', 'A', 'A'],
+      ['B', 'A']
+    ].entries()) {
       const sequence = n * 2 + index;
       const message = wire(sequence, 'amended', { targets });
       const commands = sequence === 0 ? [epochFence, ...expected.sailing] : expected.sailing;
@@ -118,7 +147,9 @@ export async function benchmarkSailing(f: Fixture, mode: Mode, { warmup, measure
   if (mode[1]) assert.equal(await f.db.collection('changes').countDocuments({}), turns * 4);
   await finish(f, service, ['views', 'engine', ...(mode[1] ? ['changes'] : [])]);
   return {
-    toAC: summary(samples[0].slice(warmup)), toAB: summary(samples[1].slice(warmup)), changedRecipients: summary(changed.slice(warmup))
+    toAC: summary(samples[0].slice(warmup)),
+    toAB: summary(samples[1].slice(warmup)),
+    changedRecipients: summary(changed.slice(warmup))
   };
 }
 
@@ -138,9 +169,13 @@ async function changedRecipients(f: Fixture, mode: Mode, n: number, message: Ret
     const newer = await changes.find({ commitId: message.id, _id: { $ne: original._id } }, majority).toArray();
     assert.equal(newer.length, 1);
     assert.deepEqual(await changes.findOne({ _id: original._id }, majority), original);
-    assert.deepEqual(original.targets.map((target: { targetDocumentId: string }) => target.targetDocumentId), ['A', 'B', 'C']);
+    assert.deepEqual(
+      original.targets.map((target: { targetDocumentId: string }) => target.targetDocumentId),
+      ['A', 'B', 'C']
+    );
     assert.deepEqual(newer[0]!.targets[0].transitions[0].patch, [
-      { op: 'replace', path: '/count', value: n + 1 }, ...(n === 0 ? [{ op: 'add', path: '/attached', value: false }] : [])
+      { op: 'replace', path: '/count', value: n + 1 },
+      ...(n === 0 ? [{ op: 'add', path: '/attached', value: false }] : [])
     ]);
     assert.equal(newer[0]!.targets[0].targetDocumentId, 'D');
   }

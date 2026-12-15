@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { capacityCases, membershipCapacity } from './capacity';
-import { bulkStatementBoundary, retainedFieldsBoundary } from './capacityBoundaries';
+import {
+  ambiguousOverflow,
+  bulkStatementBoundary,
+  concernOnlyRollback,
+  inheritedDecoding,
+  overflowRollback,
+  retainedFieldsBoundary
+} from './capacityBoundaries';
 import { directCases } from './direct';
 import { directCausalCases } from './directCausal';
 import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
@@ -27,7 +34,12 @@ try {
   await initialRollbackIdCleanup(control);
   await partialPauseCleanup(control);
   console.log(`Mongo ${version}: topology clients closed after initial RBID and partial pause failures`);
-  for (const delta of [-1, 1]) await retainedFieldsBoundary(monitored, database('retained_bytes'), delta);
+  for (const delta of [-1, 0, 1]) await retainedFieldsBoundary(monitored, database('retained_bytes'), delta);
+  for (const concern of [false, true]) await overflowRollback(monitored, database('overflow_rollback'), concern);
+  await concernOnlyRollback(monitored, database('concern_only'));
+  console.log(`Mongo ${version}: ordered overflow rollback with and without concern, concern-only retryable`);
+  await inheritedDecoding(uri, database('inherited_options'));
+  for (const retry of [false, true]) await ambiguousOverflow(monitored, database('overflow_fault'), retry);
   for (const delta of [-1, 0, 1]) await bulkStatementBoundary(monitored, database('bulk_bytes'), delta);
   console.log(`Mongo ${version}: exact retained-document and per-statement BSON size boundaries`);
   await primitiveNoopReceipts(monitored, database('primitive_noop'));

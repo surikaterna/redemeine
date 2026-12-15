@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
-  attachGreenfieldViewEdits, type ProjectionChangePatchOperation, type ProjectionChangeTransition, type ProjectionGreenfieldCommitPlan,
-  type ProjectionGreenfieldSnapshotRequest, type ProjectionJsonValue, projectionGreenfieldHistoryKey, projectionUuidToBase64Url22,
+  attachGreenfieldViewEdits,
+  type ProjectionChangePatchOperation,
+  type ProjectionChangeTransition,
+  type ProjectionGreenfieldCommitPlan,
+  type ProjectionGreenfieldSnapshotRequest,
+  type ProjectionJsonValue,
+  projectionGreenfieldHistoryKey,
+  projectionUuidToBase64Url22,
   requestGreenfieldViewEdits
 } from '@redemeine/projection-runtime-core';
 import { BSON, type Document, MongoClient } from 'mongodb';
@@ -29,10 +35,18 @@ function row(state: ProjectionJsonValue) {
 
 function trace(placement: Placement, history: boolean, mutate = true) {
   const inline = placement === 'in_document';
-  return ['find:views', ...(!inline ? ['find:engine', 'commitTransaction:admin'] : []), ...(mutate ? [
-    'update:views', ...(!inline ? ['update:engine'] : []), ...(history ? ['insert:changes'] : []),
-    ...(!inline || history ? ['commitTransaction:admin'] : [])
-  ] : [])];
+  return [
+    'find:views',
+    ...(!inline ? ['find:engine', 'commitTransaction:admin'] : []),
+    ...(mutate
+      ? [
+          'update:views',
+          ...(!inline ? ['update:engine'] : []),
+          ...(history ? ['insert:changes'] : []),
+          ...(!inline || history ? ['commitTransaction:admin'] : [])
+        ]
+      : [])
+  ];
 }
 
 function statement(f: Fixture): Document {
@@ -41,39 +55,73 @@ function statement(f: Fixture): Document {
 
 function turn(sequence: number, patch: readonly ProjectionChangePatchOperation[]) {
   return {
-    applicationId: randomUUID(), commitId: randomUUID(), commitSequence: sequence,
-    transition: Object.freeze({ eventId: randomUUID(), eventIndex: 0,
-      changeType: patch.length ? 'update' : 'noop', patch: Object.freeze(patch) } as const satisfies ProjectionChangeTransition)
+    applicationId: randomUUID(),
+    commitId: randomUUID(),
+    commitSequence: sequence,
+    transition: Object.freeze({
+      eventId: randomUUID(),
+      eventIndex: 0,
+      changeType: patch.length ? 'update' : 'noop',
+      patch: Object.freeze(patch)
+    } as const satisfies ProjectionChangeTransition)
   };
 }
 
 // Test the real adapter with its private proof issuer substituted. This is not a
 // qualification of the reducer's capture call-site.
-async function prepare(f: Fixture, placement: Placement, history: boolean, native: boolean,
-  identity: ReturnType<typeof turn>, edit: Edit
+async function prepare(
+  f: Fixture,
+  placement: Placement,
+  history: boolean,
+  native: boolean,
+  identity: ReturnType<typeof turn>,
+  edit: Edit
 ): Promise<ProjectionGreenfieldCommitPlan> {
   const request: ProjectionGreenfieldSnapshotRequest = {
-    ...scope, sourceId: orderSource, progressPlacement: placement, targetDocumentIds: [_id], routedMemberships: []
+    ...scope,
+    sourceId: orderSource,
+    progressPlacement: placement,
+    targetDocumentIds: [_id],
+    routedMemberships: []
   };
   if (native) requestGreenfieldViewEdits(request);
   return f.store.loadProjectionSourceCommitSnapshot(request, async ({ targets }) => {
     const before = targets.get(_id)!;
     expect(Object.isFrozen(before.state)).toBe(native);
     const state = edit.apply(before.state);
-    const view = { targetDocumentId: _id, state, expectedVersion: before.version, nextVersion: {
-      revision: before.version.revision + 1, incarnation: before.version.incarnation
-    } };
+    const view = {
+      targetDocumentId: _id,
+      state,
+      expectedVersion: before.version,
+      nextVersion: {
+        revision: before.version.revision + 1,
+        incarnation: before.version.incarnation
+      }
+    };
     const { transition, ...commit } = identity;
     if (native) {
       recordExactGreenfieldTransition(transition, before.state, state);
       attachGreenfieldViewEdits(view, before.state, [transition]);
     }
-    return { ...scope, ...commit, sourceId: orderSource, sourceProgressKey, progressPlacement: placement, views: [view], members: [],
-      ...(history && { history: {
-        ...scope, ...commit, sourceId: orderSource, kind: 'changes', collection: 'changes',
-        _id: projectionGreenfieldHistoryKey(scope, orderSource, commit.commitId, commit.applicationId),
-        targets: [{ targetDocumentId: _id, previousRevision: before.version.revision, revision: view.nextVersion.revision, transitions: [transition] }]
-      } })
+    return {
+      ...scope,
+      ...commit,
+      sourceId: orderSource,
+      sourceProgressKey,
+      progressPlacement: placement,
+      views: [view],
+      members: [],
+      ...(history && {
+        history: {
+          ...scope,
+          ...commit,
+          sourceId: orderSource,
+          kind: 'changes',
+          collection: 'changes',
+          _id: projectionGreenfieldHistoryKey(scope, orderSource, commit.commitId, commit.applicationId),
+          targets: [{ targetDocumentId: _id, previousRevision: before.version.revision, revision: view.nextVersion.revision, transitions: [transition] }]
+        }
+      })
     };
   });
 }
@@ -81,13 +129,17 @@ async function prepare(f: Fixture, placement: Placement, history: boolean, nativ
 const noop: Edit = { apply: (before) => before, patch: [], shape: 'metadata' };
 
 function setLine(line: string | number): Edit {
-  return { shape: 'state.nested.line', patch: [{ op: 'replace', path: '/nested/line', value: line }],
-    apply: (state) => ({ ...(state as Document), nested: { ...(state as Document).nested, line } }) };
+  return {
+    shape: 'state.nested.line',
+    patch: [{ op: 'replace', path: '/nested/line', value: line }],
+    apply: (state) => ({ ...(state as Document), nested: { ...(state as Document).nested, line } })
+  };
 }
 
 function arrayEdit(op: 'add' | 'remove', index: number, shape: string): Edit {
   return {
-    shape, patch: [op === 'add' ? { op, path: `/items/${index}`, value: '🌊' } : { op, path: `/items/${index}` }],
+    shape,
+    patch: [op === 'add' ? { op, path: `/items/${index}`, value: '🌊' } : { op, path: `/items/${index}` }],
     apply: (state) => {
       const { items, ...rest } = state as Document;
       const updated: ProjectionJsonValue[] = [...items];
@@ -113,7 +165,10 @@ function assertUpdate(u: Document, edit: Edit, state: unknown, placement: Placem
 }
 
 async function assertPair(native: Fixture, full: Fixture, placement: Placement, history: boolean, identity: ReturnType<typeof turn>, edit: Edit) {
-  for (const [f, useDelta] of [[native, true], [full, false]] as const) {
+  for (const [f, useDelta] of [
+    [native, true],
+    [full, false]
+  ] as const) {
     f.commands.length = 0;
     const plan = await prepare(f, placement, history, useDelta, identity, edit);
     expect((await f.store.commitProjectionSourceCommit(plan)).status).toBe('committed');
@@ -140,47 +195,69 @@ live('real MongoDB greenfield modifier adapter', () => {
   }, 30_000);
   afterAll(async () => client.close());
 
-  it.each(placements)('matches raw BSON, receipt, marker and CAS trace (%s, history=%s)', async (placement, history) => {
-    const native = makeFixture(client, placement, history);
-    const full = makeFixture(client, placement, history);
-    try {
-      const seed = row({ nested: { line: 0, 'a.b': 0 }, items: Array.from({ length: 100 }, (_, index) => index) });
-      await Promise.all([native.views.insertOne(seed), full.views.insertOne(seed)]);
-      const unsafe: Edit = { shape: 'full', patch: [{ op: 'replace', path: '/nested/a.b', value: 7 }],
-        apply: (state) => ({ ...(state as Document), nested: { ...(state as Document).nested, 'a.b': 7 } }) };
-      const edits = [setLine('é🌊'), noop, arrayEdit('add', 100, '$push'), arrayEdit('remove', 0, '$pop'),
-        arrayEdit('remove', 10, 'state.items'), arrayEdit('remove', 98, '$pop'), unsafe];
-      for (const [index, edit] of edits.entries()) await assertPair(native, full, placement, history, turn(index, edit.patch), edit);
-      const plan = await prepare(native, placement, history, true, turn(99, noop.patch), noop);
-      await native.views.updateOne({ _id }, { $set: { incarnation: randomUUID() } });
-      expect((await native.store.commitProjectionSourceCommit(plan)).status).toBe('retryable');
-      expect(await native.marker(_id)).toBe(edits.length - 1);
-    } finally {
-      await Promise.all([native.close(), full.close()]);
-    }
-  }, 30_000);
+  it.each(placements)(
+    'matches raw BSON, receipt, marker and CAS trace (%s, history=%s)',
+    async (placement, history) => {
+      const native = makeFixture(client, placement, history);
+      const full = makeFixture(client, placement, history);
+      try {
+        const seed = row({ nested: { line: 0, 'a.b': 0 }, items: Array.from({ length: 100 }, (_, index) => index) });
+        await Promise.all([native.views.insertOne(seed), full.views.insertOne(seed)]);
+        const unsafe: Edit = {
+          shape: 'full',
+          patch: [{ op: 'replace', path: '/nested/a.b', value: 7 }],
+          apply: (state) => ({ ...(state as Document), nested: { ...(state as Document).nested, 'a.b': 7 } })
+        };
+        const edits = [
+          setLine('é🌊'),
+          noop,
+          arrayEdit('add', 100, '$push'),
+          arrayEdit('remove', 0, '$pop'),
+          arrayEdit('remove', 10, 'state.items'),
+          arrayEdit('remove', 98, '$pop'),
+          unsafe
+        ];
+        for (const [index, edit] of edits.entries()) await assertPair(native, full, placement, history, turn(index, edit.patch), edit);
+        const plan = await prepare(native, placement, history, true, turn(99, noop.patch), noop);
+        await native.views.updateOne({ _id }, { $set: { incarnation: randomUUID() } });
+        expect((await native.store.commitProjectionSourceCommit(plan)).status).toBe('retryable');
+        expect(await native.marker(_id)).toBe(edits.length - 1);
+      } finally {
+        await Promise.all([native.close(), full.close()]);
+      }
+    },
+    30_000
+  );
 
-  it.each([-1, 0, 1])('checks actual stored BSON capacity at 16 MiB plus %i before issuing an update', async (extra) => {
-    const f = makeFixture(client, 'in_document', false);
-    try {
-      const edit = setLine('é🌊');
-      const next = { ...row({ nested: { line: 'é🌊' }, blob: '' }), revision: 2,
-        sourceProgress: { [otherMarker]: 47, [sourceProgressKey]: 1 } };
-      const blob = 'x'.repeat(maxDocumentBytes + extra - BSON.calculateObjectSize(next));
-      await f.views.insertOne(row({ nested: { line: '' }, blob }));
-      f.commands.length = 0;
-      const plan = await prepare(f, 'in_document', false, true, turn(1, edit.patch), edit);
-      const result = await f.store.commitProjectionSourceCommit(plan);
-      expect(result.status).toBe(extra <= 0 ? 'committed' : 'terminal');
-      requireTrace(f.commands, trace('in_document', false, extra <= 0));
-      if (extra <= 0) {
+  it.each([-1, 0, 1])(
+    'lets Mongo enforce stored BSON capacity at 16 MiB plus %i',
+    async (extra) => {
+      const f = makeFixture(client, 'in_document', false);
+      try {
+        const edit = setLine('é🌊');
+        const next = { ...row({ nested: { line: 'é🌊' }, blob: '' }), revision: 2, sourceProgress: { [otherMarker]: 47, [sourceProgressKey]: 1 } };
+        const blob = 'x'.repeat(maxDocumentBytes + extra - BSON.calculateObjectSize(next));
+        await f.views.insertOne(row({ nested: { line: '' }, blob }));
+        f.commands.length = 0;
+        const plan = await prepare(f, 'in_document', false, true, turn(1, edit.patch), edit);
+        const result = await f.store.commitProjectionSourceCommit(plan);
+        expect(result.status).toBe(extra <= 0 ? 'committed' : 'unresolved');
+        requireTrace(f.commands, trace('in_document', false));
         expect(statement(f).u.$set['state.nested.line']).toBe('é🌊');
-        expect((await f.views.findOne<Buffer>({ _id }, { ...durable, raw: true }))!.length).toBe(maxDocumentBytes + extra);
-      } else expect(await f.marker(_id)).toBeUndefined();
-    } finally {
-      await f.close();
-    }
-  }, 30_000);
+        if (extra <= 0) {
+          expect((await f.views.findOne<Buffer>({ _id }, { ...durable, raw: true }))!.length).toBe(maxDocumentBytes + extra);
+        } else {
+          expect(await f.marker(_id)).toBeUndefined();
+          expect(await f.store.resolvePendingCommit()).toEqual(result);
+          await expect(f.store.close()).rejects.toThrow();
+        }
+      } finally {
+        if (extra > 0) f.stopTracing();
+        else await f.close();
+      }
+    },
+    30_000
+  );
 
   it('measures a paired scalar turn against a forced full write (not a release gate)', async () => {
     const results = [];

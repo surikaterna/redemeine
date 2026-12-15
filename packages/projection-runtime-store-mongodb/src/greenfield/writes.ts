@@ -15,13 +15,18 @@ import {
 } from '@redemeine/projection-runtime-core';
 import { type AnyBulkWriteOperation, BSON, type ClientSession, type Document } from 'mongodb';
 import {
-  assertBsonCapacity, assertBulkItemBytes, assertDocumentBytes, assertSingleWriteBytes, fitsBulkItem, fitsSingleWrite,
-  maxDocumentBytes, stateBytes
+  assertBsonCapacity,
+  assertBulkItemBytes,
+  assertDocumentBytes,
+  assertSingleWriteBytes,
+  fitsBulkItem,
+  fitsSingleWrite,
+  assertValueDepth
 } from './bsonCapacity';
 import { prepareMongoViewDelta } from './mongoViewDelta';
 import type { GreenfieldRow, Namespaces } from './namespaces';
 import { binary, isServerCode, VersionConflict } from './transactions';
-import type { ViewCapacityProofs } from './viewCapacity';
+import type { ViewObservations } from './viewObservation';
 
 type ViewUpdate = { updateOne: { filter: Document; update: Document; collation: typeof binary; upsert: false } };
 type PreparedWrites = {
@@ -30,7 +35,7 @@ type PreparedWrites = {
   engine: AnyBulkWriteOperation<GreenfieldRow>[];
   direct: boolean;
 };
-type WritePreparation = { ns: Namespaces; plan: ProjectionGreenfieldCommitPlan; capacity: ViewCapacityProofs; writes: PreparedWrites };
+type WritePreparation = { ns: Namespaces; plan: ProjectionGreenfieldCommitPlan; observations: ViewObservations; writes: PreparedWrites };
 
 function validVersion(version: ProjectionGreenfieldViewVersion): boolean {
   return isProjectionGreenfieldSequence(version.revision) && isProjectionGreenfieldIdentifier(version.incarnation);
@@ -64,7 +69,7 @@ function prepareView(preparation: WritePreparation, view: ProjectionGreenfieldVi
 }
 
 function prepareUpdate(
-  { ns, plan, capacity, writes }: WritePreparation,
+  { ns, plan, observations, writes }: WritePreparation,
   view: ProjectionGreenfieldViewWrite,
   expectedVersion: ProjectionGreenfieldViewVersion
 ): void {
@@ -73,26 +78,24 @@ function prepareUpdate(
     targetDocumentId,
     nextVersion: { revision }
   } = view;
-  const proof = capacity.require(ns, plan, view);
+  const proof = observations.require(ns, plan, view);
   const inline = plan.progressPlacement === 'in_document';
-  const marker = inline ? { [plan.sourceProgressKey]: plan.commitSequence } : undefined;
-  // Use null placeholders so the possibly large new state is sized only once.
-  const fixedStoredBytes = proof.retainedBytes + BSON.calculateObjectSize({ state: null, revision, ...marker }) - 5;
   const filter = { _id: targetDocumentId, revision: expectedVersion.revision, incarnation: expectedVersion.incarnation };
   const metadata = { revision, ...(inline && { [`sourceProgress.${plan.sourceProgressKey}`]: plan.commitSequence }) };
-  const delta = prepareMongoViewDelta(view, proof, filter, metadata, fixedStoredBytes, binary);
+  const delta = prepareMongoViewDelta(view, proof, filter, metadata, binary);
   const fits = writes.direct ? fitsSingleWrite : fitsBulkItem;
-  if (delta && delta.documentBytes <= maxDocumentBytes && fits(delta.statementBytes)) {
+  if (delta && fits(delta.statementBytes)) {
     writes.updates.push({ updateOne: { filter, upsert: false, collation: binary, update: delta.update } });
     return;
   }
-  const bytes = stateBytes(state);
-  assertDocumentBytes(fixedStoredBytes + bytes);
-  const $set = { state: null, ...metadata };
-  const statementBytes = BSON.calculateObjectSize({ q: filter, u: { $set }, upsert: false, collation: binary }) + bytes;
+  assertValueDepth(state, 2);
+  const update = { $set: { state, ...metadata } };
+  const bytes = BSON.calculateObjectSize(update);
+  assertDocumentBytes(bytes);
+  const statementBytes = BSON.calculateObjectSize({ q: filter, u: null, upsert: false, collation: binary }) + bytes;
   if (writes.direct) assertSingleWriteBytes(statementBytes);
   else assertBulkItemBytes(statementBytes);
-  writes.updates.push({ updateOne: { filter, upsert: false, collation: binary, update: { $set: { ...$set, state } } } });
+  writes.updates.push({ updateOne: { filter, upsert: false, collation: binary, update } });
 }
 
 function addEngineRow(writes: PreparedWrites, _id: string, fields: Document): void {
@@ -123,7 +126,7 @@ function prepareMembers(plan: ProjectionGreenfieldCommitPlan, writes: PreparedWr
   }
 }
 
-export function prepareWrites(ns: Namespaces, plan: ProjectionGreenfieldCommitPlan, capacity: ViewCapacityProofs): PreparedWrites {
+export function prepareWrites(ns: Namespaces, plan: ProjectionGreenfieldCommitPlan, observations: ViewObservations): PreparedWrites {
   if (
     !isProjectionGreenfieldSequence(plan.commitSequence) ||
     plan.sourceProgressKey !== projectionUuidToBase64Url22(plan.sourceId) ||
@@ -140,7 +143,7 @@ export function prepareWrites(ns: Namespaces, plan: ProjectionGreenfieldCommitPl
   const direct =
     plan.progressPlacement === 'in_document' && !plan.history && !plan.members.length && plan.views.length === 1 && plan.views[0]!.expectedVersion !== null;
   const writes: PreparedWrites = { inserts: [], updates: [], engine: [], direct };
-  const preparation = { ns, plan, capacity, writes };
+  const preparation = { ns, plan, observations, writes };
   const targets = new Set<string>();
   for (const view of plan.views) {
     if (targets.has(view.targetDocumentId)) throw new Error('Duplicate greenfield Mongo view write.');

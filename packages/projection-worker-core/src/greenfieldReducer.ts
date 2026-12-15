@@ -26,7 +26,7 @@ import { JoinSeedEvent, NeedsJoinSeedMemberships, NeedsJoinSeeds, type JoinSeedI
 import { projectionVisitContext, runProjectionVisit } from './projectionVisit';
 
 type OwnedCapture = ReturnType<typeof createOwnedGreenfieldCapture>;
-export type TakeOwnedGreenfieldCapture = (target: ProjectionGreenfieldTarget) => OwnedCapture | undefined;
+export type TakeOwnedGreenfieldCapture = (snapshot: ProjectionGreenfieldSnapshot, target: ProjectionGreenfieldTarget) => OwnedCapture | undefined;
 type Capture = { state: ProjectionJsonValue; transition: ProjectionChangeTransition };
 const strictMembershipEdits = { failOnCaughtEdit: true } as const;
 type ReducedView = {
@@ -46,9 +46,8 @@ function portable(value: unknown): ProjectionJsonValue {
 }
 
 function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null,
-  takeOwned?: TakeOwnedGreenfieldCapture
+  captureOwned?: OwnedCapture
 ): ReducedView {
-  const captureOwned = original ? takeOwned?.(original) : undefined;
   const observed = original !== null && (captureOwned || isCertifiedGreenfieldViewState(original.state));
   return {
     original,
@@ -161,7 +160,7 @@ function resolveView<T>(
   if (existing) return existing;
   const original = getTarget(snapshot, id);
   if (original?.sequence !== undefined && original.sequence >= commitSequence) return undefined;
-  const view = startView(definition, id, original, takeOwned);
+  const view = startView(definition, id, original, original ? takeOwned?.(snapshot, original) : undefined);
   views.set(id, view);
   return view;
 }

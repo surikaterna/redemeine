@@ -74,6 +74,22 @@ For the downstream [#188](https://github.com/surikaterna/redemeine/pull/188) rol
 
 ### Delivery limits and settlement
 
+**MongoDB view capacity:** Keep headroom below 16 MiB for all retained fields and
+inline markers. A small update can still overflow the stored row. Invalid outgoing
+payloads fail locally before mutation; a definite size rejection in a transaction
+body aborts all its writes. Both are terminal: the worker pauses and attempts a
+non-requeue NACK to the DLX. An uncertain commit is different: retry only that
+original commit while its session survives.
+
+An exception from a direct update is **unresolved**, including MongoDB error 17419
+on the first attempt. This includes an unchanged join with one existing recipient,
+inline progress, no history and no membership edit. The driver may conceal earlier
+attempts. Do not ACK, dead-letter, switch to a full write, automatically replay or
+release the owner. Stop admission and preserve the active owner evidence. A subsequent
+read cannot resolve the statement. If its outcome and inability to publish later
+cannot be independently established, rebuild in isolated namespaces from authoritative
+history before cutover; do not clear the old owner file to restart.
+
 **Production credit is fixed at one.** Set `maxMessageBytes` for the largest accepted complete commit. It is checked on the admitted body before decoding, not a broker or process memory limit. A body over that application limit, malformed input or a partition mismatch gets one individual `nack` without requeue to the configured DLX, without dispatch. Set and verify the actual broker message ceiling separately.
 
 Only the raw FIFO head is decoded and dispatched. `maxAttempts` counts total attempts per commit (default one); `retryBackoffMs` defaults to zero. Safe retries hold the head. Success calls individual ACK on the original channel after all definitions drain and succeed. Terminal processing pauses and attempts an individual non-requeue NACK; retry exhaustion and unresolved processing pause without settlement. A failed settlement is never attempted twice; check `observeSettlement` and `service.paused` (an existing terminal pause takes precedence). A successful call is not broker confirmation.

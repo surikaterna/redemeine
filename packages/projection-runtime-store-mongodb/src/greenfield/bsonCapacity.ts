@@ -3,9 +3,9 @@ import { BSON, type Document } from 'mongodb';
 const maxDocumentDepth = 100;
 export const maxDocumentBytes = 16 * 1024 * 1024;
 
-/** Mongo's stored-document limits, checked before the driver can issue or retry a mutation. */
+/** Complete outgoing documents; MongoDB enforces the final size of updated views. */
 export function assertBsonCapacity(document: Document): number {
-  assertDepth(document, 1);
+  assertValueDepth(document, 1);
   const bytes = BSON.calculateObjectSize(document);
   assertDocumentBytes(bytes);
   return bytes;
@@ -38,20 +38,8 @@ export function fitsSingleWrite(itemBytes: number): boolean {
   return itemBytes + 2048 <= maxDocumentBytes + 16 * 1024;
 }
 
-export function valueBytes(value: unknown): number {
-  return BSON.calculateObjectSize({ v: value }) - 8; // BSON document framing and the type/name of "v".
-}
-
-export function stateBytes(state: unknown): number {
-  return nestedValueBytes(state, 2);
-}
-
-export function nestedValueBytes(value: unknown, depth: number): number {
-  if (value !== null && typeof value === 'object') assertDepth(value, depth);
-  return valueBytes(value);
-}
-
-function assertDepth(document: object, rootDepth: number): void {
+export function assertValueDepth(document: unknown, rootDepth: number): void {
+  if (document === null || typeof document !== 'object') return;
   const pending: [object, number][] = [[document, rootDepth]];
   while (pending.length) {
     const [container, depth] = pending.pop()!;

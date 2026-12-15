@@ -21,25 +21,25 @@ receipts; there are no receipt reads on admission, replay, or resolution. Provis
 namespace permissions out of band. Do not mix these collections with legacy stores
 or add TTL/index policies that discard markers and history.
 
-The adapter persists the full portable JSON `state`, not an Immer patch as a Mongo
-modifier. Only UUID22 is interpolated into a BSON update path; nested state keys with dots
-or dollar signs are literal data. BSON-specific types, negative zero and other
-nonportable state are not supported with recording either on or off. Mongo document size
-and nesting limits also apply to the physical view (including all inline markers) and
-to each receipt. The same view `find` reads the whole BSON row, then the adapter records
-the exact retained byte count against the observed version, including other source markers
-and untouched fields. No extra read, document rewrite, or preflight reserialization of the
-old state is needed. A normally submitted update must use the version from the store's
-successful snapshot, as the coordinator does. The adapter checks the complete result
-against the 16 MiB and 100 container-level storage limits (root counts as level one).
+The adapter reads ordinary decoded rows. Updates require the exact version object from
+a successful snapshot, scoped to the namespace, target and inline marker. Authenticated
+edits against the same observed state can become narrow modifiers; unsafe paths or
+unproved edits use the complete `state` before sending. Nested keys with dots or dollar
+signs are literal data. BSON-specific types, negative zero and other nonportable state
+are not supported with recording either on or off. The adapter checks operand nesting
+at the destination (100 container levels including the root). MongoDB enforces the
+16 MiB final size of an updated view, including retained fields and inline markers.
+There is no retained raw row, local final-size estimate or confirmation read.
 
 The Node driver's collection bulk API also rejects a BSON item at or above 16 MiB, even
 when the resulting stored row fits. The adapter sizes each actual update, replacement,
 delete statement and bulk insert row separately; the driver batches the items. The
 single update and receipt insert use MongoDB's larger write-command BSON envelope and
-account for fixed wire metadata. Known capacity failures are terminal before mutation.
-The adapter does not spill or evict data, and does not treat arbitrary errors after a
-sent write or commit as proof of nonapplication.
+account for fixed wire metadata. Invalid outgoing payloads are terminal before mutation.
+An oversized transaction-body update is terminal and aborts the entire write transaction,
+including any earlier bulk items. A direct update exception, **even a first-attempt
+size rejection**, is unresolved. A final driver error can hide earlier retry attempts.
+Never resubmit a different update after send. See the [owner runbook](../../docs/architecture/greenfield-projection-service.md#delivery-limits-and-settlement).
 
 One exclusive owner must serialize Rabbit deliveries, recovery, administration and
 shutdown. Keep the same store and causal sessions while it owns the namespaces.

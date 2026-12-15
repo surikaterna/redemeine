@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { connect } from 'amqplib';
 import { MongoClient } from 'mongodb';
-import { benchmarkDirect, benchmarkPlain, benchmarkSailing } from './benchmark';
+import { benchmarkDirect, benchmarkPlain, benchmarkSailing, benchmarkSingleRoute } from './benchmark';
+import { overflowWithConcern, storedOverflow } from './storedOverflow';
 import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './brokerFaults';
 import { coldSharedEngine, partialOverlap, uncertainPair } from './definitionOverlap';
 import { directCases, directOverlap, routingCases, routingFailure } from './deliveryOverlap';
@@ -81,6 +82,11 @@ async function main() {
       console.log(`Unsupported queue rejected: ${name}`);
     }
     await run('startup', pristineStartup);
+    await run('overflow_direct', (f) => storedOverflow(f, 'direct', false));
+    await run('overflow_single', (f) => storedOverflow(f, 'plain', false));
+    await run('overflow_transaction', (f) => storedOverflow(f, 'direct', true));
+    await run('overflow_concern', (f) => overflowWithConcern(f, mongo, 'direct'));
+    await run('overflow_concern_join', (f) => overflowWithConcern(f, mongo, 'plain'));
     await withWire('runner_invalid_db', runnerRejectsInvalidDatabase);
     await withWire('runner_owned_admission', runnerOwnedAdmission);
     const maxLengthRunnerDatabase = `green_runner-${'å'.repeat(25)}`; // 63 UTF-8 bytes.
@@ -95,6 +101,7 @@ async function main() {
       const repeats = { warmup, measured };
       benchmarks[mode.join('/')] = {
         direct: await withWire(`direct_${index}`, (f) => benchmarkDirect(f, mode, repeats)),
+        singleRoute: await withWire(`recipient_${index}`, (f) => benchmarkSingleRoute(f, mode, repeats)),
         // Keep the baseline DB namespace byte-for-byte for the physical comparison.
         plain: await withWire(`single_${index}`, (f) => benchmarkPlain(f, mode, repeats)),
         sailing: await withWire(`sailing_${index}`, (f) => benchmarkSailing(f, mode, repeats))
@@ -131,7 +138,7 @@ async function main() {
       required('GREENFIELD_RECEIPT'),
       `${JSON.stringify(
         {
-          bead: 'redemeine-9tsp.7',
+          bead: 'redemeine-9tsp.13',
           revision: required('GREENFIELD_REVISION'),
           dirty: required('GREENFIELD_DIRTY') !== 'false',
           versions: { node: process.version, mongo: version, rabbit: rabbitVersion },
@@ -151,6 +158,8 @@ async function main() {
             'runnerUnresolvedOwnerHeld',
             'unsupportedRegistrations',
             'deadLetter',
+            'storedOverflowDirectSingleAndTransaction',
+            'transactionOverflowWithConcern',
             'asymmetricLossSameOwner',
             'asymmetricLossCleanSuccessor',
             ...Object.keys(unsupportedQueues).map((name) => `rejectQueue:${name}`),

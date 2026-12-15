@@ -9,7 +9,7 @@ import {
 import type { ClientSession, FindOptions, Timestamp } from 'mongodb';
 import type { JoinedCausalEpoch } from './causalEpoch';
 import { type Namespaces, type registerNamespaces } from './namespaces';
-import { type OwnDecodedTarget, SnapshotRead } from './snapshot';
+import { type DecodedObservations, SnapshotRead } from './snapshot';
 import {
   type Acknowledgement,
   acknowledgeTransaction,
@@ -20,7 +20,7 @@ import {
   type Unresolved,
   VersionConflict
 } from './transactions';
-import { ViewCapacityProofs } from './viewCapacity';
+import { ViewObservations } from './viewObservation';
 import { prepareWrites, writeTransaction } from './writes';
 
 export type MongoGreenfieldCommitResolution = Acknowledgement | { readonly status: 'idle' };
@@ -28,13 +28,13 @@ export type MongoGreenfieldCommitResolution = Acknowledgement | { readonly statu
 export interface ExecutionOwner {
   failure(): Unresolved | undefined;
   operationTime?: Timestamp;
-  ownDecodedTarget?: OwnDecodedTarget;
+  decodedObservations?: DecodedObservations;
   joinedEpoch?: JoinedCausalEpoch;
 }
 
 export class ExecutionContext implements ProjectionGreenfieldCommitStore {
   readonly joinSeedCapability = 'atomic-v1';
-  private readonly capacity = new ViewCapacityProofs();
+  private readonly observations = new ViewObservations();
   active = false;
   private closed = false;
   pending?: { kind: 'update' | 'commit' | 'unknown'; failure: Unresolved };
@@ -64,17 +64,17 @@ export class ExecutionContext implements ProjectionGreenfieldCommitStore {
       if (epoch) await epoch.establish(this.session, ns.engine.collectionName, this.timeoutMS);
       const options: FindOptions = { session: this.session, timeoutMS: this.timeoutMS, readPreference: 'primary' };
       if (directPoint || epoch) {
-        const read = new SnapshotRead(ns, request, { ...options, readConcern: { level: 'majority' } }, this.owner.ownDecodedTarget);
+        const read = new SnapshotRead(ns, request, { ...options, readConcern: { level: 'majority' } }, this.owner.decodedObservations);
         const result = await read.run(callback);
-        this.capacity.confirm(read.observed);
+        this.observations.confirm(read.observed);
         return result;
       }
-      const read = new SnapshotRead(ns, request, options, this.owner.ownDecodedTarget);
+      const read = new SnapshotRead(ns, request, options, this.owner.decodedObservations);
       const result = await stageTransaction(this.session, this.timeoutMS, () => read.run(callback));
       const outcome = await acknowledgeTransaction(this.session, this.timeoutMS);
       // This transaction was read-only; a failed commit proof cannot publish any engine mutations.
       if (outcome.status !== 'committed') throw new Error(outcome.reason);
-      this.capacity.confirm(read.observed);
+      this.observations.confirm(read.observed);
       return result;
     } finally {
       this.leave();
@@ -141,7 +141,7 @@ export class ExecutionContext implements ProjectionGreenfieldCommitStore {
     let writes: ReturnType<typeof prepareWrites>;
     try {
       ns = this.namespace(plan);
-      writes = prepareWrites(ns, plan, this.capacity);
+      writes = prepareWrites(ns, plan, this.observations);
     } catch (error) {
       return { status: error instanceof VersionConflict ? 'retryable' : 'terminal', reason: message(error, 'Invalid greenfield Mongo commit plan.') };
     }

@@ -480,6 +480,8 @@ await client.close();
   run(process.execPath, [join(temporaryDirectory, hostedSeed)]);
   if (process.env.REDEMEINE_MONGO_URI && process.env.REDEMEINE_RABBIT_URI) {
     for (const format of ['esm', 'cjs', 'peer']) run(process.execPath, [join(temporaryDirectory, hostedSeed), format]);
+    for (const format of ['esm', 'cjs']) run(process.execPath, [join(temporaryDirectory, hostedSeed), format, 'near-limit']);
+    console.log('✅ Installed ESM/CJS retained-edge scalar and metadata-only writes passed near the BSON limit.');
     console.log('✅ Installed runner with ESM/CJS definitions, causal reads, seed re-observation and peer loss passed.');
     console.log('✅ Hosted first attach through installed transport and externally bound reader passed on Rabbit and Mongo.');
   }

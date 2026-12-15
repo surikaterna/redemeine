@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { readdir } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runGreenfieldProjectionRunner } from '@redemeine/projection-transport/runner';
 import { connect } from 'amqplib';
+import { BSON } from 'mongodb';
 
 async function configure(options) {
   const server = createServer().listen(0, '127.0.0.1');
@@ -61,7 +63,7 @@ async function ready(url) {
   );
 }
 
-async function exercise(options, db, admin, url) {
+async function exercise(options, db, admin, url, nearLimit) {
   await ready(url);
   assert.equal((await admin.checkQueue(options.queue)).consumerCount, 1);
   const id = randomUUID();
@@ -77,12 +79,50 @@ async function exercise(options, db, admin, url) {
   const body = { id, partitionId: options.partitionId, streamId: randomUUID(), commitSequence: 0, events: [event] };
   admin.sendToQueue(options.queue, Buffer.from(JSON.stringify(body)), { messageId: id, persistent: true });
   await admin.waitForConfirms();
+  if (nearLimit) return retainedEdge(options, db, admin, body);
   await until(
     async () =>
       (await db.collection('changes').findOne({}, { readConcern: { level: 'majority' } }))?.targets[0].transitions[0].joinSeeds[0].seedName === 'Order'
   );
   await verifyReads(db);
   assert.deepEqual((await db.collection('views').findOne({ _id: 'A' })).state, { value: 42 });
+}
+
+async function retainedEdge(options, db, admin, first) {
+  const engine = db.collection('engine');
+  const cursor = (sequence) => until(() => engine.findOne({ kind: 'cursor', sequence }, { readConcern: { level: 'majority' } }));
+  await cursor(0);
+  const seeded = { kind: 'members', 'seeds.0': { $exists: true } };
+  const proof = await engine.findOne(seeded);
+  assert.equal(proof.seeds[0].provenance.aggregateId, 'order-1');
+  const [event] = first.events;
+  for (const sequence of [1, 2]) {
+    const next = { ...event, id: randomUUID(), version: sequence + 1, payload: { ...event.payload, noop: sequence === 2 } };
+    const body = { ...first, id: randomUUID(), commitSequence: sequence, events: [next] };
+    admin.sendToQueue(options.queue, Buffer.from(JSON.stringify(body)), { messageId: body.id, persistent: true });
+    await admin.waitForConfirms();
+    await cursor(sequence);
+    assert.deepEqual(await engine.findOne(seeded), proof);
+  }
+  const raw = await db.collection('views').findOne({ _id: 'A' }, { raw: true });
+  assert.equal(raw.length, 16777187);
+  const { state, incarnation, revision } = BSON.deserialize(raw);
+  assert.equal(revision, 3);
+  assert.equal(state.value, 43);
+  const q = { _id: 'A', revision: 1, incarnation };
+  const bytes = (u) => BSON.serialize({ q, u, upsert: false, collation: { locale: 'simple' } }).length;
+  assert.equal(bytes({ $set: { state, revision: 2 } }), 16777272);
+  const rows = await db
+    .collection('system.profile')
+    .find({ ns: `${options.database}.views`, op: 'update' })
+    .toArray();
+  const updates = rows.map(({ command }) => command.u);
+  assert.deepEqual(
+    rows.map(({ command }) => command.q),
+    [q, { ...q, revision: 2 }]
+  );
+  assert.deepEqual(updates, [{ $set: { 'state.value': 43, revision: 2 } }, { $set: { revision: 3 } }]);
+  assert.equal(bytes(updates[0]), 186);
 }
 
 // Sever the installed runner's real peer connection without touching the admin channel.
@@ -125,7 +165,7 @@ async function stop(exit, disconnect) {
   }
 }
 
-export async function installedRunner(options, db, losePeer) {
+export async function installedRunner(options, db, losePeer, nearLimit) {
   const url = await configure(options);
   const rabbit = await connect(options.rabbitUrl);
   try {
@@ -134,15 +174,26 @@ export async function installedRunner(options, db, losePeer) {
     // Server-side trace in this disposable database only; no runner instrumentation.
     await db.command({ profile: 2 });
     const disconnect = losePeer ? await relay(options.rabbitUrl) : undefined;
+    const quarantine = `${options.queue}.quarantine`;
+    if (nearLimit) {
+      await admin.assertExchange(options.deadLetterExchange, 'direct', { durable: true });
+      await admin.assertQueue(quarantine, { durable: true });
+      await admin.bindQueue(quarantine, options.deadLetterExchange, options.deadLetterRoutingKey);
+    }
     const exit = runGreenfieldProjectionRunner(options.definitions);
     try {
-      const check = losePeer ? ready(url) : exercise(options, db, admin, url);
+      const check = losePeer ? ready(url) : exercise(options, db, admin, url, nearLimit);
       await Promise.race([check, exit.then((code) => assert.fail(`Runner exited early: ${code}`))]);
     } finally {
       await stop(exit, disconnect);
     }
     await until(async () => (await admin.checkQueue(options.queue)).consumerCount === 0);
     assert.equal((await admin.checkQueue(options.queue)).messageCount, 0);
+    if (nearLimit) {
+      assert.equal((await admin.checkQueue(quarantine)).messageCount, 0);
+      assert(!(await readdir(options.ownerDirectory)).includes('projection-owner.paused'));
+      await admin.deleteQueue(quarantine);
+    }
     await admin.deleteQueue(options.queue);
     await admin.deleteExchange(options.deadLetterExchange);
   } finally {
