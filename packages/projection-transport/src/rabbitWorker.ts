@@ -2,41 +2,20 @@ import type { ProjectionCommitCoordinator, ProjectionCommitCoordinatorOutcome } 
 import type { ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import { decodeTapewormProjectionCommit } from './tapewormDecoder';
 import { HistoricalNotificationRejectedError, type SourceTailPoller } from './sourceTailPoller';
+import type { RabbitChannelCore, RabbitDelivery, RabbitSettlementEvent } from './rabbitContracts';
 
-export interface RabbitDelivery {
-  readonly content: Buffer;
-  readonly fields: { readonly deliveryTag: number; readonly redelivered: boolean };
-  readonly properties: { readonly messageId?: string };
-}
-
-export interface ProjectionRabbitChannel {
+export interface ProjectionRabbitChannel extends RabbitChannelCore {
   checkQueue(queue: string): Promise<unknown>;
-  assertExchange(exchange: string, type: string, options: {
-    durable: true;
-    arguments: Readonly<Record<string, unknown>>;
-  }): Promise<unknown>;
-  assertQueue(queue: string, options: {
-    durable: true;
-    deadLetterExchange: string;
-    deadLetterRoutingKey?: string;
-  }): Promise<unknown>;
-  prefetch(count: number): Promise<unknown>;
-  consume(
+  assertQueue(
     queue: string,
-    handler: (message: RabbitDelivery | null) => void,
-    options: { noAck: false }
-  ): Promise<{ consumerTag: string }>;
+    options: {
+      durable: true;
+      deadLetterExchange: string;
+      deadLetterRoutingKey?: string;
+    }
+  ): Promise<unknown>;
+  consume(queue: string, handler: (message: RabbitDelivery | null) => void, options: { noAck: false }): Promise<{ consumerTag: string }>;
   cancel(consumerTag: string): Promise<unknown>;
-  ack(message: RabbitDelivery): void;
-  nack(message: RabbitDelivery, allUpTo: false, requeue: boolean): void;
-}
-
-export type RabbitSettlementKind = 'ack' | 'ack_uncertain' | 'retry' | 'permanent' | 'settlement_uncertain';
-
-export interface RabbitSettlementEvent {
-  readonly kind: RabbitSettlementKind;
-  readonly deliveryTag: number;
-  readonly reason?: string;
 }
 
 export interface ProjectionRabbitRetryReceipt {
@@ -58,11 +37,7 @@ export interface ProjectionRabbitWorkerOptions {
   readonly initialize: () => Promise<void>;
   readonly sourceTail: SourceTailPoller;
   /** Must durably arrange broker-side delayed redelivery before resolving. */
-  readonly scheduleRetry: (
-    message: RabbitDelivery,
-    reason: string,
-    minimumDelayMs: number
-  ) => Promise<ProjectionRabbitRetryReceipt>;
+  readonly scheduleRetry: (message: RabbitDelivery, reason: string, minimumDelayMs: number) => Promise<ProjectionRabbitRetryReceipt>;
   readonly now?: () => number;
   readonly observeSettlement?: (event: RabbitSettlementEvent) => Promise<void> | void;
   readonly onConsumerCancelled?: () => Promise<void> | void;
@@ -104,10 +79,14 @@ export class ProjectionRabbitWorker {
     const epoch = ++this.epoch;
     const work = this.begin(channel, epoch);
     this.starting = work;
-    try { await work; } catch (error) {
+    try {
+      await work;
+    } catch (error) {
       await this.sourceTail.stop();
       throw error;
-    } finally { this.starting = undefined; }
+    } finally {
+      this.starting = undefined;
+    }
   }
 
   private assertStarting(epoch: number): void {
@@ -121,11 +100,10 @@ export class ProjectionRabbitWorker {
     this.assertStarting(epoch);
     await channel.checkQueue(this.queue);
     this.assertStarting(epoch);
-    await channel.assertExchange(
-      this.options.deadLetterExchange,
-      this.options.deadLetterExchangeType ?? 'direct',
-      { durable: true, arguments: this.options.deadLetterExchangeArguments ?? {} }
-    );
+    await channel.assertExchange(this.options.deadLetterExchange, this.options.deadLetterExchangeType ?? 'direct', {
+      durable: true,
+      arguments: this.options.deadLetterExchangeArguments ?? {}
+    });
     this.assertStarting(epoch);
     await channel.assertQueue(this.queue, {
       durable: true,
@@ -177,7 +155,11 @@ export class ProjectionRabbitWorker {
       }
     });
     this.stopping = work;
-    try { await work; } finally { this.stopping = undefined; }
+    try {
+      await work;
+    } finally {
+      this.stopping = undefined;
+    }
   }
 
   private onDelivery(channel: ProjectionRabbitChannel, message: RabbitDelivery | null): void {
@@ -188,8 +170,13 @@ export class ProjectionRabbitWorker {
       void this.notifyCancellation();
       return;
     }
-    const task = this.handle(channel, message).catch((error: unknown) => this.observe({ kind: 'settlement_uncertain',
-      deliveryTag: message.fields.deliveryTag, reason: error instanceof Error ? error.message : 'Unexpected delivery failure.' }));
+    const task = this.handle(channel, message).catch((error: unknown) =>
+      this.observe({
+        kind: 'settlement_uncertain',
+        deliveryTag: message.fields.deliveryTag,
+        reason: error instanceof Error ? error.message : 'Unexpected delivery failure.'
+      })
+    );
     this.inFlight.add(task);
     void task.finally(() => this.inFlight.delete(task));
   }
@@ -260,8 +247,11 @@ export class ProjectionRabbitWorker {
       channel.nack(message, false, true);
       void this.observe({ kind: 'retry', deliveryTag: message.fields.deliveryTag, reason: 'worker_stopping_before_dispatch' });
     } catch {
-      void this.observe({ kind: 'settlement_uncertain', deliveryTag: message.fields.deliveryTag,
-        reason: 'Worker stopped before dispatch; broker must redeliver on channel close.' });
+      void this.observe({
+        kind: 'settlement_uncertain',
+        deliveryTag: message.fields.deliveryTag,
+        reason: 'Worker stopped before dispatch; broker must redeliver on channel close.'
+      });
     }
   }
 
@@ -284,16 +274,15 @@ export class ProjectionRabbitWorker {
       channel.ack(message);
       void this.observe({ kind: 'ack', deliveryTag: message.fields.deliveryTag });
     } catch (error) {
-      void this.observe({ kind: 'ack_uncertain', deliveryTag: message.fields.deliveryTag, reason: error instanceof Error ? error.message : 'ACK outcome unknown.' });
+      void this.observe({
+        kind: 'ack_uncertain',
+        deliveryTag: message.fields.deliveryTag,
+        reason: error instanceof Error ? error.message : 'ACK outcome unknown.'
+      });
     }
   }
 
-  private async nack(
-    channel: ProjectionRabbitChannel,
-    message: RabbitDelivery,
-    kind: 'retry' | 'permanent',
-    reason: string
-  ): Promise<void> {
+  private async nack(channel: ProjectionRabbitChannel, message: RabbitDelivery, kind: 'retry' | 'permanent', reason: string): Promise<void> {
     try {
       channel.nack(message, false, false);
       void this.observe({ kind, deliveryTag: message.fields.deliveryTag, reason });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { BSON, type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, type Document, Timestamp } from 'mongodb';
 import type { GreenfieldMongoObservers, LeanRabbitDeliveryTiming } from '../../src/greenfield';
-import type { RabbitSettlementEvent } from '../../src/rabbitWorker';
+import type { RabbitSettlementEvent } from '../../src/rabbitContracts';
 import type { MongoWire } from './mongoWire';
 
 type Capture = {
@@ -40,12 +40,17 @@ function replySize(reply: Document, fullViews: boolean) {
 }
 
 function commandEvidence(capture: Capture, db: string, writeSeen: boolean, wire?: MongoWire) {
-  const { start: { command, commandName, databaseName, requestId }, end } = capture;
+  const {
+    start: { command, commandName, databaseName, requestId },
+    end
+  } = capture;
   assert(end && 'reply' in end, `Unexpected failure or incomplete command: ${databaseName}.${commandName}`);
   const collection: string = commandName === 'commitTransaction' ? '$cmd' : command[commandName];
   assert.equal(databaseName, collection === '$cmd' ? 'admin' : db);
   const roles: Record<string, number> = {};
-  const role = (name: string) => { roles[name] = (roles[name] ?? 0) + 1; };
+  const role = (name: string) => {
+    roles[name] = (roles[name] ?? 0) + 1;
+  };
   const items = (command.updates ?? command.deletes ?? command.documents ?? []) as Document[];
   markRoles(collection, commandName, command, items, writeSeen, role);
   if (command.startTransaction === true) {
@@ -68,13 +73,21 @@ function commandEvidence(capture: Capture, db: string, writeSeen: boolean, wire?
     assert.equal(exchange.request.kind, commandName);
     wire.exchanges.delete(requestId);
   }
-  const { bytes, retainedRows } = exchange?.reply ? { bytes: exchange.reply.bsonBytes, retainedRows: viewFind ? exchange.reply.rowBytes : 0 }
+  const { bytes, retainedRows } = exchange?.reply
+    ? { bytes: exchange.reply.bsonBytes, retainedRows: viewFind ? exchange.reply.rowBytes : 0 }
     : replySize(end.reply as Document, viewFind);
   return {
-    namespace: `${databaseName}.${collection}`, collection, command: commandName, roles,
+    namespace: `${databaseName}.${collection}`,
+    collection,
+    command: commandName,
+    roles,
     transactional: command.autocommit === false,
-    writeItems: items.length, requestBsonBytes: exchange?.request.bsonBytes ?? BSON.calculateObjectSize(command), replyBsonBytes: bytes,
-    fullViewReadBsonBytes: retainedRows, requestMongoWireBytes: exchange?.request.bytes ?? 0, replyMongoWireBytes: exchange?.reply?.bytes ?? 0
+    writeItems: items.length,
+    requestBsonBytes: exchange?.request.bsonBytes ?? BSON.calculateObjectSize(command),
+    replyBsonBytes: bytes,
+    fullViewReadBsonBytes: retainedRows,
+    requestMongoWireBytes: exchange?.request.bytes ?? 0,
+    replyMongoWireBytes: exchange?.reply?.bytes ?? 0
   };
 }
 
@@ -113,7 +126,9 @@ export class Trace {
   };
 
   readonly mongo: GreenfieldMongoObservers = {
-    started: (start) => { this.commands.set(commandId(start), { start, at: performance.now() }); },
+    started: (start) => {
+      this.commands.set(commandId(start), { start, at: performance.now() });
+    },
     succeeded: (end) => this.finish(end),
     failed: (end) => this.finish(end)
   };
@@ -150,8 +165,10 @@ export class Trace {
       this.ownerSession ??= identity;
       assert.deepEqual(identity, this.ownerSession, 'read/write owner must reuse its explicit session');
       if (this.operationTime && readConcern) {
-        assert(readConcern.afterClusterTime instanceof Timestamp && readConcern.afterClusterTime.greaterThanOrEqual(this.operationTime),
-          `Missing causal floor for ${start.commandName}`);
+        assert(
+          readConcern.afterClusterTime instanceof Timestamp && readConcern.afterClusterTime.greaterThanOrEqual(this.operationTime),
+          `Missing causal floor for ${start.commandName}`
+        );
       }
     } else assert.equal(readConcern.afterClusterTime, undefined);
     if (end && 'reply' in end) {
@@ -165,8 +182,13 @@ export class Trace {
 export type Sample = ReturnType<Trace['sample']>;
 
 export function requireCommands(sample: Sample, expected: readonly string[]) {
-  const actual = sample.commands.map(({ collection, command, roles, writeItems }) =>
-    `${collection}.${command}:${Object.keys(roles).sort().map((key) => `${key}=${roles[key]}`).join(',')}/${writeItems}`);
+  const actual = sample.commands.map(
+    ({ collection, command, roles, writeItems }) =>
+      `${collection}.${command}:${Object.keys(roles)
+        .sort()
+        .map((key) => `${key}=${roles[key]}`)
+        .join(',')}/${writeItems}`
+  );
   assert.deepEqual(actual, expected);
   const snapshot = expected.includes('$cmd.commitTransaction:read-proof=1/0');
   for (const command of sample.commands) {
@@ -178,19 +200,34 @@ export function summary(samples: readonly Sample[]) {
   const durations = samples.map(({ ms }) => ms).sort((a, b) => a - b);
   const quantile = (p: number) => +(durations[Math.ceil(p * durations.length) - 1] ?? 0).toFixed(3);
   const commandOrder = samples[0]?.commands.map(({ namespace, command, roles, writeItems }) => ({ namespace, command, roles, writeItems })) ?? [];
-  const byCommand: Record<string, {
-    commands: number; writeItems: number; requestBsonBytes: number; replyBsonBytes: number;
-    fullViewReadBsonBytes: number; requestMongoWireBytes: number; replyMongoWireBytes: number; roles: Record<string, number>;
-  }> = {};
+  const byCommand: Record<
+    string,
+    {
+      commands: number;
+      writeItems: number;
+      requestBsonBytes: number;
+      replyBsonBytes: number;
+      fullViewReadBsonBytes: number;
+      requestMongoWireBytes: number;
+      replyMongoWireBytes: number;
+      roles: Record<string, number>;
+    }
+  > = {};
   let rabbitBodyBytes = 0;
   for (const sample of samples) {
     rabbitBodyBytes += sample.rabbitBodyBytes;
     for (const evidence of sample.commands) {
       const key = `${evidence.namespace}.${evidence.command}`;
-      const item = byCommand[key] ??= {
-        commands: 0, writeItems: 0, requestBsonBytes: 0, replyBsonBytes: 0, fullViewReadBsonBytes: 0,
-        requestMongoWireBytes: 0, replyMongoWireBytes: 0, roles: {}
-      };
+      const item = (byCommand[key] ??= {
+        commands: 0,
+        writeItems: 0,
+        requestBsonBytes: 0,
+        replyBsonBytes: 0,
+        fullViewReadBsonBytes: 0,
+        requestMongoWireBytes: 0,
+        replyMongoWireBytes: 0,
+        roles: {}
+      });
       item.commands += 1;
       item.writeItems += evidence.writeItems;
       item.requestBsonBytes += evidence.requestBsonBytes;
@@ -202,7 +239,13 @@ export function summary(samples: readonly Sample[]) {
     }
   }
   return {
-    samples: samples.length, p50Ms: quantile(.5), p95Ms: quantile(.95), p99Ms: quantile(.99),
-    rabbitBodyBytes, rabbitAckFrameBytes: 21 * samples.length, commandOrder, byCommand
+    samples: samples.length,
+    p50Ms: quantile(0.5),
+    p95Ms: quantile(0.95),
+    p99Ms: quantile(0.99),
+    rabbitBodyBytes,
+    rabbitAckFrameBytes: 21 * samples.length,
+    commandOrder,
+    byCommand
   };
 }

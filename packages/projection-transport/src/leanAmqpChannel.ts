@@ -1,6 +1,6 @@
 import type { Channel, ConsumeMessage } from 'amqplib';
 import type { LeanProjectionRabbitChannel } from './leanRabbitContracts';
-import type { RabbitDelivery } from './rabbitWorker';
+import type { RabbitDelivery } from './rabbitContracts';
 
 export function adaptLeanRabbitChannel(channel: Channel): LeanProjectionRabbitChannel {
   const originals = new WeakMap<RabbitDelivery, ConsumeMessage>();

@@ -10,7 +10,7 @@ import type {
   LeanProjectionRabbitWorkerOptions
 } from './leanRabbitContracts';
 import { readLeanRecoveryInterval } from './leanRabbitRecovery';
-import type { RabbitDelivery, RabbitSettlementEvent } from './rabbitWorker';
+import type { RabbitDelivery, RabbitSettlementEvent } from './rabbitContracts';
 
 interface Session {
   window?: DirectWindow;
