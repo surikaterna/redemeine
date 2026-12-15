@@ -279,6 +279,38 @@ test('hosted Mongo qualification gates every major on a bounded greenfield smoke
   for (const use of text.matchAll(/uses: ([^\s]+)/g)) assert.match(use[1], /@[a-f0-9]{40}$/);
 });
 
+test('only packed PRs replace workspace tests; manual releases always take the full path', async () => {
+  const { workflow } = await releaseWorkflow();
+  const steps = workflow.jobs.qualify.steps;
+  assert.equal(steps[0].with['fetch-depth'], 2);
+  assert.deepEqual(
+    steps.find((s) => s.id === 'scope'),
+    {
+      name: 'Select workspace test scope',
+      id: 'scope',
+      if: "github.event_name == 'pull_request'",
+      env: { PR_BASE: `\${{ github.event.pull_request.base.sha }}`, PR_HEAD: `\${{ github.event.pull_request.head.sha }}` },
+      run: 'node scripts/release/test-scope.mjs >> "$GITHUB_OUTPUT"'
+    }
+  );
+  for (const run of ['pnpm -r build', 'pnpm run lint && pnpm run typecheck', 'pnpm run test:release:simple']) {
+    assert.deepEqual(
+      steps.find((s) => s.run === run),
+      { run }
+    );
+  }
+  const full = steps.find((s) => s.run === 'pnpm test');
+  assert.equal(full.if, "github.event_name != 'pull_request' || steps.scope.outputs.scope != 'packed'");
+  const packed = steps.find((s) => s.run?.startsWith('pnpm exec turbo run test --continue '));
+  assert.equal(packed.if, "github.event_name == 'pull_request' && steps.scope.outputs.scope == 'packed'");
+  for (const step of [full, packed]) assert.equal(step['continue-on-error'], undefined);
+  const suffixes = ['', '-router-core', '-runtime-core', '-runtime-store-inmemory', '-runtime-store-mongodb', '-transport', '-worker-core'];
+  assert.deepEqual(
+    packed.run.split(' ').slice(6),
+    suffixes.map((suffix) => `--filter=@redemeine/projection${suffix}`)
+  );
+});
+
 test('workflow binds same-run artifact/hash and isolates manual main OIDC after all qualification gates', async () => {
   const { text, workflow: w } = await releaseWorkflow();
   assert.deepEqual(Object.keys(w.jobs).sort(), ['publish', 'qualify', 'version']);
@@ -288,7 +320,12 @@ test('workflow binds same-run artifact/hash and isolates manual main OIDC after 
   for (const job of Object.values(w.jobs)) assert.equal(job.environment, undefined);
   assert.equal(w.jobs.publish.if, "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish == true");
   assert.equal(w.jobs.qualify.if, "github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')");
-  assert.deepEqual(Object.entries(w.jobs).filter(([, job]) => job.permissions?.['id-token'] === 'write').map(([name]) => name), ['publish']);
+  assert.deepEqual(
+    Object.entries(w.jobs)
+      .filter(([, job]) => job.permissions?.['id-token'] === 'write')
+      .map(([name]) => name),
+    ['publish']
+  );
   assert.equal(w.jobs.publish.needs, 'qualify');
   assert.deepEqual(Object.keys(w.on).sort(), ['pull_request', 'push', 'workflow_dispatch']);
   assert.deepEqual(Object.keys(w.on.workflow_dispatch.inputs).sort(), ['approved_versions', 'publish', 'tag']);
@@ -298,7 +335,10 @@ test('workflow binds same-run artifact/hash and isolates manual main OIDC after 
   assert.match(w.on.workflow_dispatch.inputs.publish.description, /false.*qualifies\/uploads only.*true.*registry writes/);
   assert.equal(w.on.workflow_dispatch.inputs.approved_versions.required, true);
   assert.equal(w.on.workflow_dispatch.inputs.tag.default, 'pre');
-  assert.equal(w.concurrency['cancel-in-progress'], false);
+  assert.deepEqual(w.concurrency, {
+    group: `packages-\${{ github.ref }}`,
+    'cancel-in-progress': `\${{ github.event_name == 'pull_request' }}`
+  });
   assert.doesNotMatch(text, /NPM_TOKEN|NODE_AUTH_TOKEN|registry-url|dist-tag|verify-public|promote|Docker|docker|environment:/);
   assert.match(text, /artifact-ids: \$\{\{ needs.qualify.outputs.artifact_id \}\}/);
   assert.match(text, /PLAN_SHA256: \$\{\{ needs.qualify.outputs.plan_sha256 \}\}/);
@@ -310,7 +350,6 @@ test('workflow binds same-run artifact/hash and isolates manual main OIDC after 
   const approveIndex = qualify.findIndex((s) => s.run === 'node scripts/release/simple.mjs approve');
   assert.ok(approveIndex < qualify.findIndex((s) => s.run === 'pnpm -r build'));
   assert.equal(qualify[approveIndex].if, "github.event_name == 'workflow_dispatch'");
-  assert.ok(qualify.some((s) => s.run === 'pnpm run lint && pnpm run typecheck && pnpm test && pnpm run test:release:simple'));
   const pack = qualify.find((s) => s.id === 'pack');
   assert.equal(pack.env.APPROVED_VERSIONS, `\${{ inputs.approved_versions }}`);
   assert.equal(pack.if, "github.event_name == 'workflow_dispatch'");
