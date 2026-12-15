@@ -1,12 +1,16 @@
-import type {
-  ProjectionCandidateSelector,
-  ProjectionEvent,
-  ProjectionHandler,
-  ProjectionSourceCommitSnapshotLink,
-  ProjectionSourceEvent
+import type { ProjectionCandidateSelector, ProjectionHandler } from '@redemeine/projection';
+import type { ProjectionEvent, ProjectionSourceCommitSnapshotLink, ProjectionSourceEvent } from '@redemeine/projection-runtime-core';
+import {
+  isOwnedProjectionJson,
+  JoinTurnBudget,
+  joinMembershipKey,
+  normalizeJoinCandidateResult,
+  resolveEventHandler,
+  selectJoinCandidates
 } from '@redemeine/projection-runtime-core';
-import { JoinTurnBudget, joinMembershipKey, selectJoinCandidates } from '@redemeine/projection-runtime-core';
-import type { ProjectionCommitDefinitionInput as ProjectionCommitDefinition } from './commitCoordinatorContracts';
+import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
+import { sourceEventToProjectionEvent } from './projectionCallbackEvent';
+import { requireSynchronousResult } from './projectionCommitCallbacks';
 
 export interface RoutingLinkState extends ProjectionSourceCommitSnapshotLink {}
 
@@ -27,7 +31,21 @@ export interface SetRoutingEntry<TState> {
 
 export type PreplannedSet<T> = { plan: readonly (SetRoutingEntry<T> | null)[]; ids: readonly string[] } | { error: unknown };
 
-export function preplanSetRouting<TState>(definition: ProjectionCommitDefinition<TState>, events: readonly ProjectionSourceEvent[]): PreplannedSet<TState> {
+const indexedCallbackEvents = new WeakMap<ProjectionSourceEvent, ProjectionEvent>();
+
+function ownedCallbackEvent(source: ProjectionSourceEvent): ProjectionEvent {
+  const cached = indexedCallbackEvents.get(source);
+  if (cached) return cached;
+  if (!isOwnedProjectionJson(source)) throw new Error('Indexed join initialization requires an owned source event.');
+  const event = Object.freeze(sourceEventToProjectionEvent(source));
+  indexedCallbackEvents.set(source, event);
+  return event;
+}
+
+export function preplanSetRouting<TState>(
+  definition: ProjectionCommitDefinitionInput<TState>,
+  events: readonly ProjectionSourceEvent[]
+): PreplannedSet<TState> {
   try {
     const plan = planSetRouting(definition, events);
     return { plan, ids: [...new Set(plan.flatMap((entry) => entry?.initialTargets ?? []))] };
@@ -37,44 +55,32 @@ export function preplanSetRouting<TState>(definition: ProjectionCommitDefinition
   }
 }
 
-export function planSetRouting<TState>(definition: ProjectionCommitDefinition<TState>, events: readonly ProjectionSourceEvent[]):
-  readonly (SetRoutingEntry<TState> | null)[] {
+export function planSetRouting<TState>(
+  definition: ProjectionCommitDefinitionInput<TState>,
+  events: readonly ProjectionSourceEvent[]
+): readonly (SetRoutingEntry<TState> | null)[] {
   const budget = new JoinTurnBudget();
   const rawSelectorBudget = new JoinTurnBudget();
-  return events.map((source) => {
-    const event = sourceEventToProjectionEvent(source);
+  const seeded = Boolean(definition.joinInitializers?.length);
+  return Array.from({ length: events.length }, (_, index) => {
+    const source = events[index]!;
+    const event = seeded ? ownedCallbackEvent(source) : sourceEventToProjectionEvent(source);
     const match = findHandler(definition, event);
     if (!match) return null;
+    const { selector } = match;
     const joined = event.aggregateType !== definition.fromStream.aggregate.aggregateType;
-    const initialTargets = joined ? selectJoinCandidates(event, match.selector, rawSelectorBudget) : identityTargets(definition, event);
+    const initialTargets = !joined
+      ? identityTargets(definition, event)
+      : seeded
+        ? normalizeJoinCandidateResult(selector?.(event), rawSelectorBudget)
+        : selectJoinCandidates(event, selector, rawSelectorBudget);
     for (const id of initialTargets) budget.add(id);
-    return { event, handler: match.handler, initialTargets,
-      ...(joined ? { membershipKey: joinMembershipKey(event.aggregateType, event.aggregateId) } : {}) };
+    return { event, handler: match.handler, initialTargets, ...(joined ? { membershipKey: joinMembershipKey(event.aggregateType, event.aggregateId) } : {}) };
   });
 }
 
-export function sourceEventToProjectionEvent(event: ProjectionSourceEvent): ProjectionEvent {
-  return {
-    aggregateType: event.aggregateType,
-    aggregateId: event.aggregateId,
-    type: event.type,
-    payload: event.payload,
-    sequence: event.streamVersion,
-    timestamp: event.timestamp,
-    ...(event.metadata ? { metadata: event.metadata } : {})
-  };
-}
-
-export function handlerCandidates(type: string, aggregateType: string): readonly string[] {
-  const keys = new Set([type]);
-  const prefix = `${aggregateType}.`;
-  if (type.startsWith(prefix)) keys.add(type.slice(prefix.length).replace(/\.event$/, ''));
-  if (type.endsWith('.event')) keys.add(type.slice(0, -'.event'.length));
-  return [...keys];
-}
-
 function findHandler<TState>(
-  definition: ProjectionCommitDefinition<TState>,
+  definition: ProjectionCommitDefinitionInput<TState>,
   event: ProjectionEvent
 ): { handler: ProjectionHandler<TState>; selector?: ProjectionCandidateSelector | undefined } | null {
   const streams: readonly {
@@ -84,16 +90,15 @@ function findHandler<TState>(
   }[] = [definition.fromStream, ...(definition.joinStreams ?? []), ...(definition.reverseSubscribeStreams ?? [])];
   const stream = streams.find((candidate) => candidate.aggregate.aggregateType === event.aggregateType);
   if (!stream) return null;
-  for (const key of handlerCandidates(event.type, event.aggregateType)) {
-    const handler = Object.hasOwn(stream.handlers, key) ? stream.handlers[key] : undefined;
-    if (handler) return { handler, ...(stream.candidateSelectors && Object.hasOwn(stream.candidateSelectors, key)
-      ? { selector: stream.candidateSelectors[key] } : {}) };
-  }
-  return null;
+  const match = resolveEventHandler(stream.handlers, event.type, event.aggregateType);
+  if (!match) return null;
+  const { key, handler } = match;
+  const selectors = stream.candidateSelectors;
+  return { handler, ...(selectors && Object.hasOwn(selectors, key) ? { selector: selectors[key] } : {}) };
 }
 
 export function routeEvent<TState>(
-  definition: ProjectionCommitDefinition<TState>,
+  definition: ProjectionCommitDefinitionInput<TState>,
   sourceEvent: ProjectionSourceEvent,
   links: ReadonlyMap<string, RoutingLinkState>
 ): RoutedEvent<TState> | null {
@@ -111,21 +116,22 @@ export function routeEvent<TState>(
   return { event, handler, targetIds: [...new Set(targetIds)].sort() };
 }
 
-function identityTargets<TState>(definition: ProjectionCommitDefinition<TState>, event: ProjectionEvent): readonly string[] {
+function identityTargets<TState>(definition: ProjectionCommitDefinitionInput<TState>, event: ProjectionEvent): readonly string[] {
   const identity = definition.identity(event);
+  requireSynchronousResult(identity, 'identity');
   return typeof identity === 'string' ? [identity] : identity;
 }
 
 export function routingLinkRequests<TState>(
-  definition: ProjectionCommitDefinition<TState>,
+  definition: ProjectionCommitDefinitionInput<TState>,
   events: readonly ProjectionSourceEvent[]
 ): readonly { aggregateType: string; aggregateId: string }[] {
   const fromType = definition.fromStream.aggregate.aggregateType;
   const keys = new Map<string, { aggregateType: string; aggregateId: string }>();
-  for (const event of events) {
+  for (let index = 0; index < events.length; index++) {
+    const event = events[index]!;
     if (event.aggregateType === fromType || !findHandler(definition, sourceEventToProjectionEvent(event))) continue;
-    const key = definition.joinMembership ? joinMembershipKey(event.aggregateType, event.aggregateId)
-      : `${event.aggregateType}\u0000${event.aggregateId}`;
+    const key = definition.joinMembership ? joinMembershipKey(event.aggregateType, event.aggregateId) : `${event.aggregateType}\u0000${event.aggregateId}`;
     keys.set(key, { aggregateType: event.aggregateType, aggregateId: event.aggregateId });
   }
   return [...keys.values()];

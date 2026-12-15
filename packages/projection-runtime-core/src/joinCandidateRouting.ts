@@ -1,4 +1,4 @@
-import type { ProjectionCandidateSelector } from './createProjection';
+import type { ProjectionCandidateSelector } from '@redemeine/projection';
 import type { ProjectionEvent } from './types';
 import { JoinTurnBudget, MAX_JOIN_TARGETS, ProjectionJoinMembershipValidationError, validateJoinTargetSet } from './contracts/joinMembership';
 

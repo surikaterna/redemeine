@@ -18,3 +18,14 @@ test('runtime identity binds history enabling and its logical target collection'
   expect(normalize('orders')[0]).toMatchObject({ projectionChanges: 'orders' });
   expect(new Set([normalize(), normalize('orders'), normalize('other')].map(projectionRuntimeConfigurationDigest)).size).toBe(3);
 });
+
+test('raw indexed reverse streams contribute independently to the runtime identity', () => {
+  const [entry] = stackDefinitions();
+  const reverse = { aggregate: { aggregateType: 'Other' }, handlers: { Changed() {} } };
+  const withReverse = normalizeProjectionRegistryDefinitions([
+    { ...entry!, definition: { ...entry!.definition, reverseSubscribeStreams: [reverse] } }
+  ], [{}]);
+  expect(withReverse[0]?.reverseSubscriptions).toMatchObject([{ aggregateType: 'Other', handlerKeys: ['Changed'] }]);
+  const withoutReverse = normalizeProjectionRegistryDefinitions([entry!], [{}]);
+  expect(projectionRuntimeConfigurationDigest(withReverse)).not.toBe(projectionRuntimeConfigurationDigest(withoutReverse));
+});

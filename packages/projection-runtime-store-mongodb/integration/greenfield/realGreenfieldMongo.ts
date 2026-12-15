@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
-import { capacityCases } from './capacity';
+import { capacityCases, membershipCapacity } from './capacity';
 import { bulkStatementBoundary, retainedFieldsBoundary } from './capacityBoundaries';
 import { directCases } from './direct';
 import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
@@ -30,6 +30,7 @@ try {
   for (const [placement, history] of placements) {
     await directCases(monitored, database('direct'), placement, history);
     await capacityCases(monitored, database('capacity'), placement, history);
+    await membershipCapacity(monitored, database('membership_capacity'), placement, history);
     await sailingCases(monitored, database('sailing'), placement, history, false);
     await sailingCases(monitored, database('changed'), placement, history, true);
     await bindingCases(monitored, database('binding'), placement, history);

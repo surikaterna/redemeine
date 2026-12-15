@@ -32,8 +32,10 @@ docker run --detach --name "$MONGO" --network host "$MONGO_IMAGE" bash -ec '
   done
   exec tail -f /dev/null
 ' -- "$MONGO_PORT" >/dev/null
+rabbit_limits=''
+if [[ "${GREENFIELD_DIRECT_WINDOW:-0}" == 1 ]]; then rabbit_limits=' max_message_size 65536'; fi
 docker run --detach --name "$RABBIT" --publish "127.0.0.1:$RABBIT_PORT:5672" \
-  -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2' rabbitmq:4.1.4-alpine >/dev/null
+  -e "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 -rabbit quorum_relaxed_checks_on_redeclaration false$rabbit_limits" rabbitmq:4.1.4-alpine >/dev/null
 
 for i in $(seq 1 60); do
   if docker exec "$MONGO" mongosh --port "$((MONGO_PORT + 2))" --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1 \
@@ -41,6 +43,12 @@ for i in $(seq 1 60); do
   if [[ "$i" == 60 ]]; then echo 'Real stack failed to start' >&2; exit 1; fi
   sleep 1
 done
+rabbitctl=(docker exec --user rabbitmq "$RABBIT" rabbitmqctl --quiet)
+"${rabbitctl[@]}" await_startup --timeout 45
+bash ../../scripts/check-greenfield-rabbit-provisioning.sh "${rabbitctl[@]}"
+if [[ -n "$rabbit_limits" ]]; then
+  [[ $("${rabbitctl[@]}" eval 'application:get_env(rabbit, max_message_size).') == '{ok,65536}' ]]
+fi
 docker exec "$MONGO" mongosh --port "$MONGO_PORT" --quiet --eval \
   "rs.initiate({_id:'greenfield',members:[
     {_id:0,host:'127.0.0.1:${MONGO_PORT}'},
@@ -54,5 +62,11 @@ REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION" GREENFIELD_TEST_DIRECTORY="$WO
 GREENFIELD_MEASURED="${GREENFIELD_MEASURED:-100}" GREENFIELD_RECEIPT="$RECEIPT" GREENFIELD_REVISION="$(git rev-parse HEAD)" GREENFIELD_STRACE="$STRACE" \
 GREENFIELD_DIRTY="$(if [[ -n "$(git status --porcelain)" ]]; then printf true; else printf false; fi)" \
   timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/greenfield/realGreenfieldStack.ts
+if [[ "${GREENFIELD_PACKED:-0}" == 1 ]]; then
+  pnpm --dir ../.. exec turbo run build --filter=@redemeine/projection...
+  REDEMEINE_MONGO_URI="mongodb://127.0.0.1:$MONGO_PORT,127.0.0.1:$((MONGO_PORT+1)),127.0.0.1:$((MONGO_PORT+2))/?replicaSet=greenfield" \
+  REDEMEINE_RABBIT_URI="amqp://guest:guest@127.0.0.1:$RABBIT_PORT" \
+    pnpm --dir ../.. run check:projection-contract-consumer
+fi
 printf 'Greenfield receipt: %s\n' "$RECEIPT"
 sha256sum "$RECEIPT"

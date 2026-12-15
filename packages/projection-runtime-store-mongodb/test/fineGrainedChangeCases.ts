@@ -1,6 +1,10 @@
+import { createProjection } from '@redemeine/projection';
 import {
-  createProjection, replayProjectionChangeTransition,
-  type ProjectionChangeTransition, type ProjectionJsonValue, type ProjectionSourceCommit, type ProjectionSourceCommitSnapshot,
+  replayProjectionChangeTransition,
+  type ProjectionChangeTransition,
+  type ProjectionJsonValue,
+  type ProjectionSourceCommit,
+  type ProjectionSourceCommitSnapshot,
   type ProjectionStoreCommitAtomicManyRequest
 } from '@redemeine/projection-runtime-core';
 import { reduceProjectionSourceCommit } from '../../projection-worker-core/src/projectionCommitReducer';

@@ -42,8 +42,11 @@ The adapter does not spill or evict data, and does not treat arbitrary errors af
 sent write or commit as proof of nonapplication.
 
 One exclusive owner must serialize Rabbit deliveries, recovery, administration and
-shutdown. Keep the same store and session while it owns the namespaces; the causal
-session orders later majority/snapshot reads after the owner's acknowledged writes.
+shutdown. Keep the same store and causal sessions while it owns the namespaces.
+At definition width two, only a physically independent direct definition may
+overlap a joined turn. Neither sibling may use seed readers. Each context advances
+its own session to the greatest completed owner operation time on entry, and
+publishes its time on exit. Neither touches the other context's active session.
 `resolvePendingCommit()` can retry only the original transaction commit when the
 session survives; `committed` is durable resolution and `idle` is not evidence about
 a prior owner. The driver's bounded retryable
@@ -58,7 +61,7 @@ another owner. Neither a new store nor broker redelivery provides that evidence.
 The ordinary constructor retains snapshot transactions for multi-command reads.
 `MongoGreenfieldProjectionStore.forExclusiveSerializedOwner` is the hosted composition's
 explicit contract, not a tuning option: the caller must exclude all side writers for the
-namespace set and serialize whole turns, recovery and handoffs, including awaiting
+namespace set and serialize conflicting turns, recovery and handoffs, including awaiting
 any membership callback reads. The factory requires a named replica set with member
 discovery (set `replicaSet` on the client; do not enable `directConnection` or
 `loadBalanced`). With `directConnection=true`, the Node driver sends `primaryPreferred`
@@ -70,7 +73,9 @@ new store epoch uses a bounded primary linearizable `_id` read on a reserved eng
 to seed the owner's causal operation time. The barrier is not used as engine data,
 does not create collections and is not run at startup. Joined routing, views, own
 cursors, dynamic membership reads, and presence checks then use sequential primary
-majority reads on the same causal owner session. Without interleaving namespace
+majority reads on the turn's own causal session. The epoch floor is shared by
+both contexts and applied by whichever performs a joined observation, including
+fresh observations after detached seed reads. Without interleaving namespace
 writes and with a causal floor after prior owner writes, these reads give a coherent
 decision without a read transaction. No data read, including the barrier, can resolve
 a pending mutation. The write transaction and direct-only command paths are unchanged.
@@ -121,6 +126,11 @@ These are store/dispatch gates, not Rabbit-to-ACK latency or throughput measurem
 Commit-native projection writes require a transaction-capable MongoDB replica set or sharded deployment. Call
 `initializeProjectionSourceCommitStore()` during startup. Initialization creates and verifies the unique, non-TTL
 own-record progress index and proves that snapshot/majority transactions are available; startup fails closed otherwise.
+
+For set-v1 use `createMongoJoinedSourceCommitStore({ scope, ...resources })` instead. Await the returned `initialize()`
+before admitting work and pass only its `store` to the coordinator. The closed port accepts only scoped snapshots and
+witnessed definition turns; it has no legacy save, delete, cursor, or batch methods. Start from dedicated empty namespaces
+and apply complete source commits, not imported view rows. See [native join membership sets](../../docs/projection-join-memberships.md).
 
 ## Source progress strategies
 

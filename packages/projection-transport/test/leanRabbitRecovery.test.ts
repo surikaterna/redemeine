@@ -137,7 +137,7 @@ describe('exceptional recovery', () => {
     expect(worker.paused?.kind).toBe('recovery');
   });
 
-  it('dispatches validated data snapshots independent of reader state and other commits', async () => {
+  it('dispatches immutable transferred snapshots even when the provider shares payload aliases across commits', async () => {
     const { worker, process, readCompleteRange } = recoveryFixture();
     const result = complete();
     const shared = { count: 1 };
@@ -146,15 +146,18 @@ describe('exceptional recovery', () => {
     second.events[0].payload = shared;
     readCompleteRange.mockResolvedValueOnce(result);
     process.mockImplementationOnce(async (commit) => {
-      expect(commit.events[0].payload).not.toBe(shared);
-      commit.events[0].payload.count = 5;
-      shared.count = 10;
-      second.streamId = OTHER_SOURCE;
+      expect(commit).toBe(result.commits[0]!.commit);
+      expect(commit.events[0].payload).toBe(shared);
+      expect(Reflect.set(commit.events[0].payload, 'count', 5)).toBe(false);
+      expect(Reflect.set(shared, 'count', 10)).toBe(false);
+      expect(Reflect.set(second, 'streamId', OTHER_SOURCE)).toBe(false);
       return COMPLETED;
     });
     await worker.resume(confirmed);
     await worker.recover(request);
     expect(process).toHaveBeenCalledTimes(3);
+    expect(process.mock.calls[1]?.[0]).toBe(second);
+    expect(second.events[0].payload).toBe(shared);
     expect(process).toHaveBeenNthCalledWith(2, {
       ...normalized(1), events: [{ ...normalized(1).events[0], payload: { count: 1 } }]
     });

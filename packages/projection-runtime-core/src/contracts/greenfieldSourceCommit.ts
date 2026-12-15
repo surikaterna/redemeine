@@ -1,4 +1,4 @@
-import { captureProjectionJson } from './captureProjectionJson';
+import { captureProjectionJson, isOwnedProjectionJson } from './captureProjectionJson';
 import { isProjectionGreenfieldIdentifier, isProjectionGreenfieldSequence } from './greenfieldCommitStore';
 import { type ProjectionSourceCommit, type ProjectionSourceCommitValidationResult, validateCapturedProjectionSourceCommit } from './sourceCommit';
 
@@ -11,7 +11,8 @@ function isCapturedCommit(input: unknown): input is ProjectionSourceCommit {
 function validateIdentities(commit: ProjectionSourceCommit): readonly string[] {
   const issues: string[] = [];
   const eventIds = new Set<string>();
-  for (const [index, event] of commit.events.entries()) {
+  for (let index = 0; index < commit.events.length; index++) {
+    const event = commit.events[index]!;
     if (eventIds.has(event.eventId)) issues.push(`events[${index}].eventId (duplicate)`);
     eventIds.add(event.eventId);
     for (const key of ['aggregateType', 'aggregateId', 'type'] as const) {
@@ -24,12 +25,13 @@ function validateIdentities(commit: ProjectionSourceCommit): readonly string[] {
 
 /**
  * Capture and validate the normalized envelope, returning detached data with all envelope
- * fields immutable. Pass `value` to dispatch to reuse that exact proof without another copy.
+ * fields immutable, or reusing a graph already certified at an ownership boundary.
+ * Pass `value` to dispatch to reuse that exact proof without another copy.
  * Rabbit wire/partition/message identity checks stay at admission.
  */
 export function validateProjectionGreenfieldSourceCommit(input: unknown): ProjectionSourceCommitValidationResult {
   if (isCapturedCommit(input)) return { valid: true, value: input };
-  const snapshot = captureProjectionJson(input);
+  const snapshot = isOwnedProjectionJson(input) ? input : captureProjectionJson(input);
   if (snapshot === undefined) return { valid: false, issues: ['commit must be plain JSON data'] };
   const validated = validateCapturedProjectionSourceCommit(snapshot);
   if (!validated.valid) return validated;

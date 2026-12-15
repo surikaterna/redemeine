@@ -1,34 +1,32 @@
-import {
-  type ProjectionGreenfieldCommitPlan, type ProjectionGreenfieldCommitStore, type ProjectionGreenfieldSnapshot,
-  ProjectionGreenfieldSnapshotError, type ProjectionGreenfieldSnapshotRequest, type ProjectionGreenfieldWriteOutcome
+import type {
+  ProjectionGreenfieldCommitPlan,
+  ProjectionGreenfieldCommitStore,
+  ProjectionGreenfieldSnapshot,
+  ProjectionGreenfieldSnapshotRequest
 } from '@redemeine/projection-runtime-core';
-import type { ClientSession, FindOptions } from 'mongodb';
+import type { MongoClient } from 'mongodb';
 import { JoinedCausalEpoch } from './greenfield/causalEpoch';
-import { type MongoGreenfieldProjectionStoreOptions, type Namespaces, registerNamespaces } from './greenfield/namespaces';
-import { SnapshotRead } from './greenfield/snapshot';
-import { type Acknowledgement, acknowledgeTransaction, majority, message, rejectedBody, stageTransaction, type Unresolved, VersionConflict } from './greenfield/transactions';
-import { ViewCapacityProofs } from './greenfield/viewCapacity';
-import { prepareWrites, writeTransaction } from './greenfield/writes';
+import { ExecutionContext, type ExecutionOwner, type MongoGreenfieldCommitResolution } from './greenfield/context';
+import { type MongoGreenfieldProjectionStoreOptions, registerNamespaces } from './greenfield/namespaces';
 
-export type MongoGreenfieldCommitResolution = Acknowledgement | { readonly status: 'idle' };
+export type { MongoGreenfieldCommitResolution };
 
-/**
- * One instance under the exclusive engine owner, with no side writers. The host must preserve
- * fail-stop across client/process loss; constructing a new store does not resolve an old write.
- */
+type ExecutionScope = Pick<ProjectionGreenfieldSnapshotRequest, 'projectionName' | 'projectionGeneration' | 'progressPlacement'>;
+
+/** One owner, up to two exclusive causal sessions. Client/process loss must remain fail-stop. */
 export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommitStore {
+  readonly joinSeedCapability = 'atomic-v1';
   private readonly namespace: ReturnType<typeof registerNamespaces>;
-  private readonly session: ClientSession;
+  private readonly client: MongoClient;
   private readonly timeoutMS: number;
-  private readonly capacity = new ViewCapacityProofs();
-  private joinedEpoch?: JoinedCausalEpoch;
-  private active = false;
+  private readonly primary: ExecutionContext;
+  private secondary?: ExecutionContext;
+  private readonly owner: ExecutionOwner = { failure: () => this.primary.pending?.failure ?? this.secondary?.pending?.failure };
   private closed = false;
-  private pending?: { kind: 'update' | 'commit'; failure: Unresolved };
 
   /**
-   * Only for a host that excludes other writers and serializes whole turns (read,
-   * callback, write, and recovery) for the lifetime of the owner, including handoff.
+   * Only for a host that excludes other writers and serializes conflicting turns
+   * through recovery and handoff. Only a disjoint direct sibling may overlap a join.
    * Use the ordinary constructor for multi-command snapshot isolation.
    */
   static forExclusiveSerializedOwner(options: MongoGreenfieldProjectionStoreOptions): MongoGreenfieldProjectionStore {
@@ -39,7 +37,7 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
       throw new Error('Greenfield Mongo requires replica-set discovery: specify replicaSet without directConnection=true or loadBalanced=true.');
     }
     const store = new MongoGreenfieldProjectionStore(options);
-    store.joinedEpoch = new JoinedCausalEpoch(options.client.db(options.database));
+    store.owner.joinedEpoch = new JoinedCausalEpoch(options.client.db(options.database));
     return store;
   }
 
@@ -49,130 +47,91 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
     this.timeoutMS = options.timeoutMS ?? 5000;
     if (!Number.isSafeInteger(this.timeoutMS) || this.timeoutMS <= 0) throw new Error('Invalid greenfield Mongo timeout.');
     this.namespace = registerNamespaces(options.client.db(options.database), options);
-    // Carry causal time from confirmed writes into later majority/snapshot reads without a probe.
-    this.session = options.client.startSession({ causalConsistency: true });
+    this.client = options.client;
+    this.primary = this.context();
   }
 
-  async loadProjectionSourceCommitSnapshot<T>(request: ProjectionGreenfieldSnapshotRequest,
-    callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>): Promise<T> {
-    if (this.pending) throw new ProjectionGreenfieldSnapshotError(this.pending.failure.reason);
-    this.enter();
-    try {
-      const ns = this.namespace(request);
-      if (ns.directOnly && request.routedMemberships.length) throw new ProjectionGreenfieldSnapshotError('Joined route in direct-only Mongo scope.');
-      if (request.progressPlacement !== 'in_document' && request.progressPlacement !== 'own_record') {
-        throw new ProjectionGreenfieldSnapshotError('Unknown greenfield Mongo progress placement.');
+  private context() {
+    return new ExecutionContext(this.client.startSession({ causalConsistency: true }), this.timeoutMS, this.namespace, this.owner);
+  }
+
+  /** Views are exclusive at registration. Even disjoint keys can race implicit collection creation. */
+  independentContext(left: ExecutionScope, right: ExecutionScope): ProjectionGreenfieldCommitStore | undefined {
+    const a = this.namespace(left);
+    const b = this.namespace(right);
+    if (a === b || (a.changes && a.changes.collectionName === b.changes?.collectionName)) return undefined;
+    const usesEngine = !a.directOnly || left.progressPlacement !== 'in_document';
+    if (usesEngine && (!b.directOnly || right.progressPlacement !== 'in_document')) return undefined;
+    return this.sibling();
+  }
+
+  /** Offline qualification only. The owner must prohibit DDL and reserve disjoint
+   * source and target IDs for the entire turn, including retries, on both sessions. */
+  async existingDirectContext(scopes: readonly ExecutionScope[]): Promise<ProjectionGreenfieldCommitStore | undefined> {
+    this.drained();
+    if (!scopes.length || this.owner.failure()) return undefined;
+    for (const scope of scopes) {
+      const { views, directOnly, changes } = this.namespace(scope);
+      if (!directOnly || changes || scope.progressPlacement !== 'in_document') return undefined;
+      const options = { timeoutMS: this.timeoutMS, readPreference: 'primary' as const };
+      // Cold collections, non-binary equality, capped collections and cross-key
+      // constraints cannot be proven independent by document IDs alone.
+      try {
+        if (Object.keys(await views.options(options)).length) return undefined;
+        const indexes = await views.indexes(options);
+        if (indexes.length !== 1 || indexes[0]?.name !== '_id_') return undefined;
+      } catch {
+        return undefined;
       }
-      return await this.read(ns, request, callback);
-    } finally {
-      this.active = false;
     }
+    return this.sibling();
   }
 
-  async commitProjectionSourceCommit(plan: ProjectionGreenfieldCommitPlan): Promise<ProjectionGreenfieldWriteOutcome> {
-    if (this.pending) return { ...this.pending.failure };
-    this.enter();
-    try {
-      return await this.write(plan);
-    } finally {
-      this.active = false;
-    }
-  }
-
-  /**
-   * Retry only the original transaction commit, if its session is still available.
-   * A direct update's retry identity is only available to the driver during updateOne; after
-   * exhaustion this store cannot resolve it. A new plan/client/read is not resolution.
-   */
-  async resolvePendingCommit(): Promise<MongoGreenfieldCommitResolution> {
-    this.enter();
-    try {
-      if (!this.pending) return { status: 'idle' };
-      if (this.pending.kind === 'update') return { ...this.pending.failure };
-      const outcome = await acknowledgeTransaction(this.session, this.timeoutMS);
-      if (outcome.status === 'committed') delete this.pending;
-      return outcome;
-    } finally {
-      this.active = false;
-    }
-  }
-
-  /** End the session only at host shutdown after admission closes and certainty is established. */
-  async close(): Promise<void> {
-    if (this.pending) throw new Error('Cannot close a greenfield Mongo store with an unresolved mutation.');
-    this.enter();
-    this.closed = true;
-    await this.session.endSession();
-  }
-
-  private enter(): void {
-    if (this.active || this.closed) throw new Error('Greenfield Mongo store is busy or closed.');
-    this.active = true;
-  }
-
-  private async read<T>(ns: Namespaces, request: ProjectionGreenfieldSnapshotRequest,
-    callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>): Promise<T> {
-    const directPoint = ns.directOnly && request.progressPlacement === 'in_document' && request.targetDocumentIds.length <= 1;
-    const epoch = ns.directOnly ? undefined : this.joinedEpoch;
-    if (epoch) await epoch.establish(this.session, ns.engine.collectionName, this.timeoutMS);
-    const majorityRead = directPoint || epoch !== undefined;
-    const options: FindOptions = {
-      session: this.session, timeoutMS: this.timeoutMS, readPreference: 'primary',
-      ...(majorityRead && { readConcern: { level: 'majority' } })
+  private sibling(): ProjectionGreenfieldCommitStore {
+    if (this.closed || this.owner.failure()) throw new Error('Greenfield Mongo owner is closed or unresolved.');
+    const context = (this.secondary ??= this.context());
+    return {
+      joinSeedCapability: context.joinSeedCapability,
+      loadProjectionSourceCommitSnapshot: context.loadProjectionSourceCommitSnapshot.bind(context),
+      commitProjectionSourceCommit: context.commitProjectionSourceCommit.bind(context)
     };
-    const read = new SnapshotRead(ns, request, options);
-    const result = majorityRead ? await read.run(callback) : await this.readAtSnapshot(() => read.run(callback));
-    this.capacity.confirm(read.observed);
-    return result;
   }
 
-  private async readAtSnapshot<T>(body: () => Promise<T>): Promise<T> {
-    const result = await stageTransaction(this.session, this.timeoutMS, body);
-    const outcome = await acknowledgeTransaction(this.session, this.timeoutMS);
-    // This transaction was read-only; a failed commit proof cannot publish any engine mutations.
-    if (outcome.status !== 'committed') throw new Error(outcome.reason);
-    return result;
+  /** Synchronous admission fence, also covering a sibling still draining. */
+  get unresolved() {
+    const failure = this.owner.failure();
+    return failure && { ...failure };
   }
 
-  private async write(plan: ProjectionGreenfieldCommitPlan): Promise<ProjectionGreenfieldWriteOutcome> {
-    let ns: Namespaces;
-    let writes: ReturnType<typeof prepareWrites>;
-    try {
-      ns = this.namespace(plan);
-      writes = prepareWrites(ns, plan, this.capacity);
-    } catch (error) {
-      return { status: error instanceof VersionConflict ? 'retryable' : 'terminal', reason: message(error, 'Invalid greenfield Mongo commit plan.') };
-    }
-    if (writes.direct) return this.updateOne(ns.views, writes.updates[0]!);
-    try {
-      await stageTransaction(this.session, this.timeoutMS, () => writeTransaction(ns, plan, writes, this.session, this.timeoutMS));
-    } catch (error) {
-      return rejectedBody(error);
-    }
-    const outcome = await acknowledgeTransaction(this.session, this.timeoutMS);
-    if (outcome.status !== 'committed') {
-      this.pending = { kind: 'commit', failure: { ...outcome } };
-    }
-    return outcome;
+  loadProjectionSourceCommitSnapshot<T>(request: ProjectionGreenfieldSnapshotRequest, callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>) {
+    return this.primary.loadProjectionSourceCommitSnapshot(request, callback);
   }
 
-  private async updateOne(views: Namespaces['views'], prepared: ReturnType<typeof prepareWrites>['updates'][number]) {
-    const { filter, update, ...options } = prepared.updateOne;
-    try {
-      const result = await views.updateOne(filter, update, {
-        ...options, session: this.session, readPreference: 'primary', writeConcern: majority, timeoutMS: this.timeoutMS
-      });
-      if (result.acknowledged && result.upsertedCount === 0) {
-        if (result.matchedCount === 1) return { status: 'committed' } as const;
-        if (result.matchedCount === 0) return { status: 'retryable', reason: 'Greenfield Mongo view version conflict.' } as const;
-      }
-      throw new Error('Greenfield Mongo update did not return a definitive match result.');
-    } catch (error) {
-      // The driver can retry this statement with its original identity. A new updateOne call
-      // would allocate another txnNumber and is not a resolution attempt.
-      const failure: Unresolved = { status: 'unresolved', reason: message(error, 'Greenfield Mongo update could not be resolved.') };
-      this.pending = { kind: 'update', failure: { ...failure } };
-      return failure;
-    }
+  commitProjectionSourceCommit(plan: ProjectionGreenfieldCommitPlan) {
+    return this.primary.commitProjectionSourceCommit(plan);
+  }
+
+  private drained() {
+    const contexts = this.secondary ? [this.primary, this.secondary] : [this.primary];
+    if (this.closed || contexts.some((context) => context.active)) throw new Error('Greenfield Mongo store is busy or closed.');
+    return contexts;
+  }
+
+  /** Resolve every original transaction even if another remains uncertain. Never reissue a direct update. */
+  async resolvePendingCommit(): Promise<MongoGreenfieldCommitResolution> {
+    const pending = this.drained().filter((context) => context.pending);
+    if (!pending.length) return { status: 'idle' };
+    const results = await Promise.allSettled(pending.map((context) => context.resolvePendingCommit()));
+    const rejected = results.find((result) => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
+    const failure = this.owner.failure();
+    return failure ? { ...failure } : { status: 'committed' };
+  }
+
+  async close() {
+    const contexts = this.drained();
+    if (this.owner.failure()) throw new Error('Cannot close a greenfield Mongo store with an unresolved mutation.');
+    this.closed = true;
+    await Promise.all(contexts.map((context) => context.close()));
   }
 }

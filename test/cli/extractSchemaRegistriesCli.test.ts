@@ -7,12 +7,17 @@ import { readSchemaRegistryManifest } from '../../src/cli/schemaRegistryManifest
 const root = resolve(__dirname, '../..');
 const fixtures = join(root, 'test/cli/fixtures/registries');
 let directory: string;
-beforeAll(() => { directory = mkdtempSync(join(tmpdir(), 'registries-cli-')); });
+beforeAll(() => {
+  directory = mkdtempSync(join(tmpdir(), 'registries-cli-'));
+});
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
 function cli(args: string[], cwd = root) {
-  return spawnSync(process.execPath, [join(root, 'node_modules/tsx/dist/cli.mjs'), join(root, 'bin/redemeine.ts'),
-    'extract-schema-registries', ...args], { cwd, encoding: 'utf8', timeout: 60000 });
+  return spawnSync(process.execPath, [join(root, 'node_modules/tsx/dist/cli.mjs'), join(root, 'bin/redemeine.ts'), 'extract-schema-registries', ...args], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 60000
+  });
 }
 
 test('first flag works, alternate cwd resolves manifest inputs but out against cwd, without preflight/source evaluation', () => {
@@ -26,16 +31,20 @@ test('first flag works, alternate cwd resolves manifest inputs but out against c
   expect(readFileSync(out, 'utf8')).toBe(readFileSync(join(directory, 'schemas.ts'), 'utf8'));
 });
 
-test.each([
-  [], ['--out', 'ignored.ts'],
-  ['--manifest', '--out', 'ignored.ts'], ['--manifest', join(fixtures, 'manifest.json'), '--tsconfig', 'bad'],
-  ['--manifest', join(fixtures, 'manifest.json'), '--entry', 'bad'],
-  ['--manifest', join(fixtures, 'manifest.json'), '--unknown'],
-  ['--manifest', join(fixtures, 'manifest.json'), '--__proto__', 'ignored'],
-  ['--manifest', join(fixtures, 'manifest.json'), '--constructor', 'ignored'],
-  ['--manifest', join(fixtures, 'manifest.json'), '-x'],
-  ['--manifest', join(fixtures, 'manifest.json'), '--manifest', 'bad'],
-].map((args) => [args]))('rejects missing/unknown/duplicate/positional CLI options %j', (args) => {
+test.each(
+  [
+    [],
+    ['--out', 'ignored.ts'],
+    ['--manifest', '--out', 'ignored.ts'],
+    ['--manifest', join(fixtures, 'manifest.json'), '--tsconfig', 'bad'],
+    ['--manifest', join(fixtures, 'manifest.json'), '--entry', 'bad'],
+    ['--manifest', join(fixtures, 'manifest.json'), '--unknown'],
+    ['--manifest', join(fixtures, 'manifest.json'), '--__proto__', 'ignored'],
+    ['--manifest', join(fixtures, 'manifest.json'), '--constructor', 'ignored'],
+    ['--manifest', join(fixtures, 'manifest.json'), '-x'],
+    ['--manifest', join(fixtures, 'manifest.json'), '--manifest', 'bad']
+  ].map((args) => [args])
+)('rejects missing/unknown/duplicate/positional CLI options %j', (args) => {
   const out = join(directory, 'invalid.ts');
   writeFileSync(out, 'sentinel');
   expect(cli([...args, '--out', out]).status).not.toBe(0);
@@ -52,14 +61,20 @@ test('discovery-only CLI resolves entries from manifest directory with alternate
   expect(result.stdout).not.toMatch(/Installing|DISCOVERY SOURCE EXECUTED/);
   const output = readFileSync(join(directory, 'discovered.ts'), 'utf8');
   expect(output).toContain('["account"');
-  expect(output).toContain('["runtime-commit"');
+  expect(output).toContain('["joined-commit"');
 });
 
-const invalid = [null, [], {}, { version: 2, tsconfig: 'tsconfig.json', definitions: [] },
-  { version: 1, definitions: [] }, { version: 1, tsconfig: 'tsconfig.json', definitions: [], extra: true },
+const invalid = [
+  null,
+  [],
+  {},
+  { version: 2, tsconfig: 'tsconfig.json', definitions: [] },
+  { version: 1, definitions: [] },
+  { version: 1, tsconfig: 'tsconfig.json', definitions: [], extra: true },
   { version: 1, tsconfig: 'tsconfig.json', definitions: [{ kind: 'projection', entry: 'a', export: 'b', name: '' }] },
   { version: 1, tsconfig: 'tsconfig.json', discover: [{ kind: 'projection', entry: 'a', names: { view: '' } }] },
-  { version: 1, tsconfig: 'tsconfig.json', discover: [{ kind: 'aggregate', entry: 'a', exclude: ['x', 'x'] }] }];
+  { version: 1, tsconfig: 'tsconfig.json', discover: [{ kind: 'aggregate', entry: 'a', exclude: ['x', 'x'] }] }
+];
 test.each(invalid.map((value) => [value]))('rejects manifest shape %j before writing', (value) => {
   const manifest = join(directory, 'invalid.json');
   writeFileSync(manifest, JSON.stringify(value));

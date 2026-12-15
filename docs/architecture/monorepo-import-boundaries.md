@@ -53,12 +53,11 @@ Legend: ✅ allowed, ❌ forbidden, — same package
 - **Post-cutover:** legacy imports are unsupported and should fail review.
 - **Compatibility:** no facade package and no long-term alias compatibility layer will be maintained.
 
-### Projection runtime v1 deprecation guardrail
+### Projection runtime v1 retirement guardrail
 
-- Deprecated package: `@redemeine/projection-runtime` (v1 legacy runtime contract bundle).
-- Production-path policy: imports from `@redemeine/projection-runtime` are not allowed in package/root `src/**` paths.
-- Migration target: import from v3 split packages (`@redemeine/projection-router-core`, `@redemeine/projection-worker-core`, `@redemeine/projection-worker-lite`, `@redemeine/projection-runtime-core`, and store adapters) based on responsibility.
-- Historical/tests-only references are allowed when explicitly documenting migration history or compatibility context.
+- The private `@redemeine/projection-runtime` v1 workspace was removed. Do not recreate it or add dependencies or source/test imports pointing to it.
+- Use the split runtime packages (`@redemeine/projection-router-core`, `@redemeine/projection-worker-core`, `@redemeine/projection-worker-lite`, `@redemeine/projection-runtime-core`, and store adapters) based on responsibility.
+- Author definitions and mint join initializer tokens at `@redemeine/projection`. Runtime integrations can use `@redemeine/projection/seed-contract` to recognize tokens and validate declarations; it does not bind readers, authorize reads, or perform I/O.
 
 ## Migration Mapping (Legacy -> Package Imports)
 

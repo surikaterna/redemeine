@@ -177,7 +177,8 @@ export function validateCompleteCommitRange(
   let encodedByteLength = 0;
   if (result.commits.length === 0 && result.hasMore) issues.push('empty_page');
   if (result.commits.length > request.maxCommits) issues.push('max_commits');
-  for (const entry of result.commits) {
+  for (let index = 0; index < result.commits.length; index++) {
+    const entry = result.commits[index]!;
     const { commit } = entry;
     if (!validateProjectionSourceCommit(commit).valid) issues.push(`commit[${commit.commitSequence}]`);
     if (commit.streamId !== request.sourceId) issues.push(`source[${commit.commitSequence}]`);
@@ -187,7 +188,7 @@ export function validateCompleteCommitRange(
     encodedByteLength += entry.encodedByteLength;
     expected = commit.commitSequence + 1;
   }
-  const continuation = result.commits.at(-1)?.commit.commitSequence ?? request.afterSequence;
+  const continuation = result.commits.length ? result.commits[result.commits.length - 1]!.commit.commitSequence : request.afterSequence;
   if (!Number.isSafeInteger(encodedByteLength)) issues.push('encoded_bytes_overflow');
   if (!Number.isSafeInteger(result.encodedByteLength) || result.encodedByteLength < 0) {
     issues.push('encoded_bytes_report');

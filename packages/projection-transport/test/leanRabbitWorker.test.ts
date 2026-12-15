@@ -8,8 +8,15 @@ describe('lean Rabbit admission', () => {
     await expect(worker.start(channel)).rejects.toThrow('ownership_unconfirmed');
     await worker.resume(confirmed);
     await worker.start(channel);
+    expect(channel.assertQueue).toHaveBeenCalledWith('projection', {
+      durable: true,
+      exclusive: false,
+      autoDelete: false,
+      arguments: { 'x-queue-type': 'classic' },
+      deadLetterExchange: 'errors'
+    });
     expect(channel.prefetch).toHaveBeenCalledWith(1);
-    expect(channel.consume).toHaveBeenCalledWith('projection', expect.any(Function), { noAck: false });
+    expect(channel.consume).toHaveBeenCalledWith('projection', expect.any(Function), { noAck: false, exclusive: true });
     for (const [tag, sequence] of [0, 0, 9, Number.MAX_SAFE_INTEGER].entries()) {
       const message = delivery(sequence, tag);
       channel.deliver(message);

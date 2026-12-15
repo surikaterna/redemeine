@@ -20,23 +20,20 @@ Related references:
 These semantics are frozen and must be treated as release invariants:
 
 1. `.join` remains unchanged for projection state updates.
-2. `.reverseSubscribe` is supported.
+2. The indexed runtime supports raw `reverseSubscribeStreams` metadata. This is not a public `createProjection` method; greenfield registration rejects it.
 3. `context.unsubscribeFrom` is supported.
-4. Relink semantics are explicit `remove` + `add`; there is no `replace` mutation.
-5. Missing reverse targets are handled as **warn-and-skip** (no hard failure, no implicit create).
+4. Indexed reverse relinks use explicit `remove` + `add`, never `replace`. The router warns and skips missing reverse targets or missing links on removal. This is not a general store error policy.
+5. Hosted joins maintain a set of recipients. An unsubscribe removes only the acting target; removing an absent edge is a no-op. An empty recipient set is valid. A **persisted membership pointing to a missing view is terminal**: pause processing, preserve the evidence and investigate. Do not silently skip or recreate that view.
 
 Operational implication: any future change proposal that violates one of the above requires explicit design review and a new bead, not an implementation-side interpretation.
 
-## Runtime guarantees (production contract)
+## Runtime guarantees by execution path
 
-Projection runtime v3 guarantees:
+Automatic EventStore polling and handoff to live MQ have been retired. `EventStoreCatchUpSubscription` remains a standalone reader adapter. Its exclusive cursor is not a hosted checkpoint or evidence of delivery. Indexed manual cutover and shadow generation switching are separate procedures.
 
-1. **Single atomic production write path** for docs, links, cursor/checkpoint, runtime mode transitions, and dedupe markers.
-2. **Durable dedupe persisted in store** so replay/restart/cutover overlap does not double-apply events.
-3. **EventStore catch-up with automatic cutover to live MQ** using mode transitions:
-   - `catching_up`
-   - `ready_to_cutover`
-   - `live`
+- **Hosted Rabbit/Mongo:** Each definition atomically commits its affected views, membership changes, target progress and optional history. ACK only after every applicable definition has definitively succeeded, including proven no-work outcomes. Earlier definitions can remain committed if a later one fails.
+- **Hosted replay:** Recompute recipients and check progress for each target and source within its projection generation, whether stored inline or separately. Covered targets skip the commit, but a newly eligible uncovered recipient can apply it. No delivery-wide marker or history receipt suppresses the entire replay.
+- **Indexed and v3 adapter controls:** Use the configured store's atomic write and dedupe contracts. The B7Y controls below apply to adapters implementing them, not to the hosted owner's recovery protocol. Indexed recording and receipt rules do not apply to hosted history.
 
 ## B7Y contract map (implemented + verified)
 
@@ -64,13 +61,15 @@ The following boundaries are mandatory for incident triage and recovery:
 | Delivery safety | Ack barrier outcomes and durable publish evidence via transport adapter contract | In-flight delivery attempts, retry timers | Recovered workers may replay in-flight deliveries; no data loss if durable ack barrier contracts are honored |
 | Poison handling | Poison classification/action policy and dead-letter/retry outcomes recorded by adapter/store boundary | Local parsing buffers and transient decode context | Crashes must not convert poison into silent success; policy remains deterministic after restart |
 | Shard ownership/checkpoint | Lease owner token/epoch and shard checkpoint progress in durable store | Active lease heartbeats and local scheduling queues | Lease churn or process death is recovered by takeover from persisted lease/checkpoint |
-| Dedupe | Dedupe keys/retention markers in projection store | Hot dedupe cache/lookups | Restart/cutover overlap may re-read events, but durable dedupe prevents duplicate apply |
+| Dedupe | Dedupe keys/retention markers in projection store | Hot dedupe cache/lookups | On restart, suppress reapplication for keys covered by retained durable markers |
 | Hydration/rebuild status | `_projection.status` metadata (`hydrating`, `ready`, `rebuilding`, `failed`) and generation references | In-progress hydration buffers and local rebuild executors | Status must remain externally observable across crashes and resumes |
 | OCC + cache policy | OCC preconditions and failure category (`conflict`/`transient`/`terminal`) persisted in write outcomes | Worker state cache entries and queue-local retry bookkeeping | Retryable failures evict affected cache and requeue; terminal failures do not loop |
 | Global micro-batch (`all`) | Atomic/bulk commit outcome and watermark progression | Batch assembly window and local grouping queue | Crash before commit may replay whole window; crash after commit must not double-apply |
 | Commit-native projection changes | Opt-in `projection_changes` records | Event-level patch planning during reduction | Receipts commit with the same document, link, and progress writes |
 
 ### Recording projection changes
+
+This section describes the indexed path. For hosted recording, see [optional history](greenfield-projection-contract.md#optional-history).
 
 Set `projectionChanges: 'order_views'` on the coordinator registration `{ definition, generation, projectionChanges }` and the matching entry in the bound queue manifest. Mongo verifies the persisted policy before admission; omission means disabled. `order_views` is the logical target, not the physical feed. Supply a dedicated Mongo `changeCollection` on the same transactional deployment. Recording does not backfill history.
 
@@ -114,98 +113,29 @@ The prepared inline store commit alone is one update command. The two-command ex
 
 Fresh recorded turns use a unique conditional receipt insert rather than a receipt pre-read. Reliable replays with known coverage or progress, receipt conflicts and uncertain outcomes verify the exact identity; a missing required receipt or mismatched identity cannot acknowledge a turn. Accepted baseline skips produce no receipt. A recorded turn with no targets writes a `projection_changes_empty` receipt. With `none`, redelivery may reapply; only the current invocation’s receipt can resolve an unknown outcome. Opaque target IDs are unaffected by state field restrictions. Keep receipts while replay is possible. No delivery API or MQ publisher is included.
 
-## Runtime modes and operator playbooks
+## Hosted recovery and incident evidence
 
-### Mode: `catching_up`
+Follow the [owner lifecycle and proof procedure](greenfield-projection-service.md#owner-lifecycle-and-proof) and [explicit recovery contract](greenfield-projection-contract.md#rabbit-failure-and-explicit-recovery). Record the owner and pause reason, source and commit identity, affected definition and targets, durable progress, write outcome and Rabbit settlement or dead-letter evidence.
 
-Expected behavior:
-
-- Runtime consumes historical events and advances durable checkpoint.
-- Dedupe markers are persisted as atomic side effects with projection updates.
-
-Operator checks:
-
-- Check checkpoint is advancing.
-- Check no growth in dedupe or atomic-commit failures.
-- Verify logs contain no repeated missing-target warnings beyond expected noise baseline.
-
-Actions if degraded:
-
-1. Pause upstream if event lag is unstable and store pressure rises.
-2. Investigate store health first (latency/errors) before runtime restart.
-3. Restart runtime only after confirming store path recovers; dedupe durability should prevent duplicate apply.
-
-### Mode: `ready_to_cutover`
-
-Expected behavior:
-
-- Catch-up boundary reached.
-- Runtime is prepared to switch to live MQ consumption.
-
-Operator checks:
-
-- Confirm transition trigger conditions are met (checkpoint aligned with expected boundary).
-- Confirm no unresolved atomic write errors at boundary.
-
-Actions if degraded:
-
-1. Hold cutover while validating latest committed checkpoint and dedupe state.
-2. If needed, restart runtime and re-evaluate boundary condition; behavior should remain deterministic.
-
-### Mode: `live`
-
-Expected behavior:
-
-- Runtime consumes live MQ events continuously.
-- Overlap events from cutover/restarts are suppressed by durable dedupe.
-
-Operator checks:
-
-- Track ingest latency and consumer lag.
-- Monitor dedupe suppression metrics/logs for unusual spikes.
-- Monitor missing-target warn-and-skip rate to detect upstream data contract drift.
-
-Actions if degraded:
-
-1. Triage message transport and store commit health.
-2. If rollback is required, stop consumers, preserve checkpoint/dedupe evidence, and recover with controlled restart.
+1. **Uncertain mutation:** Stop admission. Do not ACK, restart, replay or release ownership while the original operation could still publish or its effect is unknown. Preserve the session and follow the [unknown outcome procedure](greenfield-projection-service.md#unknown-outcome-or-lost-identity). Broker redelivery and marker reads are not proof. Stay offline if proof is unavailable.
+2. **Safe retry:** Once the outcome is definitive and retry is permitted, start at the first definition with fresh snapshots. Do not undo earlier commits or let later deliveries overtake the failed one. Record which targets applied or skipped the replay.
+3. **Known gap or terminal processing failure:** Keep admission paused. Investigate the cause and establish the source and missing interval independently of target markers. Use `recover` to drain and validate the bounded complete interval before offline application. Recovery does not ACK notifications. A failed interval leaves the owner paused. Never lower markers to repair an overtaken gap; if continuity cannot be proven, rebuild a fresh generation from ordered complete history.
+4. **Resume:** After all required intervals succeed and continuity is established, explicitly call `resumeRecovered()` then `start()`. Preserve interval and decision records across handoff. A new owner must inherit any outstanding pause. Record the normal processing and settlement outcome of redelivered notifications.
 
 ## Alerts and diagnostics triage
 
-Use this order during incidents:
+For the v3 adapter playbooks below, capture evidence for the affected contracts:
 
-1. **Atomic commit failures** (highest priority)
-   - Symptom: write-path errors or commit retries exhausted.
-   - Check store availability/transaction health first.
-2. **Dedupe persistence failures**
-   - Symptom: duplicate-apply risk after restart/cutover.
-   - Treat as release-blocking until durable writes are restored.
-3. **Mode transition stalls** (`catching_up` never reaches `ready_to_cutover`, or cutover not entering `live`)
-   - Validate checkpoint progress and cutover predicate.
-4. **Warn-and-skip volume increase**
-   - Indicates missing target references; should not crash runtime but signals data quality/integration drift.
-
-5. **Poison message surge**
-   - Validate poison class distribution and action outcomes (retry/dead-letter/drop) against policy.
-
-6. **Lease churn or shard starvation**
-   - Validate lease handoff intervals, owner transitions, and checkpoint monotonic progression.
-
-Diagnostics evidence to capture per incident:
-
-- Runtime mode timeline (`catching_up` -> `ready_to_cutover` -> `live`).
-- Last durable checkpoint before/after event window.
-- Atomic write and dedupe error logs (timestamps + counts).
-- Missing-target warn-and-skip samples.
-- Poison class/action samples and recent counts.
-- Lease owner transition timeline and affected shard checkpoints.
-- OCC failure categories with retryability distribution.
+- Check store availability and transaction health first. Record atomic write failures, retry counts, OCC categories and durable dedupe evidence. Missing required dedupe persistence blocks release.
+- Sample indexed router warnings for missing reverse targets and removals. Check for upstream routing drift; do not classify inconsistent hosted membership as a warning.
+- Compare poison class counts and retry, dead-letter or drop decisions with the configured policy.
+- For sharded adapters, record lease handoff times, owners and checkpoint progression before and after the incident.
 
 ## Recovery playbooks by failure mode (B7Y-01..12 aligned)
 
 ### Playbook A: Crash/restart during normal live processing
 
-1. Stop affected worker(s) and capture latest durable checkpoint + runtime mode.
+1. Stop affected adapter workers and capture the delivery identity, durable progress and settlement evidence. For hosted incidents use [hosted recovery](#hosted-recovery-and-incident-evidence) instead.
 2. Confirm latest durable commit outcome and dedupe marker progression.
 3. Restart worker(s) without mutating checkpoints manually.
 4. Verify replay resumes and duplicate apply is suppressed by durable dedupe.
@@ -253,27 +183,15 @@ Diagnostics evidence to capture per incident:
 
 ## Rollback and recovery expectations
 
-- Recovery must be deterministic due to durable checkpoint + dedupe state.
-- Restart during catch-up or cutover must not produce partial apply or double-apply.
-- Rollback expectation: if runtime binaries/config are rolled back, persisted checkpoint/dedupe guard against duplicate effects when consumers resume.
+For checkpoint-based adapters, stop consumers, preserve checkpoints and retained dedupe markers, and confirm the previous artifact can read the durable state before rollback. Verify restart from the persisted position and suppression of covered duplicates. Do not edit checkpoints manually.
 
-Operator rollback steps:
-
-1. Stop projection consumers safely.
-2. Capture current checkpoint, runtime mode, and dedupe diagnostics.
-3. Roll back deployment artifact/config.
-4. Restart runtime and verify:
-   - checkpoint resumes from persisted position,
-   - dedupe suppression remains effective,
-   - no duplicate projection state transitions are observed.
+For hosted deployments, changing binaries cannot resolve an uncertain write or clear an outstanding pause. Follow [hosted recovery](#hosted-recovery-and-incident-evidence) before allowing delivery.
 
 ## Package boundary guardrail (hard release gate)
 
 `@redemeine/projection` is definition-only and **must not depend on runtime packages**.
 
-Legacy v1 package status:
-
-- `@redemeine/projection-runtime` is deprecated for production paths and must not be imported by active runtime/package `src/**` code.
+- The private `@redemeine/projection-runtime` v1 workspace has been removed. The boundary check prevents reintroducing the package, its dependencies, or imports in source and tests.
 - Production/runtime consumers must import v3 package entrypoints directly:
   - `@redemeine/projection-router-core`
   - `@redemeine/projection-worker-core`
@@ -304,7 +222,7 @@ Run these focused suites to validate cross-package integration behavior before f
 | Lane ordering + batching modes | `pnpm --dir packages/projection-worker-core run test` | Worker-core tests pass for per-lane ordering, cross-lane parallelism, and micro-batching modes (`none`/`single`/`all`) |
 | Watermark semantics | `pnpm --dir packages/projection-runtime-store-inmemory run test` and `pnpm --dir packages/projection-runtime-store-mongodb run test` | Conformance tests pass for `commitAtomicMany`, `highestWatermark`, `byLaneWatermark`, and rejection semantics |
 | Cross-package router+worker+store integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` | Matrix integration suite passes for router fanout + worker-core execution against both in-memory and mongodb-backed stores |
-| Runtime replay/cutover continuity | `pnpm exec jest packages/projection/test/runtime-core-e6-1-cross-store-e2e.test.ts --config jest.config.js` | E2E catches dedupe/cutover/restart invariants across both stores |
+| Hosted replay and restart | `pnpm exec jest --runInBand greenfieldRestart` and `pnpm run test:projection-greenfield` | In-memory retry and replay across coordinator restarts; separate Rabbit/Mongo delivery and recovery checks. Progress is target-local, not a polling cutover checkpoint. |
 
 ## Worker-lite limitations (intentional, non-blocking)
 
@@ -358,7 +276,7 @@ Evidence to capture:
 
 - Exit status `0`.
 - Output indicating no projection -> runtime dependency violations.
-- Output indicating no deprecated `@redemeine/projection-runtime` usage in production `src/**` paths.
+- Output confirming package boundaries, including no reintroduction of the retired v1 workspace or its usage.
 
 ### Gate D: Principles lint
 
@@ -439,5 +357,5 @@ Use this for release gate evidence logging:
 - Gate F (`mongodb tests`): pass/fail + summary counts
 - Gate G (`runtime-core tsc`): pass/fail
 - Gate H (`mongodb-store tsc`): pass/fail
-- Runtime mode validation observed: `catching_up` / `ready_to_cutover` / `live`
+- Execution path and replay evidence: indexed reverse routing and configured dedupe results; for hosted qualification, target progress, recovery interval, pause/resume decisions and settlement outcomes
 - Notes: alerts, warnings, or deviations

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { createProjection, type ProjectionQueueRegistryManifest, type ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
+import type { ProjectionQueueRegistryManifest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import { MongoProjectionStore, type MongoProjectionChangesRecord, type ProjectionDedupeRecord,
   type ProjectionDocumentRecord, type ProjectionLinkRecord } from '@redemeine/projection-runtime-store-mongodb';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
