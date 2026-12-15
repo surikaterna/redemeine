@@ -107,4 +107,15 @@ describe('Tapeworm complete commit adapter', () => {
       sourceId: STREAM, afterSequence: null, throughSequence: 1, maxCommits: 2, maxBytes: 100_000
     })).resolves.toMatchObject({ status: 'incomplete', reason: 'history_unavailable', continuationAfterSequence: null });
   });
+
+  it('rejects indexed history from a different partition when scoped for lean recovery', async () => {
+    const reader = createTapewormCompleteCommitRangeReader({
+      completeCommitBoundaries: true,
+      indexedByCommitSequence: true,
+      readCommitRangeByCommitSequence: async () => [{ commit: { ...wire(), partitionId: 'other' }, encodedByteLength: 500 }]
+    }, 'orders');
+    await expect(reader.readCompleteRange({
+      sourceId: STREAM, afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 1000
+    })).resolves.toMatchObject({ status: 'incomplete', continuationAfterSequence: null });
+  });
 });

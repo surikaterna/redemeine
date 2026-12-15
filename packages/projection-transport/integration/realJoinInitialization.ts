@@ -2,13 +2,20 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import {
-  createProjectionDispatchBindingProof, matchesProjectionDispatchBinding, ProjectionDispatchBindingMismatchError,
-  projectionUuidToBase64Url22, type ProjectionSourceCommit
+  createProjectionDispatchBindingProof,
+  matchesProjectionDispatchBinding,
+  ProjectionDispatchBindingMismatchError,
+  projectionUuidToBase64Url22,
+  type ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import {
-  decodeMongoProjectionChangesReceipt, createMongoJoinedSourceCommitStore, MongoProjectionStore, type MongoProjectionChangesRecord,
-  type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord
+  decodeMongoProjectionChangesReceipt,
+  createMongoJoinedSourceCommitStore,
+  MongoProjectionStore,
+  type MongoProjectionChangesRecord,
+  type ProjectionDocumentRecord,
+  type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
 import { MongoClient, type Db } from 'mongodb';
 import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
@@ -29,7 +36,12 @@ import { seedDiscoveryProgress } from './joinSeedDiscoveryProgress';
 import { seedHandlerOrdering } from './joinSeedHandlerOrdering';
 import { seedSiblingOrdering } from './joinSeedSiblingOrdering';
 import {
-  inheritedSeedHistoryField, readerEvidenceBoundary, seedHistoryBoundary, seedHistoryOwnership, seedWriteMetadataBoundary, writeEnvelopeRouting
+  inheritedSeedHistoryField,
+  readerEvidenceBoundary,
+  seedHistoryBoundary,
+  seedHistoryOwnership,
+  seedWriteMetadataBoundary,
+  writeEnvelopeRouting
 } from './joinSeedReviewBoundaries';
 
 const seedScope = { projectionName: 'boards', projectionGeneration: generation, joinSeedVersion: 1 } as const;
@@ -41,16 +53,23 @@ function memory<TState = State>(): Backend<TState> {
 
 function mongo<TState = State>(db: Db, client: MongoClient): Backend<TState> {
   const changes = db.collection<MongoProjectionChangesRecord>('changes');
-  const store = () => createMongoJoinedSourceCommitStore({
-    scope: seedScope,
-    collection: db.collection<ProjectionDocumentRecord<TState>>('boards'),
-    joinMembershipCollection: db.collection<ProjectionJoinMembershipRecord>('memberships'),
-    linkCollection: db.collection('legacy_scalar'), dedupeCollection: db.collection('progress'),
-    changeCollection: changes, mongoClient: client
-  }).store;
-  return { store, history: async () => (await changes.find({ kind: 'projection_changes' }).toArray())
-    .map(decodeMongoProjectionChangesReceipt)
-    .filter((entry) => entry.kind === 'projection_changes') };
+  const store = () =>
+    createMongoJoinedSourceCommitStore({
+      scope: seedScope,
+      collection: db.collection<ProjectionDocumentRecord<TState>>('boards'),
+      joinMembershipCollection: db.collection<ProjectionJoinMembershipRecord>('memberships'),
+      linkCollection: db.collection('legacy_scalar'),
+      dedupeCollection: db.collection('progress'),
+      changeCollection: changes,
+      mongoClient: client
+    }).store;
+  return {
+    store,
+    history: async () =>
+      (await changes.find({ kind: 'projection_changes' }).toArray())
+        .map(decodeMongoProjectionChangesReceipt)
+        .filter((entry) => entry.kind === 'projection_changes')
+  };
 }
 
 async function retainedFanoutCases(backend: () => Backend<RetainedFanoutState>, mongo: boolean) {
@@ -89,13 +108,14 @@ async function allCases(backend: () => Backend, client?: MongoClient) {
     for (const mode of ['success', 'sibling-error', 'hook-error', 'optional-read-error'] as const) {
       await seedSiblingOrdering(backend(), compat, mode);
     }
-    for (const mode of ['active', 'cancel', 'throw', 'multiple', 'forward-first'] as const) {
+    for (const mode of ['active', 'cancel', 'throw', 'multiple', 'forward-first', 'reordered'] as const) {
       await seedHandlerOrdering(backend(), compat, mode);
     }
     await reattachSeededEdge(backend(), compat);
-    for (const recording of [false, true]) for (const limit of ['keys', 'results'] as const) {
-      for (const genuine of [false, true]) await staleSeedExpansion(backend(), compat, recording, genuine, limit);
-    }
+    for (const recording of [false, true])
+      for (const limit of ['keys', 'results'] as const) {
+        for (const genuine of [false, true]) await staleSeedExpansion(backend(), compat, recording, genuine, limit);
+      }
     for (const scenario of ['fits-on-refresh', 'genuine-limit', 'late-winner'] as const) {
       await plannedSeedReadLimit(backend(), compat, scenario);
     }
@@ -124,10 +144,13 @@ async function rollback(db: Db, client: MongoClient) {
   const backend = mongo(db, client);
   const streamId = randomUUID();
   let reads = 0;
-  const enabled = fixtureRuntime(backend, viewFixture(async () => {
-    reads += 1;
-    return { state: { booking: { total: 30 } }, provenance: evidence(orderId, 'projection', { kind: 'throughCommit', streamId, commitSequence: 0 }) };
-  }));
+  const enabled = fixtureRuntime(
+    backend,
+    viewFixture(async () => {
+      reads += 1;
+      return { state: { booking: { total: 30 } }, provenance: evidence(orderId, 'projection', { kind: 'throughCommit', streamId, commitSequence: 0 }) };
+    })
+  );
   const c = order(streamId, 0, [['assign', { to: 'a', amount: 15 }]]);
   assert.notEqual((await enabled.start().process(c)).status, 'completed');
   assert.equal(reads, 1);
@@ -146,42 +169,74 @@ async function rollback(db: Db, client: MongoClient) {
 async function coherentProducer(db: Db, client: MongoClient) {
   type ProducerState = ReturnType<typeof OrderProjection.initialState>;
   const views = db.collection<ProjectionDocumentRecord<ProducerState>>('producer_views');
-  const store = new MongoProjectionStore({ collection: views, linkCollection: db.collection('producer_scalar'),
-    dedupeCollection: db.collection('producer_progress'), mongoClient: client });
+  const store = new MongoProjectionStore({
+    collection: views,
+    linkCollection: db.collection('producer_scalar'),
+    dedupeCollection: db.collection('producer_progress'),
+    mongoClient: client
+  });
   const streamId = randomUUID();
   const m = manifest('producer-queue');
-  const producer = { projectionName: OrderProjection.name, generation: 'producer-g1',
-    strategy: 'in_document' as const, stableSingleTarget: true };
+  const producer = { projectionName: OrderProjection.name, generation: 'producer-g1', strategy: 'in_document' as const, stableSingleTarget: true };
   let sequence: number | null = null;
-  const registry = { ...m, definitions: [{
-    projectionName: producer.projectionName, generation: producer.generation,
-    sourceSelectors: ['Order'], definitionHash: m.manifestId
-  }] };
+  const registry = {
+    ...m,
+    definitions: [
+      {
+        projectionName: producer.projectionName,
+        generation: producer.generation,
+        sourceSelectors: ['Order'],
+        definitionHash: m.manifestId
+      }
+    ]
+  };
   const boundDispatchProof = createProjectionDispatchBindingProof(registry);
-  const runtime = createProjectionCommitCoordinator({ manifest: registry,
-  queueBindingId: m.queueId, store, definitions: [{ generation: producer.generation, definition: OrderProjection }],
-  maxBytes: 10000, maxCommits: 2, sourceOrder: {
-    async admitForDispatch(commit: ProjectionSourceCommit, queueBindingId, expected) {
-      if (!matchesProjectionDispatchBinding(expected, boundDispatchProof)) throw new ProjectionDispatchBindingMismatchError();
-      return { dispatch: true, coverage: { queueBindingId, sourceId: commit.streamId, sequence },
-        startAnchor: 0, strategyScope: [producer], boundDispatchProof };
+  const runtime = createProjectionCommitCoordinator({
+    manifest: registry,
+    queueBindingId: m.queueId,
+    store,
+    definitions: [{ generation: producer.generation, definition: OrderProjection }],
+    maxBytes: 10000,
+    maxCommits: 2,
+    sourceOrder: {
+      async admitForDispatch(commit: ProjectionSourceCommit, queueBindingId, expected) {
+        if (!matchesProjectionDispatchBinding(expected, boundDispatchProof)) throw new ProjectionDispatchBindingMismatchError();
+        return {
+          dispatch: true,
+          coverage: { queueBindingId, sourceId: commit.streamId, sequence },
+          startAnchor: 0,
+          strategyScope: [producer],
+          boundDispatchProof
+        };
+      },
+      async advanceCoverage({ queueBindingId, sourceId, sequence: next }) {
+        sequence = next;
+        return { queueBindingId, sourceId, sequence: next };
+      }
     },
-    async advanceCoverage({ queueBindingId, sourceId, sequence: next }) {
-      sequence = next;
-      return { queueBindingId, sourceId, sequence: next };
+    rangeReader: {
+      capability: { completeCommitBoundaries: true, unslicedCommitEvents: true },
+      async readCompleteRange(): Promise<never> {
+        throw new Error('Unexpected producer gap.');
+      }
     }
-  }, rangeReader: { capability: { completeCommitBoundaries: true, unslicedCommitEvents: true },
-    async readCompleteRange(): Promise<never> { throw new Error('Unexpected producer gap.'); } } });
-  const start = order(streamId, 0, [['assign', { to: 'a', amount: 12 }], ['delta', { amount: 4 }]]);
+  });
+  const start = order(streamId, 0, [
+    ['assign', { to: 'a', amount: 12 }],
+    ['delta', { amount: 4 }]
+  ]);
   assert.equal((await runtime.process(start)).status, 'completed');
   assert.equal((await runtime.process(order(streamId, 1, [['delta', { amount: 14 }]]))).status, 'completed');
-  await proven(mongo(db, client), { streamId, async readOne(id) {
-    const row = await views.findOne({ _id: id }, { readConcern: { level: 'majority' } });
-    const sourceSequence = row?.sourceProgress?.[projectionUuidToBase64Url22(streamId)];
-    if (!row || sourceSequence === undefined) return null;
-    // This fixture's producer has stable per-Order routing and starts at known source genesis.
-    return { state: row.state, provenance: evidence(id, 'projection', { kind: 'throughCommit', streamId, commitSequence: sourceSequence }) };
-  } });
+  await proven(mongo(db, client), {
+    streamId,
+    async readOne(id) {
+      const row = await views.findOne({ _id: id }, { readConcern: { level: 'majority' } });
+      const sourceSequence = row?.sourceProgress?.[projectionUuidToBase64Url22(streamId)];
+      if (!row || sourceSequence === undefined) return null;
+      // This fixture's producer has stable per-Order routing and starts at known source genesis.
+      return { state: row.state, provenance: evidence(id, 'projection', { kind: 'throughCommit', streamId, commitSequence: sourceSequence }) };
+    }
+  });
 }
 
 async function latestAggregateSnapshot(db: Db, client: MongoClient) {
@@ -236,8 +291,20 @@ async function main() {
     await client.close();
   }
   const output = process.env.REDEMEINE_JOIN_INITIALIZATION_EVIDENCE_PATH;
-  if (output) await writeFile(output, JSON.stringify({ gitSha: process.env.REDEMEINE_GIT_SHA, mongo: mongoVersion,
-    memoryAndMongoInitialization: 'passed', rabbit, trustedRabbit, multiDefinitionRabbit, logicalCleanupVerified: true }), { flag: 'wx' });
+  if (output)
+    await writeFile(
+      output,
+      JSON.stringify({
+        gitSha: process.env.REDEMEINE_GIT_SHA,
+        mongo: mongoVersion,
+        memoryAndMongoInitialization: 'passed',
+        rabbit,
+        trustedRabbit,
+        multiDefinitionRabbit,
+        logicalCleanupVerified: true
+      }),
+      { flag: 'wx' }
+    );
 }
 
 void main().catch((error: unknown) => {

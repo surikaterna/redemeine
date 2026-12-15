@@ -9,6 +9,7 @@
       "@redemeine/kernel": ["packages/kernel/src/index.ts"],
       "@redemeine/mirage": ["packages/mirage/src/index.ts"],
       "@redemeine/projection": ["packages/projection/src/index.ts"],
+      "@redemeine/projection/seed-contract": ["packages/projection/src/seed-contract.ts"],
       "@redemeine/projection-router-core": ["packages/projection-router-core/src/index.ts"],
       "@redemeine/projection-runtime-core": ["packages/projection-runtime-core/src/index.ts"],
       "@redemeine/projection-runtime-store-inmemory": ["packages/projection-runtime-store-inmemory/src/index.ts"],

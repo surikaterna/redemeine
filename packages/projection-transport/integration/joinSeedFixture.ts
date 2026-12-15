@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
 import {
-  createProjection, createProjectionDispatchBindingProof, joinInitializer, matchesProjectionDispatchBinding,
-  ProjectionDispatchBindingMismatchError, type JoinSeedPosition, type JoinSeedProvenance,
-  type ProjectionChangesRecord, type ProjectionDispatchBindingProof, type ProjectionSourceCommit,
-  type ProjectionSourceCommitStorePort, type ProjectionSourceCoverageAdvance
+  createProjection,
+  joinInitializer,
+  type JoinSeedPosition,
+  type JoinSeedProvenance
+} from '@redemeine/projection';
+import {
+  createProjectionDispatchBindingProof,
+  matchesProjectionDispatchBinding,
+  ProjectionDispatchBindingMismatchError,
+  type ProjectionChangesRecord,
+  type ProjectionDispatchBindingProof,
+  type ProjectionSourceCommit,
+  type ProjectionSourceCommitStorePort,
+  type ProjectionSourceCoverageAdvance
 } from '@redemeine/projection-runtime-core';
 import {
   bindJoinSeedReader, createProjectionCommitCoordinator, joinSeedDeployments,

@@ -32,7 +32,7 @@ For each joined event the native coordinator takes the sorted unique union of st
 
 For a missing candidate-only target, the handler and `afterEach` run against `initialState(id)`. Listing the ID does not create it. The handler can create a document through a meaningful state change on its first visit, without subscribing it. It can also explicitly subscribe the target without changing state; if that intent is not canceled during the visit, the initial document is written so the edge has a target. Returning without either, including a veto, creates no placeholder or document transition. The runtime has no domain-specific rule about which other event must create the view first. An existing candidate uses the ordinary handler/no-op transition semantics. A no-target or skipped turn still commits its membership fence and any configured progress/receipt atomically. Handlers and hooks must be synchronous and deterministic.
 
-`own_record` is recommended; a proven replay does not apply the turn to a new recipient set after membership drift. With `none`, each delivery is a new application and routes against current membership. Joined `in_document` is unsupported. The legacy daemon, processor and single-document testing fixture do not support this mode. Use the registered native coordinator with a capable store. There is no distributed selector execution or new transport payload.
+`own_record` is recommended; a proven replay does not apply the turn to a new recipient set after membership drift. With `none`, each delivery is a new application and routes against current membership. Joined `in_document` is unsupported. The legacy processor and single-document testing fixture do not support this mode. Use the registered native coordinator with a capable store. There is no distributed selector execution or new transport payload.
 
 The public `@redemeine/projection` builder result can be passed directly as the entry's `definition` in `createProjectionCommitCoordinator({ definitions, ... })`. If annotating inputs, use `ProjectionCommitRegistryInput` or `ProjectionCommitCoordinatorInput`; the existing full registry types still expose full runtime-core aggregate metadata.
 
@@ -134,7 +134,7 @@ has at most one declared initializer. A forward-only edge created by a
 normal turn does not acquire seed provenance: if it has `booked: 40`, a
 live `quantityChanged(+3)` sees `joinSeedCoverage` as `undefined` and
 increments it to 43. Do not mix old and initialized writers for a generation.
-This is a native coordinator feature, not supported by legacy daemons or
+This is a native coordinator feature, not supported by
 `testProjection`.
 
 `readOne(aggregateId, signal)` returns either `null` (not available yet,

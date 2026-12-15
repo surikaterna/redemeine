@@ -34,6 +34,7 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "pnpm exec jest --config ../../jest.config.js --roots packages/testing/test",
+    "test:packed": "node test/packed-consumer.mjs",
     "lint": "tsc --noEmit",
     "bench": "pnpm exec tsx bench/testing-suite.bench.ts"
   },
@@ -46,6 +47,7 @@
   "devDependencies": {
     "@redemeine/projection-runtime-core": "workspace:*",
     "@redemeine/projection-runtime-store-inmemory": "workspace:*",
+    "@redemeine/projection-worker-core": "workspace:*",
     "@types/node": "^24.7.2",
     "tsup": "^8.4.0",
     "typescript": "^5.8.3"

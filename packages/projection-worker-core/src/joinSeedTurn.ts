@@ -20,7 +20,12 @@ export class JoinSeedTurn implements JoinSeedInputs {
     this.readers = new Map(readers.map((reader) => [reader.deployment.aggregateType, reader]));
   }
 
-  get hasFailures(): boolean { return this.failures.size !== 0; }
+  get hasFailures(): boolean {
+    return this.failures.size !== 0;
+  }
+  get expired(): boolean {
+    return performance.now() >= this.deadline;
+  }
 
   async load(inputs: readonly JoinSeedInput[]): Promise<(SeedFailure & { phase: 'fresh' | 'confirmed' | 'planned_limit' }) | undefined> {
     const pending = new Map(inputs.map((input) => [input.key, input]));

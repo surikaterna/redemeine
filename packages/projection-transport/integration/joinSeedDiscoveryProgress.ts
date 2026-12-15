@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { isJoinSeedBinding } from '@redemeine/projection-runtime-core';
+import { isJoinSeedBinding } from '@redemeine/projection/seed-contract';
 import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import { turn } from './joinMembershipFixture';
 import { evidence, fixtureRuntime, generation, type Backend, viewFixture } from './joinSeedFixture';

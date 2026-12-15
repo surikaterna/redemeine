@@ -1,5 +1,4 @@
 import { createAggregate, createEntity } from '@redemeine/aggregate';
-import { createProjection as createCoreProjection } from '../../projection-runtime-core/src';
 import { createProjection, inherit } from '../src';
 
 const exact = {
@@ -95,33 +94,6 @@ createProjection('broad', () => ({})).from(broad, {
     void [actual, invented];
   }
 });
-createCoreProjection('types', () => ({ total: 0 }))
-  .from(exact, {
-    itemAdded: (state, event) => {
-      const name: 'order.item_added.event' = event.type;
-      // @ts-expect-error Authored camelCase is not the resolved wire name.
-      const old: 'order.itemAdded.event' = event.type;
-      state.total += event.payload.amount;
-      void [name, old];
-    }
-  })
-  .join(override, {
-    itemAdded: (_state, event) => {
-      const name: 'external.v2' = event.type;
-      // @ts-expect-error Explicit overrides must not imply a default wire name.
-      const wrong: 'order.item_added.event' = event.type;
-      void [name, wrong];
-    }
-  });
-createCoreProjection('broad', () => ({})).from(broad, {
-  itemAdded: (_state, event) => {
-    const actual: string = event.type;
-    // @ts-expect-error The aggregate currently exposes a broad name map, not literal precision.
-    const invented: 'order.itemAdded.event' = event.type;
-    void [actual, invented];
-  }
-});
-
 const joined = createAggregate('joined', { amount: 0 }).events({
   moved: (state, event: { payload: { destination: string } }) => { state.amount += event.payload.destination.length; },
   ignored: () => {}
@@ -143,8 +115,8 @@ publicRight.joinRight(joined, { moved: () => [123] });
 // @ts-expect-error Selectors cannot receive a context.
 publicRight.joinRight(joined, { moved: (_event, ctx: object) => String(ctx) });
 
-const coreRight = createCoreProjection('right', () => ({}));
-coreRight.joinRight(override, {
+const overrideRight = createProjection('right', () => ({}));
+overrideRight.joinRight(override, {
   itemAdded: (event) => {
     const wireName: 'external.v2' = event.type;
     const amount: number = event.payload.amount;
@@ -153,6 +125,6 @@ coreRight.joinRight(override, {
   }
 });
 // @ts-expect-error Selectors use local keys, not overridden wire names.
-coreRight.joinRight(override, { 'external.v2': () => 'target' });
+overrideRight.joinRight(override, { 'external.v2': () => 'target' });
 // @ts-expect-error Asynchronous selectors are not supported.
-coreRight.joinRight(override, { itemAdded: async () => 'target' });
+overrideRight.joinRight(override, { itemAdded: async () => 'target' });

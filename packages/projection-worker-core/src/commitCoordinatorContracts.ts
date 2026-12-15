@@ -17,18 +17,8 @@ export interface ProjectionCommitRegistryDefinition<TState = unknown> {
   readonly joinSeedReaders?: readonly JoinSeedReader[];
 }
 
-type PrimaryAggregate<TState> = ProjectionCommitDefinition<TState>['fromStream']['aggregate'];
-
-/** Registration uses the primary aggregate's routing identity, not its aggregate state factory. */
-export type ProjectionCommitDefinitionInput<TState = unknown> = Omit<ProjectionCommitDefinition<TState>, 'fromStream'> & {
-  fromStream: Omit<ProjectionCommitDefinition<TState>['fromStream'], 'aggregate'> & {
-    aggregate: Pick<PrimaryAggregate<TState>, 'aggregateType'> & Partial<PrimaryAggregate<TState>>;
-  };
-};
-
-export type ProjectionCommitRegistryInput<TState = unknown> = Omit<ProjectionCommitRegistryDefinition<TState>, 'definition'> & {
-  readonly definition: ProjectionCommitDefinitionInput<TState>;
-};
+export type ProjectionCommitDefinitionInput<TState = unknown> = ProjectionCommitDefinition<TState>;
+export type ProjectionCommitRegistryInput<TState = unknown> = ProjectionCommitRegistryDefinition<TState>;
 
 export type ProjectionDefinitionCommitOutcome =
   | { status: 'committed' | 'deduplicated'; attempts: number }
@@ -56,6 +46,7 @@ export interface ProjectionCommitCoordinatorOptions<TState = unknown> {
   readonly definitions: readonly ProjectionCommitRegistryDefinition<TState>[];
   readonly store: ProjectionSourceCommitStorePort<TState>;
   readonly sourceOrder: ProjectionSourceOrderPort;
+  /** With any join initializer, the reader transfers complete result graphs for in-place freezing. */
   readonly rangeReader: ProjectionCompleteCommitRangeReader;
   readonly maxCommits: number;
   readonly maxBytes: number;
@@ -79,6 +70,12 @@ export type ProjectionCommitCoordinatorInput<TState = unknown> = Omit<Projection
 );
 
 export interface ProjectionCommitCoordinator {
+  /**
+   * With any join initializer, handing off a commit transfers its entire normalized JSON
+   * graph (including aliases) for in-place freezing, before asynchronous dispatch.
+   * Callers must not mutate transferred data. Without seed initializers, input stays borrowed.
+   */
   process(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
+  /** Same commit-graph ownership contract as process. */
   processPolled(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
 }

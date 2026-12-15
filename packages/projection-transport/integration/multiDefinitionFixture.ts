@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import {
-  createProjection, type ProjectionQueueRegistryManifest, type ProjectionSourceCommitStorePort
+import { createProjection } from '@redemeine/projection';
+import type {
+  ProjectionQueueRegistryManifest,
+  ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
 import {
   joinSeedDeployments, type ProjectionCommitRegistryInput, type ProjectionCommitStoreBinding

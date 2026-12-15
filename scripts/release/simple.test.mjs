@@ -242,13 +242,42 @@ test('unknown second command stops once; same original artifacts on rerun skip a
   assert.equal(calls.length, 3);
 });
 
-async function releaseWorkflow() {
+async function releaseWorkflow(file = 'release.yml') {
   // Reuse Jest's locked YAML parser, not another direct release dependency.
   let require = createRequire(import.meta.url);
   for (const name of ['jest', 'jest-cli', 'jest-config']) require = createRequire(require.resolve(name));
-  const text = await readFile(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const text = await readFile(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8');
   return { text, workflow: require('js-yaml').load(text) };
 }
+
+test('hosted Mongo qualification gates every major on a bounded greenfield smoke and its own receipt', async () => {
+  const { text, workflow } = await releaseWorkflow('projection-mongo-qualification.yml');
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  assert.ok(workflow.on.pull_request.paths.includes('packages/projection*/**'));
+  const job = workflow.jobs.qualify;
+  assert.equal(job['runs-on'], 'ubuntu-latest');
+  assert.deepEqual(job.strategy.matrix.mongo, ['6', '8']);
+  const major = `\${{ matrix.mongo }}`;
+  assert.equal(job.env.REDEMEINE_MONGO_MAJOR, major);
+  const steps = job.steps;
+  const smoke = steps.find((s) => s.run?.includes('pnpm run test:projection-greenfield'));
+  assert.equal(smoke.if, undefined);
+  assert.equal(smoke['continue-on-error'], undefined);
+  assert.ok(smoke['timeout-minutes'] > 0 && smoke['timeout-minutes'] < job['timeout-minutes'] && job['timeout-minutes'] <= 30);
+  assert.equal(smoke.env.GREENFIELD_MEASURED, '6');
+  assert.match(smoke.run, /test -s "\$GREENFIELD_RECEIPT"/);
+  const name = `projection-greenfield-mongo-${major}-receipt`;
+  const upload = steps.find((s) => s.with?.name === name);
+  assert.ok(steps.indexOf(upload) > steps.indexOf(smoke));
+  assert.equal(upload.if, undefined);
+  assert.deepEqual(upload.with, {
+    name,
+    path: smoke.env.GREENFIELD_RECEIPT,
+    'if-no-files-found': 'error',
+    'retention-days': 14
+  });
+  for (const use of text.matchAll(/uses: ([^\s]+)/g)) assert.match(use[1], /@[a-f0-9]{40}$/);
+});
 
 test('workflow binds same-run artifact/hash and isolates manual main OIDC after all qualification gates', async () => {
   const { text, workflow: w } = await releaseWorkflow();

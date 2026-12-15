@@ -48,7 +48,8 @@ function provisionalTargets<TState>(
 ): readonly string[] {
   const links = linksByKey(snapshot.links);
   const targets = new Set<string>();
-  for (const event of commit.events) {
+  for (let index = 0; index < commit.events.length; index++) {
+    const event = commit.events[index]!;
     for (const targetId of routeEvent(definition, event, links)?.targetIds ?? []) targets.add(targetId);
   }
   return [...targets].sort();

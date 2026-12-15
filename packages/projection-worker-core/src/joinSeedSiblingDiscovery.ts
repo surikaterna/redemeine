@@ -1,33 +1,28 @@
-import { isPortableProjectionChangeJson, ownProjectionState, type ProjectionEvent, type ProjectionJoinSource } from '@redemeine/projection-runtime-core';
+import { isPortableProjectionChangeJson, type ProjectionJoinSource } from '@redemeine/projection-runtime-core';
 import { produce } from 'immer';
 import type { JoinMembershipStaging } from './joinMembershipReduction';
 import type { JoinSeedEvent } from './joinSeedReduction';
 import type { RoutedEvent } from './projectionCommitRouting';
 import { createReductionContext, type ReductionLinks } from './projectionReductionLinks';
-import { observeThenable } from './synchronousResult';
 
 const handlerCompleted = Symbol('discovery handler completed');
 
-function detachedEvent(event: ProjectionEvent): ProjectionEvent | undefined {
-  // An out-of-contract write to the event must not leak into authoritative replay.
-  try {
-    const copy = structuredClone(event);
-    if (ownProjectionState(copy)) return copy;
-  } catch {
-    // Let authoritative replay handle any non-cloneable event.
-  }
-}
-
 export function discoverSiblingKeys<T>(
-  memberships: JoinMembershipStaging, routed: RoutedEvent<T>, start: number,
-  stateFor: (id: string) => T, seedEventFor: (id: string) => JoinSeedEvent<T>
+  memberships: JoinMembershipStaging,
+  routed: RoutedEvent<T>,
+  start: number,
+  stateFor: (id: string) => T,
+  seedEventFor: (id: string) => JoinSeedEvent<T>
 ): readonly ProjectionJoinSource[] {
-  const event = detachedEvent(routed.event);
-  if (!event) return [];
+  // Seed visits already share the immutable event with authoritative replay.
+  const { event } = routed;
   const found = new Map<string, ProjectionJoinSource>();
   const local: ReductionLinks = {
-    memberships: memberships.discovery(), missingLinks: new Map(),
-    links: new Map(), membershipReads: new Set(), stagedLinks: new Map()
+    memberships: memberships.discovery(),
+    missingLinks: new Map(),
+    links: new Map(),
+    membershipReads: new Set(),
+    stagedLinks: new Map()
   };
   for (let index = start; index < routed.targetIds.length; index += 1) {
     const id = routed.targetIds[index]!;
@@ -36,7 +31,7 @@ export function discoverSiblingKeys<T>(
       if (!isPortableProjectionChangeJson(state)) break;
       const ctx = createReductionContext(local, id, undefined, seedEventFor(id));
       produce<T>(state, (draft) => {
-        if (observeThenable(routed.handler(draft, event, ctx))) throw new Error('Projection handler must be synchronous.');
+        ctx.run(draft, event, routed.handler);
         // Revoke the draft without finalizing any speculative edits.
         throw handlerCompleted;
       });

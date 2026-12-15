@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProjection, JoinTurnBudget, joinMembershipKey, type ProjectionContext,
-  type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import {
+  createProjection,
+  type ProjectionContext
+} from '@redemeine/projection';
+import {
+  JoinTurnBudget,
+  joinMembershipKey,
+  type ProjectionSourceCommitStorePort
+} from '@redemeine/projection-runtime-core';
 import { coordinator, fixtureCoverage, fixtureOptions, fixtureRecording, snapshot, strategy, type State, turn } from './joinMembershipFixture';
 import { completed } from './joinMembershipScenarios';
 

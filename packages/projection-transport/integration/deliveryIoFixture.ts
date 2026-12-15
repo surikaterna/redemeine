@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProjection, type ProjectionQueueRegistryManifest, type ProjectionSourceCommitStorePort, projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
+import { type ProjectionQueueRegistryManifest, type ProjectionSourceCommitStorePort, projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
 import {
   type MongoProjectionChangesRecord,
   createMongoJoinedSourceCommitStore,

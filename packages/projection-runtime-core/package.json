@@ -37,6 +37,7 @@
   },
   "private": true,
   "dependencies": {
+    "@redemeine/projection": "workspace:*",
     "immer": "11.2.10"
   },
   "devDependencies": {

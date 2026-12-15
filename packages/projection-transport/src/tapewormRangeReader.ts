@@ -24,8 +24,8 @@ export interface TapewormIndexedCommit {
   readonly encodedByteLength: number;
 }
 
-function encodedEntry(entry: TapewormIndexedCommit): ProjectionEncodedSourceCommit | null {
-  const decoded = decodeTapewormProjectionCommit(entry.commit, entry.commit.id);
+function encodedEntry(entry: TapewormIndexedCommit, expectedPartitionId?: string): ProjectionEncodedSourceCommit | null {
+  const decoded = decodeTapewormProjectionCommit(entry.commit, entry.commit.id, expectedPartitionId);
   if (decoded.status === 'malformed') return null;
   if (!Number.isSafeInteger(entry.encodedByteLength) || entry.encodedByteLength <= 0) return null;
   return { commit: decoded.commit, encodedByteLength: entry.encodedByteLength };
@@ -36,7 +36,8 @@ function unavailable(request: ProjectionCompleteCommitRangeRequest, details: str
 }
 
 export function createTapewormCompleteCommitRangeReader(
-  source: TapewormIndexedCommitRangeCapability
+  source: TapewormIndexedCommitRangeCapability,
+  expectedPartitionId?: string
 ): ProjectionCompleteCommitRangeReader {
   if (source.completeCommitBoundaries !== true || source.indexedByCommitSequence !== true) {
     throw new Error('Tapeworm indexed complete-commit capability is required. queryStream is not safe for this adapter.');
@@ -48,9 +49,9 @@ export function createTapewormCompleteCommitRangeReader(
         streamId: request.sourceId,
         afterCommitSequence: request.afterSequence,
         throughCommitSequence: request.throughSequence,
-        limit: request.maxCommits + 1
+        limit: Math.min(request.maxCommits + 1, Number.MAX_SAFE_INTEGER)
       });
-      const entries = wires.map(encodedEntry);
+      const entries = wires.map((wire) => encodedEntry(wire, expectedPartitionId));
       if (entries.some((entry) => entry === null)) return unavailable(request, 'Tapeworm returned a malformed or sliced commit.');
       const completeEntries = entries.filter((entry): entry is ProjectionEncodedSourceCommit => entry !== null);
       return boundEntries(request, completeEntries);

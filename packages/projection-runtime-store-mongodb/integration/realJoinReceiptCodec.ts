@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  joinMembershipKey, type CommitProjectionSourceCommitRequest, type JoinSeedProvenance,
-  type JoinedSourceCommitStorePort, type LoadProjectionSourceCommitSnapshotRequest
+  joinMembershipKey,
+  type CommitProjectionSourceCommitRequest,
+  type JoinedSourceCommitStorePort,
+  type LoadProjectionSourceCommitSnapshotRequest
 } from '@redemeine/projection-runtime-core';
+import type { JoinSeedProvenance } from '@redemeine/projection';
 import { BSON, type CommandStartedEvent, type Db, type MongoClient } from 'mongodb';
 import { decodeMongoProjectionChangesReceipt, createMongoJoinedSourceCommitStore, type MongoProjectionChangesRecord,
   type ProjectionDedupeRecord, type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord } from '../src';

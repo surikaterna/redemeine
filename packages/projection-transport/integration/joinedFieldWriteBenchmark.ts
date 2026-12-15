@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BSON, MongoClient, type CommandStartedEvent, type CommandSucceededEvent, type Db } from 'mongodb';
+import { createProjection } from '@redemeine/projection';
 import type { ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type { MongoJoinedSourceCommitStoreOptions } from '@redemeine/projection-runtime-store-mongodb';
 import { fixtureOptions, fixtureRecording, joinedFixtureScope, turn } from './joinMembershipFixture';
 import { summarizeLatency } from './sourceProgressBenchmarkSupport';
 
 type Runtime = {
-  core: typeof import('@redemeine/projection-runtime-core');
   worker: typeof import('@redemeine/projection-worker-core');
   mongo: typeof import('@redemeine/projection-runtime-store-mongodb');
 };
@@ -18,10 +18,10 @@ type Scenario = { bytes: number; recording: boolean; change: 'leaf' | 'array' };
 
 async function loadRuntime(root: string): Promise<Runtime> {
   const load = (name: string) => import(pathToFileURL(resolve(root, `packages/${name}/dist/index.js`)).href);
-  const [core, worker, mongo] = await Promise.all([
-    load('projection-runtime-core'), load('projection-worker-core'), load('projection-runtime-store-mongodb')
+  const [worker, mongo] = await Promise.all([
+    load('projection-worker-core'), load('projection-runtime-store-mongodb')
   ]);
-  return { core, worker, mongo };
+  return { worker, mongo };
 }
 
 function openStore(runtime: Runtime, client: MongoClient, db: Db) {
@@ -44,7 +44,7 @@ function openStore(runtime: Runtime, client: MongoClient, db: Db) {
 function openCoordinator(runtime: Runtime, store: ProjectionSourceCommitStorePort<State>, scenario: Scenario) {
   const board = { aggregateType: 'Board', pure: { eventProjectors: { open() {} } } };
   const order = { aggregateType: 'Order', pure: { eventProjectors: { step() {} } } };
-  const definition = runtime.core.createProjection('boards', (): State => ({ unrelated: 's'.repeat(scenario.bytes), leaf: 0, items: [] }))
+  const definition = createProjection('boards', (): State => ({ unrelated: 's'.repeat(scenario.bytes), leaf: 0, items: [] }))
     .from(board, { open(draft) { draft.leaf = 1; } })
     .join(order, { step(draft) {
       if (scenario.change === 'leaf') draft.leaf = 3 - draft.leaf;

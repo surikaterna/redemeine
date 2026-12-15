@@ -1,4 +1,5 @@
 import {
+  ownProjectionJson,
   type ProjectionJsonObject,
   type ProjectionSourceCommit,
   validateProjectionSourceCommit
@@ -57,9 +58,31 @@ function toSourceCommit(wire: Record<string, unknown>): unknown {
 
 export function decodeTapewormProjectionCommit(
   candidate: unknown,
-  expectedMessageId?: string
+  expectedMessageId?: string,
+  expectedPartitionId?: string
+): DecodeTapewormCommitResult {
+  return decode(candidate, expectedMessageId, expectedPartitionId, false);
+}
+
+/** Lean Rabbit owns the fresh JSON.parse value and transfers the normalized graph to dispatch. */
+export function decodeOwnedTapewormProjectionCommit(
+  candidate: unknown,
+  expectedMessageId: string | undefined,
+  expectedPartitionId: string
+): DecodeTapewormCommitResult {
+  return decode(candidate, expectedMessageId, expectedPartitionId, true);
+}
+
+function decode(
+  candidate: unknown,
+  expectedMessageId: string | undefined,
+  expectedPartitionId: string | undefined,
+  owned: boolean
 ): DecodeTapewormCommitResult {
   if (!isRecord(candidate)) return { status: 'malformed', reason: 'Commit wire must be an object.' };
+  if (expectedPartitionId !== undefined && candidate.partitionId !== expectedPartitionId) {
+    return { status: 'malformed', reason: 'Commit partitionId does not match the queue partition.' };
+  }
   if (expectedMessageId === undefined || expectedMessageId.length === 0) {
     return { status: 'malformed', reason: 'Rabbit messageId is required.' };
   }
@@ -67,8 +90,22 @@ export function decodeTapewormProjectionCommit(
     return { status: 'malformed', reason: 'Rabbit messageId must equal the Tapeworm commit id.' };
   }
   const decoded = toSourceCommit(candidate);
+  if (owned && !ownProjectionJson(decoded)) return { status: 'malformed', reason: 'Commit must contain plain JSON data.' };
   const validation = validateProjectionSourceCommit(decoded);
-  return validation.valid
-    ? { status: 'valid', commit: validation.value }
-    : { status: 'malformed', reason: `Invalid Tapeworm commit: ${validation.issues.join(',')}` };
+  if (!validation.valid) return { status: 'malformed', reason: `Invalid Tapeworm commit: ${validation.issues.join(',')}` };
+  if (expectedPartitionId !== undefined && !hasLeanCommitIdentities(validation.value)) {
+    return { status: 'malformed', reason: 'Commit contains invalid event identities or versions.' };
+  }
+  return { status: 'valid', commit: validation.value };
+}
+
+export function hasLeanCommitIdentities(commit: ProjectionSourceCommit): boolean {
+  const seen = new Set<string>();
+  for (let index = 0; index < commit.events.length; index++) {
+    const event = commit.events[index]!;
+    if (seen.has(event.eventId) || !Number.isSafeInteger(event.streamVersion)) return false;
+    seen.add(event.eventId);
+    if ([event.aggregateId, event.aggregateType, event.type].some((identity) => /\p{Surrogate}/u.test(identity))) return false;
+  }
+  return true;
 }

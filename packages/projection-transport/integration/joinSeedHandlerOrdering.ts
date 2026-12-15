@@ -5,10 +5,16 @@ import { bindJoinSeedReader } from '@redemeine/projection-worker-core';
 import { orderId, turn } from './joinMembershipFixture';
 import { evidence, fixtureRuntime, OrderProjection, read, type Backend, type State } from './joinSeedFixture';
 
-type Mode = 'active' | 'cancel' | 'throw' | 'multiple' | 'forward-first';
-const Board = { aggregateType: 'Board', pure: { eventProjectors: {
-  attach: (_draft: unknown, _event: { payload: { mode: Mode } }) => {}, check: () => {}
-} } };
+type Mode = 'active' | 'cancel' | 'throw' | 'multiple' | 'forward-first' | 'reordered';
+const Board = {
+  aggregateType: 'Board',
+  pure: {
+    eventProjectors: {
+      attach: (_draft: unknown, _event: { payload: { mode: Mode } }) => {},
+      check: () => {}
+    }
+  }
+};
 const Order = { aggregateType: 'Order', pure: { eventProjectors: { delta: () => {} } } };
 const binding = joinInitializer(Order, { from: 'projection', projection: OrderProjection });
 const secondOrder = 'second-order';
@@ -20,8 +26,10 @@ function fixture(initializations: string[]) {
         draft.effects.push('attach');
         if (mode === 'forward-first') ctx.subscribeTo(Order, orderId);
         ctx.subscribeTo(binding, orderId);
+        if (mode === 'reordered') ctx.unsubscribeFrom(Order, orderId);
         ctx.subscribeTo(binding, secondOrder);
-        if (mode !== 'multiple') ctx.unsubscribeFrom(Order, secondOrder);
+        if (mode === 'reordered') ctx.subscribeTo(binding, orderId);
+        else if (mode !== 'multiple') ctx.unsubscribeFrom(Order, secondOrder);
         if (mode === 'cancel') ctx.unsubscribeFrom(Order, orderId);
         if (mode === 'throw') throw new Error('attaching handler failed');
       },
@@ -33,15 +41,18 @@ function fixture(initializations: string[]) {
     .onJoinInitialize(binding, (draft, seed, info) => {
       initializations.push(info.provenance.aggregateId);
       assert.deepEqual(draft.effects.slice(-1), ['attach']);
-      draft.total = seed.booking.total;
+      const { mode } = info.event.payload;
+      draft.total = mode === 'reordered' ? draft.total * 10 + seed.booking.total : seed.booking.total;
     })
-    .hooks({ afterEach(draft, event) {
-      if (event.type !== 'attach') return;
-      const { mode } = event.payload;
-      const expected = mode === 'cancel' || mode === 'forward-first' ? 0 : 42;
-      assert.equal(draft.total, expected, 'afterEach must observe the initialized draft');
-      draft.effects.push(`hook:${draft.total}`);
-    } })
+    .hooks({
+      afterEach(draft, event) {
+        if (event.type !== 'attach') return;
+        const { mode } = event.payload;
+        const expected = mode === 'cancel' || mode === 'forward-first' ? 0 : 42;
+        assert.equal(draft.total, expected, 'afterEach must observe the initialized draft');
+        draft.effects.push(`hook:${draft.total}`);
+      }
+    })
     .deduplication({ strategy: 'own_record' })
     .buildCommitDefinition();
 }
@@ -52,17 +63,24 @@ export async function seedHandlerOrdering(backend: Backend, compatibility: boole
   const initializations: string[] = [];
   const discovered: string[] = [];
   const definition = fixture(initializations);
-  const reader = bindJoinSeedReader(binding, { seedGeneration: 'producer-g1', policy: 'proven', async readOne(id) {
-    providerCalls.push(id);
-    return { state: { booking: { total: 42 } },
-      provenance: evidence(id, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 }) };
-  } });
+  const reader = bindJoinSeedReader(binding, {
+    seedGeneration: 'producer-g1',
+    policy: 'proven',
+    async readOne(id) {
+      providerCalls.push(id);
+      return {
+        state: { booking: { total: mode === 'reordered' ? (id === orderId ? 4 : 2) : 42 } },
+        provenance: evidence(id, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 })
+      };
+    }
+  });
   const runtime = fixtureRuntime(backend, { definition, reader });
   const store = backend.store();
   let submissions = 0;
   const worker = runtime.start({
     sourceCommitSnapshotCapability: compatibility ? undefined : store.sourceCommitSnapshotCapability,
-    joinSeedCapability: store.joinSeedCapability, joinMembershipCapability: store.joinMembershipCapability,
+    joinSeedCapability: store.joinSeedCapability,
+    joinMembershipCapability: store.joinMembershipCapability,
     projectionChangesCapability: store.projectionChangesCapability,
     loadProjectionSourceCommitSnapshot(req) {
       discovered.push(...req.links.map(({ aggregateId }) => aggregateId));
@@ -80,8 +98,9 @@ export async function seedHandlerOrdering(backend: Backend, compatibility: boole
     assert.deepEqual([submissions, providerCalls, discovered], [0, [], []]);
     return;
   }
-  const seeded = mode === 'active' || mode === 'multiple';
-  const expectedCalls = mode === 'multiple' ? [orderId, secondOrder] : seeded ? [orderId] : [];
+  const multiple = mode === 'multiple' || mode === 'reordered';
+  const seeded = mode === 'active' || multiple;
+  const expectedCalls = multiple ? [orderId, secondOrder] : seeded ? [orderId] : [];
   const total = seeded ? 42 : 0;
   const effects = ['attach', `hook:${total}`, `next:${total}`];
   assert.equal(outcome.status, 'completed', JSON.stringify(outcome));
@@ -92,6 +111,15 @@ export async function seedHandlerOrdering(backend: Backend, compatibility: boole
   assert.deepEqual(stored.states, [{ total, effects }]);
   assert.deepEqual(stored.row.targetDocumentIds, mode === 'cancel' ? [] : ['A']);
   assert.equal(stored.row.seeds?.length ?? 0, Number(seeded));
+  if (mode === 'reordered') {
+    const records = await backend.history();
+    const record = records.find(({ sourceId }) => sourceId === source);
+    assert(record?.kind === 'projection_changes');
+    assert.deepEqual(
+      record.targets[0]?.transitions[0]?.joinSeeds?.map((proof) => proof.aggregateId),
+      expectedCalls
+    );
+  }
   if (mode !== 'active') return;
   const repeat = await worker.process(turn(source, 1, 'A', [['attach', { mode }], ['check']], 'Board'));
   assert.equal(repeat.status, 'completed', JSON.stringify(repeat));

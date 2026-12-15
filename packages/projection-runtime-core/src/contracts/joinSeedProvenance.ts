@@ -1,5 +1,6 @@
 import { types } from 'node:util';
-import type { JoinSeedKey, JoinSeedPosition, JoinSeedProvenance } from '../joinSeed';
+import type { JoinSeedPosition, JoinSeedProvenance } from '@redemeine/projection';
+import type { JoinSeedKey } from '@redemeine/projection/seed-contract';
 import { isCanonicalProjectionUuid } from './sourceCommit';
 import { isPortableProjectionChangeKey } from './projectionChangeJson';
 

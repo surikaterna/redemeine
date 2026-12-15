@@ -44,7 +44,15 @@ export type {
   ProjectionDefinitionCommitOutcome,
   ProjectionDefinitionCommitResult
 } from './commitCoordinatorContracts';
+export type {
+  ProjectionCommitDispatch,
+  ProjectionCommitDispatchOutcome,
+  ProjectionDispatchDefinitionOutcome,
+  ProjectionDispatchDefinitionResult
+} from './commitDispatchContracts';
 export { createProjectionCommitCoordinator } from './createProjectionCommitCoordinator';
+export { createGreenfieldProjectionCommitCoordinator } from './createGreenfieldProjectionCommitCoordinator';
+export type { GreenfieldProjectionCommitCoordinatorOptions, GreenfieldProjectionCommitRegistration } from './createGreenfieldProjectionCommitCoordinator';
 export { bindJoinSeedReader, joinSeedDeployments } from './joinSeedReaders';
 export type { JoinSeedReader, JoinSeedRead } from './joinSeedReaders';
 export { reduceProjectionSourceCommit } from './projectionCommitReducer';

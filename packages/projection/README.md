@@ -4,7 +4,7 @@ Type-safe read-model projections for Redemeine event-sourced aggregates.
 
 ## Overview
 
-`@redemeine/projection` defines how domain events are folded into read-model documents. A projection declares which aggregate streams it consumes, how each event type mutates document state, and how events map to document identities. The package produces a `ProjectionDefinition` — a pure data structure that a runtime daemon (not included here) feeds events into.
+`@redemeine/projection` defines how domain events are folded into read-model documents. A projection declares which aggregate streams it consumes, how each event type mutates document state, and how events map to document identities. The package produces a `ProjectionDefinition` — a pure data structure that a runtime coordinator (not included here) feeds events into.
 
 The builder infers event payload types from your aggregate's `pure.eventProjectors`, so handler signatures stay in sync with the write model without manual type declarations.
 
@@ -91,7 +91,7 @@ const invoiceSummary = createProjection<InvoiceSummary>(
 | `identity` | Maps an event to one or more document IDs |
 | `hooks` | Cross-cutting lifecycle hooks |
 
-The definition is inert data. A runtime daemon reads this structure to wire up subscriptions and apply events.
+The definition is inert data. A runtime coordinator reads this structure to wire up subscriptions and apply events.
 
 ### The Builder API
 
@@ -393,7 +393,7 @@ test('mirror delegates to aggregate applyToDraft', () => {
 
 ### Why separate definition from runtime?
 
-`ProjectionDefinition` is plain data — testable without a daemon, serializable, portable across runtime implementations.
+`ProjectionDefinition` is plain data — testable without a runtime, serializable, portable across runtime implementations.
 
 ### Why infer types from `pure.eventProjectors`?
 
@@ -401,7 +401,7 @@ The aggregate builder declares canonical event projector signatures with full pa
 
 ### Why `applyToDraft` instead of `apply`?
 
-Projection handlers already run inside the daemon's Immer `produce` pass. The aggregate's `apply` also wraps in `produce`. Nesting creates a frozen intermediate that the outer pass tries to mutate. `applyToDraft` does the same routing on an already-mutable draft.
+Projection handlers already run inside the coordinator's Immer `produce` pass. The aggregate's `apply` also wraps in `produce`. Nesting creates a frozen intermediate that the outer pass tries to mutate. `applyToDraft` does the same routing on an already-mutable draft.
 
 ### Why `inherit` instead of `fallback`?
 

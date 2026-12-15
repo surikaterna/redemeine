@@ -1,5 +1,5 @@
 import { expect, jest, test } from '@jest/globals';
-import { joinInitializer } from '@redemeine/projection-runtime-core';
+import { joinInitializer } from '@redemeine/projection';
 import { bindJoinSeedReader } from '../src/joinSeedReaders';
 import { JoinSeedTurn } from '../src/joinSeedTurn';
 

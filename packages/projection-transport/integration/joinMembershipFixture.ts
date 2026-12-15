@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { createProjection } from '@redemeine/projection';
 import {
-  createProjection, createProjectionDispatchBindingProof, type ProjectionCommitDefinition, type ProjectionJsonObject,
-  type ProjectionQueueRegistryManifest, type ProjectionSourceCommit, type ProjectionSourceCommitStorePort
+  createProjectionDispatchBindingProof,
+  type ProjectionCommitDefinition,
+  type ProjectionJsonObject,
+  type ProjectionQueueRegistryManifest,
+  type ProjectionSourceCommit,
+  type ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
 import { createProjectionCommitCoordinator, type ProjectionCommitCoordinatorOptions } from '@redemeine/projection-worker-core';
 

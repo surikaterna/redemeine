@@ -28,7 +28,6 @@ Redemeine is a composable toolkit for building event-sourced systems in TypeScri
 | `@redemeine/saga` | Process manager (saga) builder for long-running workflows |
 | `@redemeine/saga-runtime` | Saga execution runtime with aggregate coordination |
 | `@redemeine/projection-runtime-core` | Core projection runtime engine with pluggable storage |
-| `@redemeine/projection-runtime` | High-level projection runtime orchestration |
 | `@redemeine/projection-runtime-store-inmemory` | In-memory storage adapter for projection runtime |
 | `@redemeine/projection-runtime-store-mongodb` | MongoDB storage adapter for projection runtime |
 | `@redemeine/projection-router-core` | Event routing for projection dispatch |
@@ -105,6 +104,8 @@ const OrderSummary = createProjection('order-summary', () => ({
   })
   .build();
 ```
+
+For a new single-owner Rabbit/Mongo deployment, see the [greenfield projection service](./docs/architecture/greenfield-projection-service.md).
 
 ### Test Fixtures
 

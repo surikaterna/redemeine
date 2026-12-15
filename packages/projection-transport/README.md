@@ -2,6 +2,45 @@
 
 Private nonsharded transport adapters for commit-native projections.
 
+## Greenfield single-owner service
+
+Use `openGreenfieldProjectionService` from `@redemeine/projection-transport/greenfield`.
+It composes the dedicated Rabbit consumer, ordered lean coordinator, and majority Mongo store;
+no legacy setup, routine source, or side store is required. The
+[greenfield runbook](../../docs/architecture/greenfield-projection-service.md) covers the host
+owner directory, exact conditions for restarting, and exceptional recovery. Do not use the
+accepted-baseline procedure below for this service.
+
+All greenfield joins store target-owned sets. Plain `.join()` observes this membership;
+`.joinRight()` adds event candidates, and typed first attach may initialize an edge.
+Calling `subscribeTo` or `unsubscribeFrom` edits only the current document's edge.
+Do not rely on the earlier greenfield preview's plain-join replacement or slot clearing.
+
+`GREENFIELD_DIRECT_WINDOW=1 pnpm run test:projection-greenfield` adds a source-only
+two-delivery experiment on a disposable bounded broker. This is not a service option.
+Public Rabbit credit and delivery width remain one. The experiment requires definition
+width one, credit of at least two, exclusive namespaces with no concurrent DDL, immutable
+inputs and deterministic callbacks. Before consuming, it checks that **every** view is an
+existing plain collection with only the default `_id` index. Missing proof, joins, seed
+readers, history or separate progress keep the entire session serial.
+
+At most two decoded deliveries, including results awaiting settlement, share the raw
+FIFO budget. Independent later effects may be durable before an earlier failure. ACK
+calls are individual, ordered and not broker confirmations. Requeue and replay rely on
+the qualified classic queue and target-local progress; unresolved writes still fence
+the owner. Queue deletion tests cancellation only, not preservation of deleted messages.
+
+Run `pnpm run test:projection-greenfield` from the repository root for the integrated
+[qualification](../../docs/architecture/greenfield-projection-qualification.md). To test
+only the lower-level Rabbit adapter with a typed dispatch stub:
+
+```sh
+RABBIT_URL=amqp://guest:guest@127.0.0.1:5672 \
+  pnpm --dir packages/projection-transport exec tsx --tsconfig tsconfig.integration.json integration/realLeanRabbit.ts
+```
+
+## Legacy accepted-baseline adapter
+
 - Tapeworm is pinned to `0.6.0`. The range reader requires an indexed
   `readCommitRangeByCommitSequence` capability that guarantees complete commit boundaries. It
   deliberately does not fall back to `queryStream(fromEventSequence)`, because Tapeworm may slice
