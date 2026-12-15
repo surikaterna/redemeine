@@ -44,8 +44,7 @@ function checkTypes(tsc, consumer, declaration, cwd = temporaryDirectory) {
   assert.equal(result.status, 0, result.stdout);
   const files = result.stdout.split(/\r?\n/).map((file) => resolve(file));
   for (const entry of [declaration].flat()) {
-    assert.ok(files.includes(join(cwd, 'node_modules/@redemeine/projection/dist', entry)),
-      `${consumer} did not load the installed ${entry}`);
+    assert.ok(files.includes(join(cwd, 'node_modules/@redemeine/projection/dist', entry)), `${consumer} did not load the installed ${entry}`);
   }
 }
 
@@ -54,8 +53,7 @@ function compileAuthoringFixtures(tsc, cwd) {
   const source = readFileSync(join(repoRoot, 'bin/fixtures', `${name}.ts`), 'utf8');
   for (const mode of ['m', 'c']) {
     const ts = `${name}.${mode}ts`;
-    writeFileSync(join(cwd, ts), mode === 'm' ? source :
-      source.replace(/import \* as (\w+) from ('[^']+');/g, 'import $1 = require($2);'));
+    writeFileSync(join(cwd, ts), mode === 'm' ? source : source.replace(/import \* as (\w+) from ('[^']+');/g, 'import $1 = require($2);'));
     const suffix = mode === 'm' ? 'ts' : 'cts';
     checkTypes(tsc, ts, [`index.d.${suffix}`, `seed-contract.d.${suffix}`], cwd);
     run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd });
@@ -68,12 +66,20 @@ function checkStandalone(tsc, projectionTarball) {
   run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', projectionTarball], { cwd });
   assert.deepEqual(readdirSync(join(cwd, 'node_modules/@redemeine')), ['projection']);
   compileAuthoringFixtures(tsc, cwd);
-  run(process.execPath, ['--input-type=module', '--eval', `
+  run(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `
     import { verifyStandalone } from './projection-packed-authoring.mjs';
     import cjs from './projection-packed-authoring.cjs';
     verifyStandalone();
     cjs.verifyStandalone();
-  `], { cwd });
+  `
+    ],
+    { cwd }
+  );
 }
 
 try {
@@ -95,7 +101,10 @@ try {
     .filter((name) => name.endsWith('.tgz'))
     .map((name) => join(temporaryDirectory, name));
   const tsc = join(runtimeDirectory, 'node_modules/typescript/bin/tsc');
-  checkStandalone(tsc, tarballs.find((file) => /\/redemeine-projection-\d/.test(file)));
+  checkStandalone(
+    tsc,
+    tarballs.find((file) => /\/redemeine-projection-\d/.test(file))
+  );
   const immerDirectory = realpathSync(join(runtimeDirectory, 'node_modules/immer'));
   const nodeTypesDirectory = realpathSync(join(repoRoot, 'node_modules/@types/node'));
   run(
@@ -465,9 +474,13 @@ await client.close();
   copyFileSync(join(repoRoot, 'bin/fixtures', packedSeeds), join(temporaryDirectory, packedSeeds));
   run(process.execPath, [join(temporaryDirectory, packedSeeds)]);
   const hostedSeed = 'projection-greenfield-seeded.mjs';
+  const runner = 'projection-installed-runner.mjs';
+  copyFileSync(join(repoRoot, 'bin/fixtures', runner), join(temporaryDirectory, runner));
   copyFileSync(join(repoRoot, 'bin/fixtures', hostedSeed), join(temporaryDirectory, hostedSeed));
   run(process.execPath, [join(temporaryDirectory, hostedSeed)]);
   if (process.env.REDEMEINE_MONGO_URI && process.env.REDEMEINE_RABBIT_URI) {
+    for (const format of ['esm', 'cjs', 'peer']) run(process.execPath, [join(temporaryDirectory, hostedSeed), format]);
+    console.log('✅ Installed runner with ESM/CJS definitions, causal reads, seed re-observation and peer loss passed.');
     console.log('✅ Hosted first attach through installed transport and externally bound reader passed on Rabbit and Mongo.');
   }
   console.log('✅ Installed projection ESM/CJS contracts and authored native set dispatch passed.');

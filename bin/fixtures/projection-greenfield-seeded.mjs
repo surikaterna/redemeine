@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProjection, joinInitializer } from '@redemeine/projection';
+import * as authoring from '@redemeine/projection';
 import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
 import { bindJoinSeedReader } from '@redemeine/projection-worker-core';
 import { connect } from 'amqplib';
 import { MongoClient } from 'mongodb';
+import { installedRunner } from './projection-installed-runner.mjs';
 
+const format = process.argv[2];
+const { createProjection, joinInitializer } = format === 'cjs' ? createRequire(import.meta.url)('@redemeine/projection') : authoring;
 const aggregate = (aggregateType) => ({ aggregateType, initialState: { lower: { total: 0 } }, pure: { eventProjectors: {} } });
 const primary = aggregate('Board');
 const order = Object.assign(() => undefined, aggregate('Order'));
@@ -38,13 +42,21 @@ const database = `packed_seed_${randomUUID().replaceAll('-', '')}`;
 const ownerDirectory = await mkdtemp(join(tmpdir(), 'packed-projection-owner-'));
 const { REDEMEINE_MONGO_URI: mongoUri, REDEMEINE_RABBIT_URI: rabbitUrl } = process.env;
 let reads = 0;
+const provider = format && mongoUri ? new MongoClient(mongoUri) : undefined;
 const seed = bindJoinSeedReader(binding, {
   policy: 'bestEffort',
   seedGeneration: 'snapshot-1',
   async readOne(aggregateId) {
     reads++;
     return {
-      state: { lower: { total: 41 } },
+      state: provider
+        ? (
+            await provider
+              .db(database)
+              .collection('producer')
+              .findOne({ _id: aggregateId }, { readConcern: { level: 'majority' } })
+          ).state
+        : { lower: { total: 41 } },
       provenance: {
         aggregateType: 'Order',
         aggregateId,
@@ -142,11 +154,15 @@ async function dispatch() {
 }
 
 try {
-  if (mongoUri && rabbitUrl) await dispatch();
+  if (format && mongoUri && rabbitUrl) {
+    await installedRunner(options, provider.db(database), format === 'peer');
+    assert.equal(reads, format === 'peer' ? 0 : 1);
+  } else if (mongoUri && rabbitUrl) await dispatch();
   else {
     await assert.rejects(openGreenfieldProjectionService({ ...options, ownerDirectory: join(ownerDirectory, 'absent') }), { code: 'ENOENT' });
     assert.equal(reads, 0);
   }
 } finally {
+  await provider?.close();
   await rm(ownerDirectory, { recursive: true, force: true });
 }

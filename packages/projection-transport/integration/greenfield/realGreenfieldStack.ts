@@ -14,6 +14,7 @@ import { epochFailure, joinedElectionAndHandoff, readFailure } from './joinedCau
 import { joinedContexts } from './joinedContexts';
 import { joinedLatePublication, joinedProcessDeath, latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
+import { runnerDeliveryAndDrain, runnerPause, runnerPeerLoss, runnerRejectsInvalidDatabase } from './productionRunner';
 import { refusesQueue, unsupportedQueues } from './queueTopology';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
@@ -35,8 +36,8 @@ async function main() {
     assert.equal(hosts.length, 3);
     const rabbitVersion = rabbit.connection.serverProperties.version;
     assert.equal(rabbitVersion, '4.1.4');
-    const run = async <T>(label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<T>) => {
-      const f = await fixture(mongo.db(`green_${label}`), admin);
+    const run = async <T>(label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<T>, database = `green_${label}`) => {
+      const f = await fixture(mongo.db(database), admin);
       try {
         return await operation(f);
       } finally {
@@ -80,6 +81,12 @@ async function main() {
       console.log(`Unsupported queue rejected: ${name}`);
     }
     await run('startup', pristineStartup);
+    await withWire('runner_invalid_db', runnerRejectsInvalidDatabase);
+    const maxLengthRunnerDatabase = `green_runner-${'å'.repeat(25)}`; // 63 UTF-8 bytes.
+    await run('runner_delivery', (f) => runnerDeliveryAndDrain(f, mongo), maxLengthRunnerDatabase);
+    await run('runner_loss', runnerPeerLoss);
+    await withWire('runner_terminal', (f) => runnerPause(f, mongo, false));
+    await withWire('runner_unresolved', (f) => runnerPause(f, mongo, true));
     await withWire('unsupported_registration', unsupportedRegistrations);
     const host = await run('host', hostIo);
     await withWire('paused_handoff', cleanPausedRecovery);
@@ -123,7 +130,7 @@ async function main() {
       required('GREENFIELD_RECEIPT'),
       `${JSON.stringify(
         {
-          bead: 'redemeine-9hxs.2',
+          bead: 'redemeine-jw4s.8',
           revision: required('GREENFIELD_REVISION'),
           dirty: required('GREENFIELD_DIRTY') !== 'false',
           versions: { node: process.version, mongo: version, rabbit: rabbitVersion },
@@ -135,6 +142,11 @@ async function main() {
             ...deliveryCases.map((scenario) => `delivery:${scenario}`),
             ...routing.map(({ label }) => `delivery:${label}`),
             'pristineStartup',
+            'runnerRejectsInvalidDatabase',
+            'runnerDeliveryAndDrain',
+            'runnerPeerLoss',
+            'runnerTerminalHandoff',
+            'runnerUnresolvedOwnerHeld',
             'unsupportedRegistrations',
             'deadLetter',
             'asymmetricLossSameOwner',
