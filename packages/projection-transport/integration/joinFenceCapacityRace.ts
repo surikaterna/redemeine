@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProjection, JOIN_MEMBERSHIP_FENCE_CAPACITY, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
+import { JOIN_MEMBERSHIP_FENCE_CAPACITY, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type { CommandStartedEvent } from 'mongodb';
 import { fenceRequest, seedIds } from './joinFenceWriteBudget';
 import { coordinator, fixtureCoverage, fixtureOptions, fixtureRecording, snapshot, type State, turn } from './joinMembershipFixture';
@@ -57,13 +58,13 @@ function observe(store: Store, prepared: boolean, intervene: () => Promise<void>
 }
 
 export async function runFenceCapacityRace(store: Store, prepared: boolean, scenario: Scenario, commands?: CommandStartedEvent[]) {
-  assert.equal((await store.commitProjectionSourceCommit(fenceRequest(initial, key))).status, 'committed');
+  assert.equal((await applyFixtureTurn(store, fenceRequest(initial, key))).status, 'committed');
   const input = turn(randomUUID(), 0, 'new', [['attach', { cancel: scenario === 'cancel' }]], 'Board');
   const won = scenario === 'winner-after-missing';
   const { port, counts } = observe(store, prepared, async () => {
     if (!won) return;
     const remove = fenceRequest([seedIds.slice(1)], key);
-    assert.equal((await store.commitProjectionSourceCommit({ ...remove, joinMembershipFences: [
+    assert.equal((await applyFixtureTurn(store, { ...remove, joinMembershipFences: [
       { ...remove.joinMembershipFences![0]!, expectedRevision: 1 }
     ] })).status, 'committed');
     await completed(coordinator(optionsFor(store, false)), input);
@@ -86,7 +87,7 @@ export async function runFenceCapacityRace(store: Store, prepared: boolean, scen
 
 export async function runFenceRereadRace(store: Store, prepared: boolean, recording: boolean, commands?: CommandStartedEvent[]) {
   const seed = fenceRequest([...initial, []], key);
-  assert.equal((await store.commitProjectionSourceCommit(seed)).status, 'committed');
+  assert.equal((await applyFixtureTurn(store, seed)).status, 'committed');
   const options = optionsFor(store, false);
   const definition = createProjection('boards', (id): State => ({ id, visits: ['old'] })).from(board, {
     attach(draft, event, ctx) {
@@ -102,7 +103,7 @@ export async function runFenceRereadRace(store: Store, prepared: boolean, record
   const grow = fenceRequest([['extra']], key);
   const { port, conflicts } = watchReread(store, prepared, async () => {
     // Grow one old fence by one occurrence and move the board off the entire old group.
-    assert.equal((await store.commitProjectionSourceCommit({ ...grow, joinMembershipFences: [
+    assert.equal((await applyFixtureTurn(store, { ...grow, joinMembershipFences: [
       { ...seed.joinMembershipFences!.at(-1)!, expectedRevision: 1, targetDocumentIds: ['extra'] }
     ] })).status, 'committed');
     await completed(coordinator(configured), rival);
@@ -172,3 +173,4 @@ function watchReread(store: Store, prepared: boolean, interfere: () => Promise<v
   };
   return { port, conflicts };
 }
+import { applyFixtureTurn } from './witnessFixtureTurn';

@@ -2,6 +2,8 @@
 
 The runner is a thin, process-owned entry point for the [greenfield service](greenfield-projection-service.md). The application selects trusted definitions at build time; the runner activates the service, and only the service owns admission, state, settlement and the durable owner epoch. There is no default registry, plugin/file/URL loader, hot reload, or Pylons ABI.
 
+Before launching, follow [Rabbit provisioning](greenfield-projection-service.md#provision-rabbit-ingress), including `scripts/check-greenfield-rabbit-provisioning.sh` on **every** serving node. Require a dedicated durable nonpriority classic queue, exclusive consumer and restricted credentials. Interlock topology and policy changes with shutdown; the runner cannot attest to broker settings. Channel or connection loss triggers drain, not reconnect.
+
 ## Application entry point
 
 The private workspace import is `@redemeine/projection-transport/runner`. Call it once from the foreground executable:

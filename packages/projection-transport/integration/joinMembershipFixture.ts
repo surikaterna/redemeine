@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { createProjection } from '@redemeine/projection';
 import {
-  createProjection, createProjectionDispatchBindingProof, type ProjectionCommitDefinition, type ProjectionJsonObject,
-  type ProjectionQueueRegistryManifest, type ProjectionSourceCommit, type ProjectionSourceCommitStorePort
+  createProjectionDispatchBindingProof,
+  type ProjectionCommitDefinition,
+  type ProjectionJsonObject,
+  type ProjectionQueueRegistryManifest,
+  type ProjectionSourceCommit,
+  type ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
 import { createProjectionCommitCoordinator, type ProjectionCommitCoordinatorOptions } from '@redemeine/projection-worker-core';
 
@@ -19,6 +24,7 @@ const order = { aggregateType: 'Order', pure: { eventProjectors: {
 export type State = { id: string; visits: string[] };
 export const strategy = { strategy: 'own_record' } as const;
 export const path = { aggregateType: 'Order', aggregateId: orderId };
+export const joinedFixtureScope = { projectionName: 'boards', projectionGeneration: 'set-generation' } as const;
 
 export function definition(deduplication: ProjectionCommitDefinition<State>['deduplication'] = strategy) {
   return createProjection('boards', (id): State => ({ id, visits: [] }))

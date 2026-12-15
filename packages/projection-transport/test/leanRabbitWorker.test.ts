@@ -8,8 +8,15 @@ describe('lean Rabbit admission', () => {
     await expect(worker.start(channel)).rejects.toThrow('ownership_unconfirmed');
     await worker.resume(confirmed);
     await worker.start(channel);
+    expect(channel.assertQueue).toHaveBeenCalledWith('projection', {
+      durable: true,
+      exclusive: false,
+      autoDelete: false,
+      arguments: { 'x-queue-type': 'classic' },
+      deadLetterExchange: 'errors'
+    });
     expect(channel.prefetch).toHaveBeenCalledWith(1);
-    expect(channel.consume).toHaveBeenCalledWith('projection', expect.any(Function), { noAck: false });
+    expect(channel.consume).toHaveBeenCalledWith('projection', expect.any(Function), { noAck: false, exclusive: true });
     for (const [tag, sequence] of [0, 0, 9, Number.MAX_SAFE_INTEGER].entries()) {
       const message = delivery(sequence, tag);
       channel.deliver(message);
@@ -22,16 +29,16 @@ describe('lean Rabbit admission', () => {
   });
 
   it('reports peer channel loss once, not intentional shutdown', async () => {
-    const onChannelLost = jest.fn();
-    const { worker, channel } = workerFixture({ onChannelLost });
+    const observeRabbitLoss = jest.fn();
+    const { worker, channel } = workerFixture({ observeRabbitLoss });
     await worker.resume(confirmed);
     await worker.start(channel);
     await worker.stop();
-    expect(onChannelLost).not.toHaveBeenCalled();
+    expect(observeRabbitLoss).not.toHaveBeenCalled();
     await worker.start(channel);
     channel.emit('close');
     await tick();
-    expect(onChannelLost).toHaveBeenCalledTimes(1);
+    expect(observeRabbitLoss.mock.calls).toEqual([[{ kind: 'rabbit_lost' }]]);
     await worker.stop();
   });
 
@@ -53,7 +60,8 @@ describe('lean Rabbit admission', () => {
   ])('permanently rejects invalid %s before invoking the engine', async (_label, payload, messageId) => {
     const { worker, channel, process } = workerFixture();
     const message = {
-      ...delivery(), content: Buffer.isBuffer(payload) ? payload : Buffer.from(JSON.stringify(payload)),
+      ...delivery(),
+      content: Buffer.isBuffer(payload) ? payload : Buffer.from(JSON.stringify(payload)),
       properties: messageId === undefined ? {} : { messageId }
     };
     await worker.resume(confirmed);
@@ -74,8 +82,16 @@ describe('lean Rabbit admission', () => {
     const visits: string[] = [];
     const durable = new Set<string>();
     const first = Promise.withResolvers<LeanProjectionDispatchOutcome>();
-    process.mockImplementationOnce(async () => { visits.push('P', 'Q'); durable.add('P'); return first.promise; });
-    process.mockImplementationOnce(async () => { visits.push('P (skip)', 'Q'); durable.add('Q'); return COMPLETED; });
+    process.mockImplementationOnce(async () => {
+      visits.push('P', 'Q');
+      durable.add('P');
+      return first.promise;
+    });
+    process.mockImplementationOnce(async () => {
+      visits.push('P (skip)', 'Q');
+      durable.add('Q');
+      return COMPLETED;
+    });
     await worker.resume(confirmed);
     await worker.start(channel);
     const message = delivery(0);
@@ -85,7 +101,9 @@ describe('lean Rabbit admission', () => {
     expect(channel.ack).not.toHaveBeenCalled();
     expect(durable).toEqual(new Set(['P']));
     first.resolve(RETRYABLE);
-    await new Promise<void>((resolve) => { channel.ack.mockImplementationOnce(() => resolve()); });
+    await new Promise<void>((resolve) => {
+      channel.ack.mockImplementationOnce(() => resolve());
+    });
     expect(visits).toEqual(['P', 'Q', 'P (skip)', 'Q']);
     expect(process).toHaveBeenCalledTimes(2);
     expect(channel.ack.mock.calls).toEqual([[message]]);
@@ -148,8 +166,9 @@ describe('lean Rabbit admission', () => {
     const next = new Channel();
     await expect(worker.start(next)).rejects.toThrow('unresolved');
     await expect(worker.runMaintenance(async () => {})).rejects.toThrow('unresolved');
-    await expect(worker.recover({ sourceId: wire().streamId, afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 1000 }))
-      .rejects.toThrow('unresolved');
+    await expect(worker.recover({ sourceId: wire().streamId, afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 1000 })).rejects.toThrow(
+      'unresolved'
+    );
     await expect(worker.resume(async () => false)).rejects.toThrow('not established');
     expect(process).toHaveBeenCalledTimes(1);
     await worker.resume(confirmed);
@@ -162,7 +181,9 @@ describe('lean Rabbit admission', () => {
 
   it('does not attempt a second settlement when an ACK throws', async () => {
     const { worker, channel, observeSettlement, process } = workerFixture();
-    channel.ack.mockImplementationOnce(() => { throw new Error('lost ACK'); });
+    channel.ack.mockImplementationOnce(() => {
+      throw new Error('lost ACK');
+    });
     await worker.resume(confirmed);
     await worker.start(channel);
     const active = delivery();
@@ -182,7 +203,9 @@ describe('lean Rabbit admission', () => {
   it('pauses before dead-lettering a valid terminal outcome', async () => {
     const { worker, channel, process } = workerFixture({ maxAttempts: 2 });
     process.mockResolvedValueOnce({ status: 'terminal', reason: 'definition rejected commit' });
-    channel.nack.mockImplementationOnce(() => { expect(worker.paused?.kind).toBe('terminal'); });
+    channel.nack.mockImplementationOnce(() => {
+      expect(worker.paused?.kind).toBe('terminal');
+    });
     await worker.resume(confirmed);
     await worker.start(channel);
     const active = delivery();

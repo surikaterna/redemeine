@@ -22,6 +22,7 @@ export type {
 export type {
   MongoCollectionLike,
   MongoProjectionStoreOptions,
+  MongoJoinedSourceCommitStoreOptions,
   MongoPatchPlanTelemetryEvent,
   MongoSourceCommitPatchPlanEvent,
   MongoPatchPlanMode,
@@ -35,14 +36,15 @@ export type {
   ProjectionJoinMembershipRecord
 } from './types';
 export { OWN_PROGRESS_INDEX } from './store/sourceCommitReadiness';
+export { assertMongoJoinFenceCatalog } from './joinFenceCatalog';
+export { decodeMongoProjectionChangesReceipt } from './store/sourceCommitReceiptCodec';
 
 export { MongoProjectionStore } from './MongoProjectionStore';
 export { MongoGreenfieldProjectionStore, type MongoGreenfieldCommitResolution } from './MongoGreenfieldProjectionStore';
 export type { MongoGreenfieldProjectionRegistration, MongoGreenfieldProjectionStoreOptions } from './greenfield/namespaces';
+export { createMongoJoinedSourceCommitStore, type MongoJoinedSourceCommitBootstrap } from './createMongoJoinedSourceCommitStore';
 export { MongoProjectionLinkStore, toLinkId } from './MongoProjectionLinkStore';
-export {
-  patch6902ToMongoUpdatePlan
-} from './patch6902ToMongoUpdatePlan';
+export { patch6902ToMongoUpdatePlan } from './patch6902ToMongoUpdatePlan';
 export { createPatchPlanTelemetryReport } from './patchPlanTelemetryReport';
 export type {
   MongoPatchPlanTelemetryReport,

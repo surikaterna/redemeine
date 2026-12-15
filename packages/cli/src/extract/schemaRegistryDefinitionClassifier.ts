@@ -1,5 +1,5 @@
 import * as ts from 'typescript';
-import { aggregateReferenceEvidence, canonicalAggregateDeclaration, canonicalCreatorSignature, definitionEvidence, runtimeProjectionContract, type DefinitionEvidence } from './schemaRegistryProvenance';
+import { aggregateReferenceEvidence, canonicalAggregateDeclaration, canonicalCreatorSignature, definitionEvidence, type DefinitionEvidence } from './schemaRegistryProvenance';
 import { valueType } from './schemaRegistryIdentity';
 
 function concrete(type: ts.Type, path: string): void {
@@ -185,7 +185,7 @@ function creatorProjector(checker: ts.TypeChecker, projectors: ts.Type, name: st
   }
 }
 
-function aggregateReference(checker: ts.TypeChecker, type: ts.Type, path: string, runtimePrimary = false): void {
+function aggregateReference(checker: ts.TypeChecker, type: ts.Type, path: string): void {
   object(type, path);
   const evidence = aggregateReferenceEvidence(checker, type, new Map());
   if (!evidence) throw new Error(`${path}: expected a genuine aggregate contract reference`);
@@ -193,22 +193,22 @@ function aggregateReference(checker: ts.TypeChecker, type: ts.Type, path: string
     aggregateContract(checker, type, path);
     return;
   }
-  // Erasure must preserve the mandatory members of the canonical origin and the primary-stream slot.
+  // Erasure must preserve the mandatory members of the canonical origin.
   stringType(member(checker, type, 'aggregateType', path), `${path}.aggregateType`);
-  if (runtimePrimary || evidence === 'definition') member(checker, type, 'initialState', path);
-  if (runtimePrimary || evidence === 'definition' || evidence === 'source') {
+  if (evidence === 'definition') member(checker, type, 'initialState', path);
+  if (evidence === 'definition' || evidence === 'source') {
     const pure = member(checker, type, 'pure', path);
     object(pure, `${path}.pure`);
     const projectors = member(checker, pure, 'eventProjectors', `${path}.pure`);
-    if (evidence === 'source' && !runtimePrimary) object(projectors, `${path}.pure.eventProjectors`);
+    if (evidence === 'source') object(projectors, `${path}.pure.eventProjectors`);
     else functionMap(checker, projectors, `${path}.pure.eventProjectors`, 0);
   }
 }
 
-function streamContract(checker: ts.TypeChecker, type: ts.Type, path: string, runtimePrimary = false): void {
+function streamContract(checker: ts.TypeChecker, type: ts.Type, path: string): void {
   object(type, path);
   const aggregate = member(checker, type, 'aggregate', path);
-  aggregateReference(checker, aggregate, `${path}.aggregate`, runtimePrimary);
+  aggregateReference(checker, aggregate, `${path}.aggregate`);
   functionMap(checker, member(checker, type, 'handlers', path), `${path}.handlers`, 3);
 }
 
@@ -257,7 +257,7 @@ function projectionContract(checker: ts.TypeChecker, type: ts.Type, path: string
   for (const part of result.isUnion() ? result.types : [result]) {
     stringType(checker.isArrayType(part) ? arrayElement(checker, part, `${path}.identity`) : part, `${path}.identity`);
   }
-  streamContract(checker, member(checker, type, 'fromStream', path), `${path}.fromStream`, runtimeProjectionContract(checker, type));
+  streamContract(checker, member(checker, type, 'fromStream', path), `${path}.fromStream`);
   const subscription = arrayElement(checker, member(checker, type, 'subscriptions', path), `${path}.subscriptions`);
   const aggregate = member(checker, subscription, 'aggregate', `${path}.subscriptions[]`);
   aggregateReference(checker, aggregate, `${path}.subscriptions[].aggregate`);

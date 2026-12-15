@@ -29,6 +29,14 @@ export async function lostAck(f: Fixture, mode: Mode) {
     requireCommands(f.trace.sample(f.db.databaseName, replay.timing), gates(mode).duplicate);
     assert.equal(await count(f.db, registration), 1);
     if (mode[1]) assert.equal(await f.db.collection('changes').countDocuments({}), 1);
+    await f.publish(wire(1, 'bump'));
+    const next = await awaitEvidence(() => f.trace.settled.shift(), 'fresh delivery after lost ACK replay');
+    assert(!next.timing.redelivered);
+    assert.equal(next.event.kind, 'ack');
+    requireCommands(f.trace.sample(f.db.databaseName, next.timing), gates(mode).direct);
+    assert.equal(await count(f.db, registration), 2);
+    assert.equal(await marker(f.db, registration, ORDER.aggregateId), 1);
+    if (mode[1]) assert.equal(await f.db.collection('changes').countDocuments({}), 2);
     await service.shutdown();
     assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 0);
     await f.mark(false);

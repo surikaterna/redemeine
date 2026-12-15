@@ -12,9 +12,13 @@ import type {
   ProjectionSourceOrderPort
 } from '@redemeine/projection-runtime-core';
 import {
-  buildProjectionChangesReceipt, createProjection, freezePortableProjectionChangeJson, projectionUuidToBase64Url22,
-  validateProjectionChangesState, verifyProjectionSourceCommitStatePatches
+  buildProjectionChangesReceipt,
+  freezePortableProjectionChangeJson,
+  projectionUuidToBase64Url22,
+  validateProjectionChangesState,
+  verifyProjectionSourceCommitStatePatches
 } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
 import {
   createProjectionCommitCoordinator,
   createProjectionLaneScheduler,
@@ -22,7 +26,7 @@ import {
 } from '../src';
 import type { ProjectionCommitCoordinatorOptions } from '../src';
 import { executeProjectionDefinition } from '../src/projectionDefinitionExecutor';
-import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { createInMemoryJoinedSourceCommitStore, InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
 
 const SOURCE_A = '00000000-0000-4000-8000-000000000001';
 const SOURCE_B = '00000000-0000-4000-8000-000000000002';
@@ -58,7 +62,7 @@ function definition(
   return {
     name,
     fromStream: {
-      aggregate: { aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } },
+      aggregate: { aggregateType: 'Order' },
       handlers: {
         Added: handler ?? ((state, event) => {
           state.count += Number(event.payload.amount);
@@ -595,7 +599,8 @@ test.each([
   { setMode: true, candidate: false },
   { setMode: true, candidate: true }
 ])('candidate maps require explicit set mode (set: $setMode, candidate B: $candidate)', async ({ setMode, candidate }) => {
-  const store = new InMemoryProjectionStore<State>();
+  const legacy = new InMemoryProjectionStore<State>();
+  const store = setMode ? createInMemoryJoinedSourceCommitStore<State>({ projectionName: 'boards', projectionGeneration: 'g1' }).store : legacy;
   const order = { aggregateType: 'Order' };
   const board = { aggregateType: 'Board', pure: { eventProjectors: {} } };
   const selectB = jest.fn(() => 'B');
@@ -629,15 +634,49 @@ test.each([
     expect(() => createProjectionCommitCoordinator({ ...configured, definitions: [{ generation: 'g1', definition: malformed }] }))
       .toThrow(/Candidate selectors require joinMembership: set-v1/);
     expect(selectB).not.toHaveBeenCalled();
-    expect(await store.load('A')).toEqual({ count: 0, seen: ['attached'] });
-    expect(await store.load('B')).toBeNull();
+    expect(await legacy.load('A')).toEqual({ count: 0, seen: ['attached'] });
+    expect(await legacy.load('B')).toBeNull();
     return;
   }
 
   expect(membership.joinMemberships?.[0]?.targetDocumentIds).toEqual(['A']);
   expect(await runtime.process(commit(0))).toMatchObject({ status: 'completed' });
-  expect(await store.load('A')).toEqual({ count: 1, seen: ['attached'] });
-  expect(await store.load('B')).toEqual(candidate ? { count: 1, seen: [] } : null);
+  const { targets } = await store.loadProjectionSourceCommitSnapshot({
+    projectionName: 'boards', projectionGeneration: 'g1', targetDocumentIds: ['A', 'B'], links: [],
+    progressStrategy: 'none', joinMembership: 'set-v1'
+  });
+  expect(targets.map(({ state }) => state)).toEqual([{ count: 1, seen: ['attached'] }, candidate ? { count: 1, seen: [] } : null]);
+});
+
+test('indexed coordinator routes raw reverse streams through saved membership', async () => {
+  const store = createInMemoryJoinedSourceCommitStore<State>({ projectionName: 'boards', projectionGeneration: 'g1' }).store;
+  const order = { aggregateType: 'Order' };
+  const projection: ProjectionCommitDefinition<State> = {
+    ...createProjection('boards', (): State => ({ count: 0, seen: [] }))
+      .from({ aggregateType: 'Board', pure: { eventProjectors: {} } }, {
+        attach(_draft, _event, context) { context.subscribeTo(order, SOURCE_A); }
+      })
+      .deduplication({ strategy: 'own_record' })
+      .build(),
+    joinMembership: 'set-v1',
+    reverseSubscribeStreams: [{ aggregate: order, handlers: { Added(state) { state.count++; } } }]
+  };
+  const options = coordinatorOptions([projection], store);
+  expect(() => createProjectionCommitCoordinator(options)).toThrow(/Joined definition must be declared/);
+  const manifest = { ...options.manifest, definitions: [{
+    ...options.manifest.definitions[0]!, joined: true as const, joinMembership: 'set-v1' as const
+  }] };
+  const runtime = createProjectionCommitCoordinator({ ...options, manifest });
+  const attach = commit(0, SOURCE_B);
+  expect(await runtime.process({ ...attach, events: [{
+    ...attach.events[0], aggregateType: 'Board', aggregateId: 'A', type: 'attach'
+  }] })).toMatchObject({ status: 'completed' });
+  expect(await runtime.process(commit(0))).toMatchObject({ status: 'completed' });
+  const { targets } = await store.loadProjectionSourceCommitSnapshot({
+    projectionName: 'boards', projectionGeneration: 'g1', targetDocumentIds: ['A'], links: [],
+    progressStrategy: 'none', joinMembership: 'set-v1'
+  });
+  expect(targets[0]?.state).toEqual({ count: 1, seen: [] });
 });
 
 function changeCoordinator(

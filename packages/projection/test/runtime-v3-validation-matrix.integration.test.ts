@@ -1,48 +1,20 @@
 import { describe, expect, test } from '@jest/globals';
 import { createProjectionRouter, type ProjectionDefinitionLike, type ProjectionRouterEnvelope } from '../../projection-router-core/src';
-import {
-  createProjectionWorkerCore,
-  type ProjectionWorkerCommit,
-  type ProjectionWorkerDecision
-} from '../../projection-worker-core/src';
+import { createProjectionWorkerCore, type ProjectionWorkerCommit, type ProjectionWorkerDecision } from '../../projection-worker-core/src';
 import type { IProjectionStore } from '../../projection-runtime-core/src';
 import { InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import { MongoProjectionStore } from '../../projection-runtime-store-mongodb/src';
 import { createMongoRuntimeCoreStore } from '../../projection-runtime-store-mongodb/test/runtimeCoreStoreHarness';
-import {
-  createFakeMongoClient,
-  createProjectionDedupeCollection,
-  createProjectionDocumentCollection,
-  createProjectionLinkCollection
-} from '../../projection-runtime-store-mongodb/test/mocks';
-
-type StoreAdapterName = 'inmemory' | 'mongodb';
 
 type ProjectionState = {
   events: string[];
 };
 
-type WorkerStoreAdapter = {
-  name: StoreAdapterName;
-  store: IProjectionStore<ProjectionState>;
-};
-
 const projectionName = 'rt3-13-matrix';
 
-const createInMemoryAdapter = (): WorkerStoreAdapter => ({
-  name: 'inmemory',
-  store: new InMemoryProjectionStore<ProjectionState>()
-});
-
-const createMongoAdapter = (): WorkerStoreAdapter => {
-  const { store } = createMongoRuntimeCoreStore<ProjectionState>();
-  return {
-    name: 'mongodb',
-    store
-  };
-};
-
-const workerStoreAdapters = [createInMemoryAdapter, createMongoAdapter] as const;
+const storeAdapters = [
+  { name: 'inmemory', createStore: <TState>() => new InMemoryProjectionStore<TState>() },
+  { name: 'mongodb', createStore: <TState>() => createMongoRuntimeCoreStore<TState>().store }
+] as const;
 
 const routerDefinition: ProjectionDefinitionLike = {
   projectionName,
@@ -76,12 +48,7 @@ const routerDefinition: ProjectionDefinitionLike = {
   }
 };
 
-function toEnvelope(
-  sourceStream: string,
-  sourceId: string,
-  eventName: string,
-  sequence: number
-): ProjectionRouterEnvelope {
+function toEnvelope(sourceStream: string, sourceId: string, eventName: string, sequence: number): ProjectionRouterEnvelope {
   return {
     projectionName,
     sourceStream,
@@ -112,21 +79,28 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+function laneRoute(targetId: string) {
+  return { projectionName, targets: [{ targetId, laneKey: `${projectionName}:${targetId}` }], warnings: [] };
+}
+
+function watermarkWrite(name: string, total: number, sequence: number) {
+  const checkpoint = { sequence, timestamp: `2026-04-09T00:00:${String(sequence).padStart(2, '0')}.000Z` };
+  return {
+    routingKeySource: `${projectionName}:doc-${total}` as const,
+    documents: [{ documentId: `${name}-doc-${total}`, mode: 'full' as const, fullDocument: { total }, checkpoint }],
+    dedupe: { upserts: [{ key: `${name}:dedupe:${sequence}`, checkpoint }] }
+  };
+}
+
 describe('RT3-13 validation matrix: router + worker + stores', () => {
-  for (const createAdapter of workerStoreAdapters) {
-    test(`router fanout (reverse + persisted links) with worker-core on ${createAdapter().name}`, async () => {
-      const { store } = createAdapter();
+  for (const { name, createStore } of storeAdapters) {
+    test(`router fanout (reverse + persisted links) with worker-core on ${name}`, async () => {
+      const store: IProjectionStore<ProjectionState> = createStore<ProjectionState>();
       const router = createProjectionRouter();
 
-      await router.route(
-        routerDefinition,
-        toEnvelope('customer', 'customer-1', 'linked', 1)
-      );
+      await router.route(routerDefinition, toEnvelope('customer', 'customer-1', 'linked', 1));
 
-      const routed = await router.route(
-        routerDefinition,
-        toEnvelope('customer', 'customer-1', 'updated', 2)
-      );
+      const routed = await router.route(routerDefinition, toEnvelope('customer', 'customer-1', 'updated', 2));
 
       expect(routed.targets).toEqual([
         { targetId: 'doc-link', laneKey: `${projectionName}:doc-link` },
@@ -165,9 +139,9 @@ describe('RT3-13 validation matrix: router + worker + stores', () => {
     });
   }
 
-  for (const createAdapter of workerStoreAdapters) {
-    test(`lane ordering and batching modes with worker-core on ${createAdapter().name}`, async () => {
-      const { store } = createAdapter();
+  for (const { name, createStore } of storeAdapters) {
+    test(`lane ordering and batching modes with worker-core on ${name}`, async () => {
+      const store: IProjectionStore<ProjectionState> = createStore<ProjectionState>();
 
       const orderingWorker = createProjectionWorkerCore({
         stateLoader: async ({ targetId }) => store.load(targetId),
@@ -199,10 +173,7 @@ describe('RT3-13 validation matrix: router + worker + stores', () => {
         }
       });
 
-      const routeDecision = {
-        projectionName,
-        targets: [{ targetId: 'doc-lane', laneKey: `${projectionName}:doc-lane` }]
-      };
+      const routeDecision = laneRoute('doc-lane');
 
       await orderingWorker.pushMany([
         toCommit(toEnvelope('invoice', 'doc-lane', 'first', 1), routeDecision),
@@ -211,115 +182,68 @@ describe('RT3-13 validation matrix: router + worker + stores', () => {
       ]);
 
       expect(await store.load('doc-lane')).toEqual({ events: ['first', 'second', 'third'] });
-
-      const singleBatchShapes: number[] = [];
-      const singleWorker = createProjectionWorkerCore({
-        processor: () => ({ status: 'ack' }),
-        batchProcessor: (context) => {
-          singleBatchShapes.push(context.commits.length);
-          return context.commits.map(() => ({ status: 'ack' as const }));
-        },
-        getProjectionConfig: () => ({ microBatching: 'single' })
-      });
-
-      await singleWorker.pushMany([
-        toCommit(toEnvelope('invoice', 'doc-lane', 'single-a', 4), routeDecision),
-        toCommit(toEnvelope('invoice', 'doc-lane', 'single-b', 5), routeDecision),
-        toCommit(toEnvelope('invoice', 'doc-lane', 'single-c', 6), routeDecision)
-      ]);
-
-      expect(singleBatchShapes).toEqual([1, 1, 1]);
-
-      const allBatchShapes: string[][] = [];
-      const allBatchTargets: string[][] = [];
-      const allWorker = createProjectionWorkerCore({
-        processor: () => ({ status: 'ack' }),
-        batchProcessor: (context) => {
-          allBatchShapes.push(context.commits.map((commit) => commit.message.envelope.eventName));
-          allBatchTargets.push(
-            context.commits.map((commit) => commit.message.routeDecision.targets[0]?.targetId ?? 'missing-target')
-          );
-          return context.commits.map(() => ({ status: 'ack' as const }));
-        },
-        getProjectionConfig: () => ({ microBatching: 'all' })
-      });
-
-      const routeDecisionDoc1 = {
-        projectionName,
-        targets: [{ targetId: 'doc-lane', laneKey: `${projectionName}:doc-lane` }]
-      };
-
-      const routeDecisionDoc2 = {
-        projectionName,
-        targets: [{ targetId: 'doc-lane-2', laneKey: `${projectionName}:doc-lane-2` }]
-      };
-
-      await allWorker.pushMany([
-        toCommit(toEnvelope('invoice', 'doc-lane', 'all-a', 7), routeDecisionDoc1),
-        toCommit(toEnvelope('invoice', 'doc-lane-2', 'all-b', 8), routeDecisionDoc2),
-        toCommit(toEnvelope('invoice', 'doc-lane', 'all-c', 9), routeDecisionDoc1)
-      ]);
-
-      expect(allBatchShapes).toEqual([['all-a', 'all-b', 'all-c']]);
-      expect(allBatchTargets).toEqual([['doc-lane', 'doc-lane-2', 'doc-lane']]);
+      await checkBatchingModes();
     });
   }
 });
 
-describe('RT3-13 validation matrix: watermark semantics', () => {
-  test('commitAtomicMany highestWatermark and rejection semantics match for inmemory and mongodb', async () => {
-    const stores = [
-      {
-        name: 'inmemory' as const,
-        store: new InMemoryProjectionStore<Record<string, unknown>>()
-      },
-      {
-        name: 'mongodb' as const,
-        store: new MongoProjectionStore<Record<string, unknown>>({
-          collection: createProjectionDocumentCollection<Record<string, unknown>>(),
-          linkCollection: createProjectionLinkCollection(),
-          dedupeCollection: createProjectionDedupeCollection(),
-          mongoClient: createFakeMongoClient()
-        })
-      }
-    ];
+async function checkBatchingModes() {
+  const routeDecision = laneRoute('doc-lane');
+  const singleBatchShapes: number[] = [];
+  const singleWorker = createProjectionWorkerCore({
+    processor: () => ({ status: 'ack' }),
+    batchProcessor: (context) => {
+      singleBatchShapes.push(context.commits.length);
+      return context.commits.map(() => ({ status: 'ack' as const }));
+    },
+    getProjectionConfig: () => ({ microBatching: 'single' })
+  });
 
-    for (const { name, store } of stores) {
+  await singleWorker.pushMany([
+    toCommit(toEnvelope('invoice', 'doc-lane', 'single-a', 4), routeDecision),
+    toCommit(toEnvelope('invoice', 'doc-lane', 'single-b', 5), routeDecision),
+    toCommit(toEnvelope('invoice', 'doc-lane', 'single-c', 6), routeDecision)
+  ]);
+
+  expect(singleBatchShapes).toEqual([1, 1, 1]);
+
+  const allBatchShapes: string[][] = [];
+  const allBatchTargets: string[][] = [];
+  const allWorker = createProjectionWorkerCore({
+    processor: () => ({ status: 'ack' }),
+    batchProcessor: (context) => {
+      allBatchShapes.push(context.commits.map((commit) => commit.message.envelope.eventName));
+      allBatchTargets.push(context.commits.map((commit) => commit.message.routeDecision.targets[0]?.targetId ?? 'missing-target'));
+      return context.commits.map(() => ({ status: 'ack' as const }));
+    },
+    getProjectionConfig: () => ({ microBatching: 'all' })
+  });
+
+  const routeDecisionDoc2 = laneRoute('doc-lane-2');
+
+  await allWorker.pushMany([
+    toCommit(toEnvelope('invoice', 'doc-lane', 'all-a', 7), routeDecision),
+    toCommit(toEnvelope('invoice', 'doc-lane-2', 'all-b', 8), routeDecisionDoc2),
+    toCommit(toEnvelope('invoice', 'doc-lane', 'all-c', 9), routeDecision)
+  ]);
+
+  expect(allBatchShapes).toEqual([['all-a', 'all-b', 'all-c']]);
+  expect(allBatchTargets).toEqual([['doc-lane', 'doc-lane-2', 'doc-lane']]);
+}
+
+describe('RT3-13 validation matrix: watermark semantics', () => {
+  for (const { name, createStore } of storeAdapters) {
+    test(`commitAtomicMany highestWatermark and rejection semantics on ${name}`, async () => {
+      const store = createStore<Record<string, unknown>>();
       const committed = await store.commitAtomicMany({
         mode: 'atomic-all',
-        writes: [
-          {
-            routingKeySource: `${projectionName}:doc-1`,
-            documents: [
-              {
-                documentId: `${name}-doc-1`,
-                mode: 'full',
-                fullDocument: { total: 1 },
-                checkpoint: { sequence: 3, timestamp: '2026-04-09T00:00:03.000Z' }
-              }
-            ],
-            dedupe: {
-              upserts: [{ key: `${name}:dedupe:3`, checkpoint: { sequence: 3, timestamp: '2026-04-09T00:00:03.000Z' } }]
-            }
-          },
-          {
-            routingKeySource: `${projectionName}:doc-2`,
-            documents: [
-              {
-                documentId: `${name}-doc-2`,
-                mode: 'full',
-                fullDocument: { total: 2 },
-                checkpoint: { sequence: 9, timestamp: '2026-04-09T00:00:09.000Z' }
-              }
-            ],
-            dedupe: {
-              upserts: [{ key: `${name}:dedupe:9`, checkpoint: { sequence: 9, timestamp: '2026-04-09T00:00:09.000Z' } }]
-            }
-          }
-        ]
+        writes: [watermarkWrite(name, 1, 3), watermarkWrite(name, 2, 9)]
       });
 
       expect(committed.status).toBe('committed');
+      expect(await store.load(`${name}-doc-1`)).toEqual({ total: 1 });
+      expect(await store.load(`${name}-doc-2`)).toEqual({ total: 2 });
+      expect(await store.getDedupeCheckpoint(`${name}:dedupe:9`)).toEqual({ sequence: 9, timestamp: '2026-04-09T00:00:09.000Z' });
       if (committed.status === 'committed') {
         expect(committed.highestWatermark).toEqual({ sequence: 9, timestamp: '2026-04-09T00:00:09.000Z' });
         expect(committed.byLaneWatermark?.[`${projectionName}:doc-1`]).toEqual({
@@ -350,6 +274,6 @@ describe('RT3-13 validation matrix: watermark semantics', () => {
         reason: 'no writes',
         committedCount: 0
       });
-    }
-  });
+    });
+  }
 });

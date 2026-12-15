@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { projectionGreenfieldMemberKey } from '@redemeine/projection-runtime-core';
 import type { MongoClient } from 'mongodb';
 import { failCommand } from './brokerFaults';
-import { awaitEvidence, type Fixture, majority, ORDER, PARTITION, type Row, SAIL, wire } from './fixture';
+import { awaitEvidence, type Fixture, majority, ORDER, PARTITION, type Row, SAIL, SAIL_SOURCE, wire, wireFrom } from './fixture';
 import { type MongoWire, mongoWire } from './mongoWire';
 import { type RabbitWire, rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
 
@@ -136,10 +136,29 @@ async function assertReadyAndApplyFirstAmendment(f: Fixture, owner: Awaited<Retu
   assert.deepEqual(await live.json(), { phase: 'ready' });
   assert.equal(mongo.connections, 0);
   assert.deepEqual(rabbit.methods, rabbitStartup);
-  for (const [i, id] of ['A', 'B', 'C'].entries()) await publishAndAck(f, rabbit, wire(i, 'scheduled', {}, true, id), i + 1);
+  for (const [i, aggregateId] of ['A', 'B', 'C'].entries()) {
+    await publishAndAck(f, rabbit, wireFrom({ ...SAIL, aggregateId }, SAIL_SOURCE, i, 'scheduled'), i + 1);
+  }
   await publishAndAck(f, rabbit, wire(0, 'amended', { sailingIds: ['A', 'B'] }), 4);
   assert.deepEqual(rabbit.methods, [...rabbitStartup, '60.80', '60.80', '60.80', '60.80']);
   await assertManifests(f, ['A', 'B'], 1);
+}
+
+export async function runnerPeerLoss(f: Fixture) {
+  const rabbit = await rabbitAckProxy(f.options.rabbitUrl);
+  const owner = await runner(f, f.options.mongoUri, rabbit.url);
+  try {
+    await ready(owner);
+    await f.publish(wire(0, 'amended', { sailingIds: [] }));
+    assert.deepEqual(await owner.exit, [1, null], owner.logs);
+    assert.equal(owner.logs, 'projection-runner: channel_lost\n');
+    assert.equal(rabbit.dropped, 1);
+    assert.equal(rabbit.connections, 1);
+    await f.mark(false);
+  } finally {
+    await owner.close();
+    await rabbit.close();
+  }
 }
 
 export async function runnerDeliveryAndDrain(f: Fixture, control: MongoClient) {

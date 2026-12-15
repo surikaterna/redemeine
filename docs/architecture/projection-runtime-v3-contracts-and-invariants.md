@@ -31,10 +31,10 @@ These invariants are binding for downstream RT3 beads unless a new ADR explicitl
   - ``${projectionName}:${targetDocId}``
 - This source string must be carried in the router fanout envelope contract.
 
-## 4) reverseSubscribe and join-link fanout expectations
+## 4) Indexed reverse streams and join-link fanout expectations
 
 - `join` events are routed only when link/subscription resolution identifies target document(s).
-- `reverseSubscribe` and dynamic join-link updates are expected to produce deterministic fanout behavior:
+- Raw indexed `reverseSubscribeStreams` and dynamic join-link updates are expected to produce deterministic fanout behavior:
   - add/remove link operations must map to predictable routing decisions
   - missing reverse targets are observable via warnings/diagnostics, not silent mutation
 

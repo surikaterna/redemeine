@@ -116,6 +116,7 @@ async function startStack(box, temp) {
   mongosh("rs.initiate({_id:'smoke',members:[{_id:0,host:'mongo:27017'}]})");
   await until(() => mongosh('db.hello().isWritablePrimary') === 'true', 'Mongo primary');
   docker('exec', box.rabbit, 'rabbitmqctl', 'await_startup', '--timeout', '25');
+  await promisify(execFile)('bash', [join(here, '../check-greenfield-rabbit-provisioning.sh'), 'docker', 'exec', box.rabbit, 'rabbitmqctl', '--quiet']);
   const script = join(temp, 'smoke-client.mjs');
   copyFileSync(join(here, 'smoke-client.mjs'), script);
   box.controller = box.run('control', box.imageId, {

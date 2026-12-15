@@ -156,27 +156,29 @@ export async function bindingCases(client: MongoClient, db: Db, placement: Place
   assert.equal((await process(turn(0, sail, sailSource,
     ['attach', { target: 'B', order: true, port: true }], ['attach', { target: 'C', order: true }]))).status, 'completed');
   assert.deepEqual(await f.members(), ['A', 'B', 'C']);
-  assert.deepEqual(await f.members(port), ['B']);
+  assert.deepEqual(await f.members(port), ['B', 'C']);
   assert.equal((await process(turn(1, sail, sailSource,
     ['detach', { target: 'B', order: true }], ['detach', { target: 'A', port: true }]))).status, 'completed');
   assert.deepEqual(await f.members(), ['A', 'C']);
+  assert.deepEqual(await f.members(port), ['B', 'C']);
+  assert.equal((await process(turn(0, port, orderSource, ['clear']))).status, 'completed');
   assert.deepEqual(await f.members(port), []);
   await emptyOrNoop(f, process, history);
-  await invalidSingleRow(f, process);
+  await invalidDanglingRow(f, process);
   await f.close();
 }
 
-async function invalidSingleRow(f: Fixture, process: Process) {
-  await f.seedMembers(['A', 'B'], port);
+async function invalidDanglingRow(f: Fixture, process: Process) {
+  await f.seedMembers(['A', 'Missing'], port);
   f.commands.length = 0;
   assert.equal((await process(turn(1, port, orderSource, ['clear']))).status, 'terminal');
   assert(!f.commands.some(({ commandName }) => ['insert', 'update', 'delete'].includes(commandName)));
-  assert.deepEqual(await f.members(port), ['A', 'B']);
+  assert.deepEqual(await f.members(port), ['A', 'Missing']);
 }
 
 async function emptyOrNoop(f: Fixture, process: Process, history: boolean) {
   f.commands.length = 0;
-  assert.equal((await process(turn(0, port, orderSource, ['clear']))).status, 'completed');
+  assert.equal((await process(turn(1, port, orderSource, ['clear']))).status, 'completed');
   requireTrace(f.commands, ['find:engine', 'commitTransaction:admin']);
   f.commands.length = 0;
   assert.equal((await process(turn(1, port, orderSource, ['unhandled']))).status, 'completed');

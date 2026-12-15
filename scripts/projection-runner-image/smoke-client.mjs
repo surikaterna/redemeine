@@ -112,6 +112,7 @@ switch (action) {
       await channel.assertExchange(env.REDEMEINE_DEAD_LETTER_EXCHANGE, 'direct', { durable: true });
       await channel.assertQueue(env.REDEMEINE_RABBIT_QUEUE, {
         durable: true,
+        arguments: { 'x-queue-type': 'classic' },
         deadLetterExchange: env.REDEMEINE_DEAD_LETTER_EXCHANGE,
         deadLetterRoutingKey: env.REDEMEINE_DEAD_LETTER_ROUTING_KEY
       });

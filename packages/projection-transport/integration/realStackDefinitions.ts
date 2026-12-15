@@ -11,10 +11,12 @@ function definition(
   deduplication: ProjectionCommitDefinition<RuntimeState>['deduplication'],
   aggregateType = 'Order'
 ): ProjectionCommitDefinition<RuntimeState> {
+  // The accepted indexed manifest hashes the descriptor's enumerable keys.
+  const aggregate = { aggregateType, initialState: {}, pure: { eventProjectors: {} } };
   return {
     name,
     fromStream: {
-      aggregate: { aggregateType, initialState: {}, pure: { eventProjectors: {} } },
+      aggregate,
       handlers: {
         Changed(state, event, context) {
           state.count += Number(event.payload.amount);

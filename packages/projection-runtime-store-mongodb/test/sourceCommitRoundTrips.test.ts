@@ -1,6 +1,11 @@
+import { createProjection } from '@redemeine/projection';
 import {
-  createProjection, projectionUuidToBase64Url22, registerNativeProjectionCaptureSnapshot, sealProjectionCaptureRequest,
-  type CommitProjectionSourceCommitRequest, type ProjectionSourceCommit, type ProjectionSourceCommitSnapshot
+  projectionUuidToBase64Url22,
+  registerNativeProjectionCaptureSnapshot,
+  sealProjectionCaptureRequest,
+  type CommitProjectionSourceCommitRequest,
+  type ProjectionSourceCommit,
+  type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
 import { changeSnapshotRequest, projectionChangesRequest } from '../../projection-runtime-core/test/projectionChangesStoreConformance';
 import { reduceProjectionSourceCommit } from '../../projection-worker-core/src/projectionCommitReducer';

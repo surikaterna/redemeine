@@ -65,26 +65,26 @@ export async function benchmarkDirect(f: Fixture, mode: Mode, { warmup, measured
   return summary(samples.slice(warmup));
 }
 
-export async function benchmarkSingle(f: Fixture, mode: Mode, { warmup, measured }: Repeats) {
-  const registration = definition(mode, 'single');
+export async function benchmarkPlain(f: Fixture, mode: Mode, { warmup, measured }: Repeats) {
+  const registration = definition(mode, 'plain');
   await viewRows(f.db, registration, 'A', 'B');
   const service = await f.open([registration]);
   const expected = gates(mode);
   await startup(f, service, ['views']);
-  const sampleSets: Record<'replace' | 'route' | 'clear' | 'empty', Sample[]> = { replace: [], route: [], clear: [], empty: [] };
+  const sampleSets: Record<'add' | 'route' | 'removeAll' | 'empty', Sample[]> = { add: [], route: [], removeAll: [], empty: [] };
   for (let n = 0; n < warmup + measured; n += 1) {
-    await receive(f, wire(n * 2, 'attach', { target: 'A' }, true), n === 0 ? [epochFence, ...expected.attach] : expected.attach);
-    sampleSets.replace.push(await receive(f, wire(n * 2 + 1, 'attach', { target: 'B' }, true), expected.replace));
-    assert.deepEqual(await members(f.db, registration), ['B']);
-    sampleSets.route.push(await receive(f, wire(n * 3, 'bump'), expected.single));
-    sampleSets.clear.push(await receive(f, wire(n * 3 + 1, 'clear'), expected.clear));
+    await receive(f, wire(n * 2, 'attach', { target: 'A' }, true), n === 0 ? [epochFence, ...expected.attach(0)] : expected.attach(0));
+    sampleSets.add.push(await receive(f, wire(n * 2 + 1, 'attach', { target: 'B' }, true), expected.attach(1)));
+    assert.deepEqual(await members(f.db, registration), ['A', 'B']);
+    sampleSets.route.push(await receive(f, wire(n * 3, 'bump'), expected.plainRoute));
+    sampleSets.removeAll.push(await receive(f, wire(n * 3 + 1, 'clear'), expected.removeAll));
     sampleSets.empty.push(await receive(f, wire(n * 3 + 2, 'bump'), expected.empty));
   }
   assert.deepEqual(await members(f.db, registration), []);
-  assert.equal(await marker(f.db, registration, 'A'), undefined);
-  assert.equal(await marker(f.db, registration, 'B'), (warmup + measured) * 3 - 2);
-  assert.equal(await count(f.db, registration, 'A'), 0);
-  assert.equal(await count(f.db, registration, 'B'), 2 * (warmup + measured));
+  for (const id of ['A', 'B']) {
+    assert.equal(await marker(f.db, registration, id), (warmup + measured) * 3 - 2);
+    assert.equal(await count(f.db, registration, id), 2 * (warmup + measured));
+  }
   if (mode[1]) assert.equal(await f.db.collection('changes').countDocuments({}), 4 * (warmup + measured));
   await finish(f, service, ['views', 'engine', ...(mode[1] ? ['changes'] : [])]);
   return Object.fromEntries(Object.entries(sampleSets).map(([name, samples]) => [name, summary(samples.slice(warmup))]));
@@ -128,8 +128,7 @@ async function changedRecipients(f: Fixture, mode: Mode, n: number, message: Ret
   const changes = f.db.collection<Row>('changes');
   const original = mode[1] ? await changes.findOne({ commitId: message.id }, majority) : null;
   // Attachment reads existing members A and C for consistency; both are not loaded as views for the primary event.
-  await receive(f, wire(n, 'attach', { target: 'D' }, true),
-    expected.replace.map((step) => step.replace('view-existence=1', 'view-existence=2')));
+  await receive(f, wire(n, 'attach', { target: 'D' }, true), expected.attach(2));
   assert.deepEqual(await members(f.db, registration), ['A', 'C', 'D']);
   const changed = await receive(f, message, expected.newRecipient);
   if (n === 0) await receive(f, message, expected.duplicateSailing);

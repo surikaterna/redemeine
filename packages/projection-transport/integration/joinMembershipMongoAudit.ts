@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProjection, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import { createProjection } from '@redemeine/projection';
+import type { ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type { Collection, CommandStartedEvent } from 'mongodb';
 import type { ProjectionDocumentRecord } from '@redemeine/projection-runtime-store-mongodb';
 import { coordinator, fixtureCoverage, fixtureOptions, orderId, routed, snapshot, type State, turn } from './joinMembershipFixture';

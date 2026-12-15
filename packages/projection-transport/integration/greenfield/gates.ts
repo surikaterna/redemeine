@@ -15,29 +15,29 @@ export const epochFence = 'engine.find:epoch=1/0';
 export function gates([placement, history]: Mode) {
   const inline = placement === 'in_document';
   const cursors = (n: number) => inline ? [] : [engine('find', 0, n)];
-  const reads = (n: number, joined: boolean) => [...(joined ? [engine('find', 1)] : []), view('find', n), ...cursors(n)];
-  const writes = (n: number, edit?: 'replace' | 'clear') => [
+  const snapshot = (n: number, joined: boolean) => [
+    ...(joined ? [engine('find', 1)] : []), view('find', n), ...cursors(n)
+  ];
+  const writes = (n: number, edit?: 'members' | 'delete') => [
     view('update', n, inline),
-    ...(!inline || edit === 'replace' ? [engine('update', edit === 'replace' ? 1 : 0, inline ? 0 : n)] : []),
-    ...(edit === 'clear' ? [engine('delete', 1)] : []),
+    ...(!inline || edit === 'members' ? [engine('update', edit === 'members' ? 1 : 0, inline ? 0 : n)] : []),
+    ...(edit === 'delete' ? [engine('delete', 1)] : []),
     ...(history ? [receipt] : []),
     ...(!inline || history || edit || n > 1 ? [commit] : [])
   ];
-  const attach = (replacement: boolean) => [view('find', 1), ...cursors(1), engine('find', 1),
-    ...(replacement ? ['views.find:view-existence=1/0'] : []), ...writes(1, 'replace')];
-  const direct = [...reads(1, false), ...writes(1)];
+  const attach = (priorMembers: number) => [view('find', 1), ...cursors(1), engine('find', 1),
+    ...(priorMembers ? [`views.find:view-existence=${priorMembers}/0`] : []), ...writes(1, 'members')];
   return {
-    direct,
-    firstDirect: inline ? direct : [epochFence, ...direct],
-    duplicate: reads(1, false),
-    attach: attach(false),
-    replace: attach(true),
-    single: [...reads(1, true), ...writes(1)],
-    clear: [...reads(1, true), ...writes(1, 'clear')],
+    firstDirect: [...(inline ? [] : [epochFence]), ...snapshot(1, false), ...writes(1)],
+    direct: [...snapshot(1, false), ...writes(1)],
+    duplicate: snapshot(1, false),
+    attach,
+    plainRoute: [...snapshot(2, true), ...writes(2)],
+    removeAll: [...snapshot(2, true), ...writes(2, 'delete')],
     empty: [engine('find', 1)],
-    sailing: [...reads(3, true), ...writes(3, 'replace')],
-    newRecipient: [...reads(3, true), ...writes(1, 'replace')],
-    duplicateSailing: reads(2, true)
+    sailing: [...snapshot(3, true), ...writes(3, 'members')],
+    newRecipient: [...snapshot(3, true), ...writes(1, 'members')],
+    duplicateSailing: snapshot(2, true)
   };
 }
 

@@ -1,9 +1,10 @@
 import { describe, expect, test } from '@jest/globals';
-import { createProjection } from '../src/index';
+import * as runtime from '../src';
 
 describe('projection-runtime-core exports', () => {
-  test('createProjection returns builder with build()', () => {
-    const builder = createProjection('runtime-core-export-smoke', () => ({ id: '' }));
-    expect(typeof builder.build).toBe('function');
+  test('exports shared dispatch without exposing authoring helpers', () => {
+    expect(typeof runtime.resolveEventHandler).toBe('function');
+    expect(runtime).not.toHaveProperty('createProjection');
+    expect(runtime).not.toHaveProperty('joinInitializer');
   });
 });

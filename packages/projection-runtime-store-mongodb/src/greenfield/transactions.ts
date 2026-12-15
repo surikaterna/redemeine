@@ -25,28 +25,29 @@ export async function stageTransaction<T>(session: ClientSession, timeoutMS: num
 }
 
 /** Retrying commitTransaction preserves lsid/txnNumber. Never retry the transaction body here. */
-export async function acknowledgeTransaction(session: ClientSession, timeoutMS: number): Promise<Acknowledgement> {
+export async function acknowledgeTransaction(session: ClientSession, timeoutMS: number, onUnknown?: (failure: Unresolved) => void): Promise<Acknowledgement> {
   try {
     await session.commitTransaction({ timeoutMS });
   } catch {
     try {
       await session.commitTransaction({ timeoutMS });
     } catch (error) {
-      return { status: 'unresolved', reason: message(error, 'Mongo transaction commit could not be resolved.') };
+      const failure: Unresolved = { status: 'unresolved', reason: message(error, 'Mongo transaction commit could not be resolved.') };
+      // Fence the owner in the same continuation that observes exhaustion, before waking other turns.
+      onUnknown?.(failure);
+      return failure;
     }
   }
   return { status: 'committed' };
 }
 
 export function isServerCode(error: unknown, ...codes: number[]): boolean {
-  return (error instanceof MongoServerError || error instanceof MongoBulkWriteError)
-    && typeof error.code === 'number' && codes.includes(error.code);
+  return (error instanceof MongoServerError || error instanceof MongoBulkWriteError) && typeof error.code === 'number' && codes.includes(error.code);
 }
 
 export function rejectedBody(error: unknown): ProjectionGreenfieldWriteOutcome {
   // None of these transaction-body errors can publish the staged writes: we never sent commit.
-  const driverBulkItemLimit = error instanceof MongoInvalidArgumentError
-    && /^Document is larger than the maximum size \d+$/.test(error.message);
+  const driverBulkItemLimit = error instanceof MongoInvalidArgumentError && /^Document is larger than the maximum size \d+$/.test(error.message);
   const terminal = driverBulkItemLimit || isServerCode(error, 2, 10334, 121, 17280, 17419, 175, 8000, 11000);
   return { status: terminal ? 'terminal' : 'retryable', reason: message(error, 'Mongo transaction body did not commit.') };
 }

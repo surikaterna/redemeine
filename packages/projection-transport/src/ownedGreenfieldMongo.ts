@@ -8,11 +8,11 @@ import {
 
 /** The hosted service owns its fresh namespaces and never publishes snapshots or plans. */
 export function composeOwnedGreenfieldMongo<const TStates extends readonly unknown[]>(
-  options: MongoGreenfieldProjectionStoreOptions, definitions: GreenfieldProjectionCommitCoordinatorOptions<TStates>['definitions']
+  options: MongoGreenfieldProjectionStoreOptions, definitions: GreenfieldProjectionCommitCoordinatorOptions<TStates>['definitions'], definitionWidth: 1 | 2 = 1
 ) {
   const decoded = new WeakSet<ProjectionGreenfieldTarget>();
   const store = createHostedMongoGreenfieldStore(options, (target) => decoded.add(target));
-  const coordinator = composeGreenfieldDispatch({ definitions, store }, (target) => {
+  const coordinator = composeGreenfieldDispatch({ definitions, store, definitionWidth }, (target) => {
     if (decoded.delete(target) && target.state && typeof target.state === 'object') {
       return createOwnedGreenfieldCapture(target.state);
     }

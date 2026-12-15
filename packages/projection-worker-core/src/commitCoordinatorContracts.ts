@@ -7,26 +7,18 @@ import type {
   ProjectionSourceOrderPort
 } from '@redemeine/projection-runtime-core';
 import type { ProjectionStateValidation } from './projectionCommitReducer';
+import type { JoinSeedReader } from './joinSeedReaders';
 
 export interface ProjectionCommitRegistryDefinition<TState = unknown> {
   readonly generation: string;
   readonly definition: ProjectionCommitDefinition<TState>;
   /** Enables history for this generation and names its logical target collection. */
   readonly projectionChanges?: string;
+  readonly joinSeedReaders?: readonly JoinSeedReader[];
 }
 
-type PrimaryAggregate<TState> = ProjectionCommitDefinition<TState>['fromStream']['aggregate'];
-
-/** Registration uses the primary aggregate's routing identity, not its aggregate state factory. */
-export type ProjectionCommitDefinitionInput<TState> = Omit<ProjectionCommitDefinition<TState>, 'fromStream'> & {
-  fromStream: Omit<ProjectionCommitDefinition<TState>['fromStream'], 'aggregate'> & {
-    aggregate: Pick<PrimaryAggregate<TState>, 'aggregateType'> & Partial<PrimaryAggregate<TState>>;
-  };
-};
-
-export type ProjectionCommitRegistryInput<TState = unknown> = Omit<ProjectionCommitRegistryDefinition<TState>, 'definition'> & {
-  readonly definition: ProjectionCommitDefinitionInput<TState>;
-};
+export type ProjectionCommitDefinitionInput<TState = unknown> = ProjectionCommitDefinition<TState>;
+export type ProjectionCommitRegistryInput<TState = unknown> = ProjectionCommitRegistryDefinition<TState>;
 
 export type ProjectionDefinitionCommitOutcome =
   | { status: 'committed' | 'deduplicated'; attempts: number }
@@ -54,6 +46,7 @@ export interface ProjectionCommitCoordinatorOptions<TState = unknown> {
   readonly definitions: readonly ProjectionCommitRegistryDefinition<TState>[];
   readonly store: ProjectionSourceCommitStorePort<TState>;
   readonly sourceOrder: ProjectionSourceOrderPort;
+  /** With any join initializer, the reader transfers complete result graphs for in-place freezing. */
   readonly rangeReader: ProjectionCompleteCommitRangeReader;
   readonly maxCommits: number;
   readonly maxBytes: number;
@@ -63,11 +56,26 @@ export interface ProjectionCommitCoordinatorOptions<TState = unknown> {
   readonly stateValidation?: ProjectionStateValidation;
 }
 
-export type ProjectionCommitCoordinatorInput<TState = unknown> = Omit<ProjectionCommitCoordinatorOptions<TState>, 'definitions'> & {
+export interface ProjectionCommitStoreBinding<TState = unknown> {
+  readonly projectionName: string;
+  readonly projectionGeneration: string;
+  readonly store: ProjectionSourceCommitStorePort<TState>;
+}
+
+export type ProjectionCommitCoordinatorInput<TState = unknown> = Omit<ProjectionCommitCoordinatorOptions<TState>, 'definitions' | 'store'> & {
   readonly definitions: readonly ProjectionCommitRegistryInput<TState>[];
-};
+} & (
+  | { readonly store: ProjectionSourceCommitStorePort<TState>; readonly storeBindings?: never }
+  | { readonly store?: never; readonly storeBindings: readonly ProjectionCommitStoreBinding<TState>[] }
+);
 
 export interface ProjectionCommitCoordinator {
+  /**
+   * With any join initializer, handing off a commit transfers its entire normalized JSON
+   * graph (including aliases) for in-place freezing, before asynchronous dispatch.
+   * Callers must not mutate transferred data. Without seed initializers, input stays borrowed.
+   */
   process(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
+  /** Same commit-graph ownership contract as process. */
   processPolled(commit: ProjectionSourceCommit): Promise<ProjectionCommitCoordinatorOutcome>;
 }

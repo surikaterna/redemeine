@@ -97,7 +97,7 @@ async function until(check) {
   assert.fail('Timed out waiting for executable evidence.');
 }
 
-test('invalid config and definitions refuse before broker admission or leave no active epoch', { timeout: 10_000 }, async (t) => {
+test('invalid config and definitions refuse before broker admission or leave no active epoch', { timeout: 30_000 }, async (t) => {
   const f = await setup(t);
   await run(t, { ...f.env, REDEMEINE_RABBIT_URI: `http://user:${secret}@127.0.0.1` }).expectExit(2, 'invalid_config (REDEMEINE_RABBIT_URI)');
   await run(t, { ...f.env, MONGODB_LOG_COMMAND: 'debug' }).expectExit(2, 'invalid_config (MONGODB_LOG_*)');

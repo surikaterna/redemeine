@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { joinMembershipKey, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import type { Db, Document, MongoClient } from 'mongodb';
-import { MongoProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
+import { createMongoJoinedSourceCommitStore } from '@redemeine/projection-runtime-store-mongodb';
 import { coordinator, fixtureCoverage, fixtureOptions, orderId, path, routed, type State, turn } from './joinMembershipFixture';
 
 const scope = { projectionName: 'boards', projectionGeneration: 'set-generation' };
 const key = joinMembershipKey(scope.projectionName, scope.projectionGeneration, path.aggregateType, path.aggregateId);
-const valid = { _id: key, ...path, format: 'set-v1', targetDocumentIds: ['A', 'B'], revision: 0 };
+const valid = { _id: key, ...path, format: 'set-v1', targetDocumentIds: ['A', 'B'], revision: 1 };
 type Phase = 'initial' | 'turn' | 'fallback-turn' | 'retry' | 'fallback-write';
 
 function resources(db: Db, client: MongoClient, phase: string) {
@@ -15,16 +15,17 @@ function resources(db: Db, client: MongoClient, phase: string) {
   const views = db.collection(`${phase}_views`);
   const progress = db.collection(`${phase}_progress`);
   const changes = db.collection(`${phase}_changes`);
-  const store = new MongoProjectionStore<State>({ mongoClient: client, joinMembershipCollection: db.collection(sets.collectionName),
+  const bootstrap = createMongoJoinedSourceCommitStore<State>({ scope, mongoClient: client, joinMembershipCollection: db.collection(sets.collectionName),
     collection: db.collection(views.collectionName), linkCollection: db.collection(`${phase}_scalar`),
     dedupeCollection: db.collection(progress.collectionName), changeCollection: db.collection(changes.collectionName) });
-  return { store, sets, views, progress, changes,
+  return { ...bootstrap, sets, views, progress, changes,
     noWrites: async () => assert.deepEqual(await Promise.all([views.countDocuments(), progress.countDocuments(), changes.countDocuments()]), [0, 0, 0]) };
 }
 
 async function corruptAtPhase(db: Db, client: MongoClient, phase: Phase) {
   const ctx = resources(db, client, phase);
-  await ctx.store.initializeProjectionSourceCommitStore();
+  const native: ProjectionSourceCommitStorePort<State> = ctx.store;
+  await ctx.initialize();
   await ctx.sets.insertOne(valid);
   const broken = { ...valid, targetDocumentIds: ['B', 'A'] };
   const corrupt = async () => { await ctx.sets.replaceOne({ _id: key }, broken); };
@@ -43,7 +44,7 @@ async function corruptAtPhase(db: Db, client: MongoClient, phase: Phase) {
       writes++;
       if (phase === 'fallback-write' && writes === 1) await corrupt();
       if (phase === 'retry' && writes === 1) return { version: 1, status: 'rejected', category: 'conflict', retryable: true, reason: 'test OCC' };
-      return ctx.store.commitProjectionSourceCommit(request, snapshot);
+      return native.commitProjectionSourceCommit(request, snapshot);
     }
   };
   const source = randomUUID();
@@ -89,7 +90,7 @@ export async function runJoinInvalidRows(db: Db, client: MongoClient) {
   for (const phase of ['initial', 'turn', 'fallback-turn', 'retry', 'fallback-write'] as const) await corruptAtPhase(db, client, phase);
   for (const recording of [true, false]) await badIdentifiers(db, client, recording);
   const ctx = resources(db, client, 'transient');
-  await ctx.store.initializeProjectionSourceCommitStore();
+  await ctx.initialize();
   await client.db('admin').command({ configureFailPoint: 'failCommand', mode: { times: 1 }, data: { failCommands: ['find'], errorCode: 50 } });
   const runtime = coordinator(fixtureOptions(ctx.store));
   const input = turn(randomUUID(), 0, orderId, [['ordinary']]);

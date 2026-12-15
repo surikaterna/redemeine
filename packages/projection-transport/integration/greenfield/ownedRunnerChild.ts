@@ -7,7 +7,7 @@ Reflect.ownKeys = (value) => {
   return ownKeys(value);
 };
 
-process.exitCode = await runGreenfieldProjectionRunner([{
+process.exitCode = await runGreenfieldProjectionRunner<[{ count: number; retained: { ownedAdmissionSentinel: boolean } }]>([{
   generation: 'v1', viewCollection: 'views', projectionChanges: 'changes',
   definition: {
     name: 'owned_runner', initialState: () => ({ count: 0, retained: { ownedAdmissionSentinel: true } }),

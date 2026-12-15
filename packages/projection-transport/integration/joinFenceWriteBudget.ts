@@ -6,6 +6,7 @@ import {
 } from '@redemeine/projection-runtime-core';
 import type { CommandStartedEvent } from 'mongodb';
 import { orderId, type State, turn } from './joinMembershipFixture';
+import { applyFixtureTurn, withFixtureWitness } from './witnessFixtureTurn';
 
 type Store = ProjectionSourceCommitStorePort<State>;
 const scope = { projectionName: 'boards', projectionGeneration: 'set-generation' };
@@ -35,7 +36,7 @@ export async function runFenceWriteBudget(store: Store, prepared: boolean, comma
     const over = fenceRequest([...rows, ['x']], `over-${bytes}`);
     const before = await load(store, over, prepared);
     if (commands) commands.length = 0;
-    const rejection = await store.commitProjectionSourceCommit(over, prepared ? before : undefined);
+    const rejection = await store.commitProjectionSourceCommit(withFixtureWitness(over, before), before);
     assert(rejection.status === 'rejected' && rejection.category === 'terminal');
     assert.equal(rejection.reason, JOIN_MEMBERSHIP_FENCE_CAPACITY);
     assert.equal(commands?.length ?? 0, 0, 'Store must reject before opening a transaction or writing.');
@@ -47,7 +48,7 @@ export async function runFenceWriteBudget(store: Store, prepared: boolean, comma
     const exact = fenceRequest(rows, `exact-${bytes}`);
     const snapshot = await load(store, exact, prepared);
     if (commands) commands.length = 0;
-    const result = await store.commitProjectionSourceCommit(exact, prepared ? snapshot : undefined);
+    const result = await store.commitProjectionSourceCommit(withFixtureWitness(exact, snapshot), snapshot);
     assert.equal(result.status, 'committed', JSON.stringify(result));
     const membershipWrites = commands?.filter(({ command }) => command.insert === 'memberships' || command.update === 'memberships').length;
     if (commands) assert.equal(membershipWrites, 1);
@@ -57,7 +58,7 @@ export async function runFenceWriteBudget(store: Store, prepared: boolean, comma
     assert.deepEqual(persisted.joinMemberships?.map(({ targetDocumentIds }) => targetDocumentIds), rows);
     const clear = fenceRequest([[]], `exact-${bytes}`);
     const [first] = clear.joinMembershipFences!;
-    const cleared = await store.commitProjectionSourceCommit({ ...clear, joinMembershipFences: [{ ...first!, expectedRevision: 1 }] });
+    const cleared = await applyFixtureTurn(store, { ...clear, joinMembershipFences: [{ ...first!, expectedRevision: 1 }] });
     assert.equal(cleared.status, 'committed');
     assert.deepEqual((await load(store, exact, false)).joinMemberships?.map(({ targetDocumentIds }) => targetDocumentIds),
       [[], ...rows.slice(1)]);

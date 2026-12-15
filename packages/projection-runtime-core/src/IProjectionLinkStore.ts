@@ -1,5 +1,5 @@
 /**
- * Correlation storage used by .join and .reverseSubscribe routing.
+ * Correlation storage used by join and indexed reverse-stream routing.
  *
  * Stores source aggregate (type + id) -> target projection document id links.
  */

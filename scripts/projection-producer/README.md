@@ -1,4 +1,9 @@
-# Stock producer acceptance — redemeine-jw4s.4
+# Stock producer acceptance — redemeine-jw4s.8
+
+The local runner and smoke pins in `pins.mjs` correspond to integration
+revision `38cdc7bd9e286a06833e94d69bd733434845ab60`. Stock publisher and
+service pins are unchanged. Both single-node Rabbit launchers check strict
+provisioning before admission; check **every** serving node in a cluster.
 
 This local-only gate uses synthetic data. It does not publish an image, deploy,
 access production, or copy Tapeworm source into this repository. Do not treat
@@ -17,7 +22,7 @@ set -euo pipefail
 umask 077
 # Explicit project-root sibling repository, not a path relative to the worktree.
 PUBLISHER_IMAGE_ID=$(bash scripts/projection-producer/build.sh /home/sprawl/projects/tapeworm)
-RUNNER_RECEIPT=/tmp/opencode/jw4s2-7b8e4b9.Rqt8O3/receipts/runner.json
+RUNNER_RECEIPT=/var/tmp/rd188.iA6ESrAC/receipts/runner.json
 ROOT=$(mktemp -d /tmp/opencode/jw4s4.XXXXXXXX)
 NET=jw4s4-$(openssl rand -hex 8)
 MONGO_IMAGE=mongo:8.0.17@sha256:f76c917358b2c4ca1272dd160c82a762408e4e35c8174bf0aede36e7423dbf74
@@ -35,8 +40,8 @@ Both stock Dockerfile stages resolve Node 26.9.0 Alpine at digest
 `sha256:dbaa92e5758cbbcf85d65d5403fdb530fe3442cbe8c6dbfb7ef23365450d5070`;
 the Dockerfile installs npm 11.12.1. Pass only the ID returned by that local
 build or an authorized separate stock build with the same pins and recorded
-provenance. Image labels are consistency checks, not signed provenance. The `.2`
-runner uses the pinned local image `sha256:538422f51d0593d0a9fd4b6f7f50ca8cd51aaa53476dda23de129ea9a3aa0295`.
+provenance. Image labels are consistency checks, not signed provenance. The `.8`
+runner uses the pinned local image `sha256:bd80a5d46f91b4f030bcefd31ad1740eb3ed9f6709264568d720a7285c164f74`.
 The gate checks that receipt, its sibling build/smoke receipts and the baked
 entry and definitions. The image has no portable registry digest.
 
@@ -76,7 +81,7 @@ recorded ID once no longer needed; the qualification itself borrows both images.
   No worker delivery or target mutation is allowed. The worker's separate
   Rabbit credential must be denied access to that vhost.
 
-## Preparation and execution record
+## Historical preparation and execution record (redemeine-jw4s.4)
 
 The initial offline attempt lacked the `npm@11.12.1` install closure and
 stopped at `EAI_AGAIN`. After separate preparation was authorized, the

@@ -7,20 +7,34 @@ export type {
   ProjectionWarning
 } from './types';
 export * from './contracts/joinMembership';
+export {
+  type JoinSeedDeployment,
+  type JoinSeedEdge,
+  MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION,
+  InvalidJoinSeedHistory,
+  joinSeedDataField,
+  readTransitionJoinSeeds,
+  isOwnedJoinSeedHistory,
+  hasValidJoinSeedHistory,
+  isJoinSeedIdentity,
+  isJoinSeedPosition,
+  isJoinSeedDataRecord,
+  isJoinSeedDeployment,
+  isJoinSeedProvenance,
+  isJoinSeedHistory,
+  snapshotJoinSeedHistory,
+  freezeJoinSeedProvenance,
+  freezeJoinSeedEdges
+} from './contracts/joinSeedProvenance';
+export { prepareProjectionSeedWrite } from './contracts/projectionSeedWrite';
 export * from './contracts/dispatchBinding';
 export * from './contracts/greenfieldCommitStore';
 export { attachGreenfieldViewEdits, beginGreenfieldViewEdits, readGreenfieldViewEdits, requestGreenfieldViewEdits, requestsGreenfieldViewEdits }
   from './contracts/greenfieldViewEdits';
 export { certifyGreenfieldViewState, greenfieldViewObjectKeys, isCertifiedGreenfieldViewState } from './contracts/greenfieldViewState';
 export { validateProjectionGreenfieldSourceCommit } from './contracts/greenfieldSourceCommit';
+export { isOwnedProjectionJson, ownProjectionJson } from './contracts/captureProjectionJson';
 export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets, normalizeJoinCandidateResult } from './joinCandidateRouting';
-export type {
-  ProjectionDedupeWarningPolicy,
-  ProjectionInDocumentDeduplication,
-  ProjectionOwnRecordDeduplication,
-  ProjectionNoDeduplication,
-  ProjectionDeduplicationStrategy
-} from './projectionDeduplication';
 export type {
   IProjectionStore,
   ProjectionAtomicWrite,
@@ -32,30 +46,8 @@ export type { IEventSubscription } from './IEventSubscription';
 export type { EventStoreCatchUpReader } from './EventStoreCatchUpSubscription';
 export { EventStoreCatchUpSubscription } from './EventStoreCatchUpSubscription';
 export type { IProjectionLinkStore } from './IProjectionLinkStore';
-export {
-  createProjection
-} from './createProjection';
-export type {
-  AggregateDefinition,
-  AggregateEventPayloadMap,
-  AggregateEventKeys,
-  AggregateEventPayloadByKey,
-  ProjectionContext,
-  ProjectionCandidateSelector,
-  ProjectionCandidateSelectors,
-  ProjectionHandler,
-  ProjectionHandlers,
-  ProjectionStreamDefinition,
-  JoinStreamDefinition,
-  ReverseSubscribeStreamDefinition,
-  ProjectionDefinition,
-  ProjectionBuilder,
-  ProjectionCommitDefinition,
-  ProjectionCommitBuilder,
-  ProjectionHooks
-} from './createProjection';
-export { ProjectionDaemon } from './ProjectionDaemon';
-export type { ProjectionDaemonOptions, BatchStats } from './ProjectionDaemon';
+export type { ProjectionDefinition, ProjectionCommitDefinition } from './runtimeProjectionDefinition';
+export { resolveEventHandler } from './resolveEventHandler';
 export type {
   ProjectionIngressPriority,
   ProjectionResumeToken,
@@ -261,3 +253,9 @@ export {
   matchNativeProjectionCaptures,
   type VerifiedProjectionSourceCommitStatePatch
 } from './contracts';
+export {
+  bindJoinedSourceCommitStore,
+  type JoinedSourceCommitScope,
+  type JoinedSourceCommitStorePort,
+  type WitnessedJoinedSourceCommitRequest
+} from './joinedSourceCommitStore';
