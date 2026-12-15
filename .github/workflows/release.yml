@@ -27,7 +27,7 @@ permissions:
 
 concurrency:
   group: packages-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   version:
@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 2 # Include the PR merge commit's base parent for the formatting diff.
+          fetch-depth: 2 # Include both PR merge parents for qualification and formatting.
           persist-credentials: false
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         with:
@@ -76,6 +76,13 @@ jobs:
         with:
           node-version: '24.20.0'
           cache: pnpm
+      - name: Select workspace test scope
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/release/test-scope.mjs >> "$GITHUB_OUTPUT"
       - name: Pin release host npm for OIDC publication
         run: |
           npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
@@ -100,7 +107,20 @@ jobs:
       - run: pnpm -r build
       - if: github.event_name == 'pull_request'
         run: pnpm run check:projection-contract-consumer
-      - run: pnpm run lint && pnpm run typecheck && pnpm test && pnpm run test:release:simple
+      - run: pnpm run lint && pnpm run typecheck
+      - if: github.event_name != 'pull_request' || steps.scope.outputs.scope != 'packed'
+        run: pnpm test
+      - if: github.event_name == 'pull_request' && steps.scope.outputs.scope == 'packed'
+        run: >-
+          pnpm exec turbo run test --continue
+          --filter=@redemeine/projection
+          --filter=@redemeine/projection-router-core
+          --filter=@redemeine/projection-runtime-core
+          --filter=@redemeine/projection-runtime-store-inmemory
+          --filter=@redemeine/projection-runtime-store-mongodb
+          --filter=@redemeine/projection-transport
+          --filter=@redemeine/projection-worker-core
+      - run: pnpm run test:release:simple
       - name: Pack and check approved source versions
         id: pack
         if: github.event_name == 'workflow_dispatch'
