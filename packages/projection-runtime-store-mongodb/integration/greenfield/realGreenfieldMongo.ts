@@ -2,11 +2,21 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { capacityCases, membershipCapacity } from './capacity';
-import { bulkStatementBoundary, retainedFieldsBoundary } from './capacityBoundaries';
+import {
+  ambiguousOverflow,
+  bulkStatementBoundary,
+  concernOnlyRollback,
+  inheritedDecoding,
+  overflowRollback,
+  retainedFieldsBoundary
+} from './capacityBoundaries';
 import { directCases } from './direct';
+import { directCausalCases } from './directCausal';
 import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
+import { finalizedStateCases } from './finalizedState';
 import { placements } from './fixture';
 import { atomicFailure, bindingCases, sailingCases } from './joined';
+import { largeFieldOrderReceipts, primitiveNoopReceipts } from './orderReceipts';
 import { initialRollbackIdCleanup, partialPauseCleanup } from './topologyCleanup';
 
 const uri = process.env.REDEMEINE_MONGO_URI;
@@ -24,11 +34,22 @@ try {
   await initialRollbackIdCleanup(control);
   await partialPauseCleanup(control);
   console.log(`Mongo ${version}: topology clients closed after initial RBID and partial pause failures`);
-  for (const delta of [-1, 1]) await retainedFieldsBoundary(monitored, database('retained_bytes'), delta);
+  for (const delta of [-1, 0, 1]) await retainedFieldsBoundary(monitored, database('retained_bytes'), delta);
+  for (const concern of [false, true]) await overflowRollback(monitored, database('overflow_rollback'), concern);
+  await concernOnlyRollback(monitored, database('concern_only'));
+  console.log(`Mongo ${version}: ordered overflow rollback with and without concern, concern-only retryable`);
+  await inheritedDecoding(uri, database('inherited_options'));
+  for (const retry of [false, true]) await ambiguousOverflow(monitored, database('overflow_fault'), retry);
   for (const delta of [-1, 0, 1]) await bulkStatementBoundary(monitored, database('bulk_bytes'), delta);
   console.log(`Mongo ${version}: exact retained-document and per-statement BSON size boundaries`);
+  await primitiveNoopReceipts(monitored, database('primitive_noop'));
+  for (const history of [false, true]) await directCausalCases(monitored, database('direct_causal'), history);
+  console.log(`Mongo ${version}: causal direct separate-cursor reads, atomic writes and clean owner handoff`);
+  for (const history of [false, true]) await largeFieldOrderReceipts(monitored, database('large_field_order'), history);
+  console.log(`Mongo ${version}: primitive noops and two 9 MiB field reorders with history off and on`);
   for (const [placement, history] of placements) {
     await directCases(monitored, database('direct'), placement, history);
+    await finalizedStateCases(monitored, database('finalized_state'), placement, history);
     await capacityCases(monitored, database('capacity'), placement, history);
     await membershipCapacity(monitored, database('membership_capacity'), placement, history);
     await sailingCases(monitored, database('sailing'), placement, history, false);

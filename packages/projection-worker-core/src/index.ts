@@ -53,7 +53,7 @@ export type {
 export { createProjectionCommitCoordinator } from './createProjectionCommitCoordinator';
 export { createGreenfieldProjectionCommitCoordinator } from './createGreenfieldProjectionCommitCoordinator';
 export type { GreenfieldProjectionCommitCoordinatorOptions, GreenfieldProjectionCommitRegistration } from './createGreenfieldProjectionCommitCoordinator';
-export { bindJoinSeedReader, joinSeedDeployments } from './joinSeedReaders';
+export { assertJoinSeedBindings, bindJoinSeedReader, joinSeedDeployments } from './joinSeedReaders';
 export type { JoinSeedReader, JoinSeedRead } from './joinSeedReaders';
 export { reduceProjectionSourceCommit } from './projectionCommitReducer';
 export type { ProjectionReductionResult, ProjectionStateValidation } from './projectionCommitReducer';

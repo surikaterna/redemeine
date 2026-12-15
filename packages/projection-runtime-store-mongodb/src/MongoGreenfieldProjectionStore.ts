@@ -9,7 +9,17 @@ import { JoinedCausalEpoch } from './greenfield/causalEpoch';
 import { ExecutionContext, type ExecutionOwner, type MongoGreenfieldCommitResolution } from './greenfield/context';
 import { type MongoGreenfieldProjectionStoreOptions, registerNamespaces } from './greenfield/namespaces';
 
+import type { DecodedObservations } from './greenfield/snapshot';
+
 export type { MongoGreenfieldCommitResolution };
+const hostedOwners = new WeakMap<MongoGreenfieldProjectionStoreOptions, DecodedObservations>();
+
+/** Source-linked by the hosted owner only; never exported from the store package. */
+export function createHostedMongoGreenfieldStore(options: MongoGreenfieldProjectionStoreOptions, decodedObservations: DecodedObservations) {
+  const hosted = { ...options };
+  hostedOwners.set(hosted, decodedObservations);
+  return MongoGreenfieldProjectionStore.forExclusiveSerializedOwner(hosted);
+}
 
 type ExecutionScope = Pick<ProjectionGreenfieldSnapshotRequest, 'projectionName' | 'projectionGeneration' | 'progressPlacement'>;
 
@@ -48,6 +58,8 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
     if (!Number.isSafeInteger(this.timeoutMS) || this.timeoutMS <= 0) throw new Error('Invalid greenfield Mongo timeout.');
     this.namespace = registerNamespaces(options.client.db(options.database), options);
     this.client = options.client;
+    const decodedObservations = hostedOwners.get(options);
+    if (decodedObservations) this.owner.decodedObservations = decodedObservations;
     this.primary = this.context();
   }
 

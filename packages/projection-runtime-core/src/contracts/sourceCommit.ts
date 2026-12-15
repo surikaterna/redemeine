@@ -1,10 +1,7 @@
 import { isOwnedProjectionJson } from './captureProjectionJson';
 
 export type ProjectionJsonPrimitive = string | number | boolean | null;
-export type ProjectionJsonValue =
-  | ProjectionJsonPrimitive
-  | ProjectionJsonValue[]
-  | { [key: string]: ProjectionJsonValue };
+export type ProjectionJsonValue = ProjectionJsonPrimitive | ProjectionJsonValue[] | { [key: string]: ProjectionJsonValue };
 export type ProjectionJsonObject = { [key: string]: ProjectionJsonValue };
 
 export interface ProjectionSourceCheckpoint {
@@ -44,9 +41,7 @@ export interface ProjectionSourceCommitValidationFailure {
   issues: readonly string[];
 }
 
-export type ProjectionSourceCommitValidationResult =
-  | ProjectionSourceCommitValidationSuccess
-  | ProjectionSourceCommitValidationFailure;
+export type ProjectionSourceCommitValidationResult = ProjectionSourceCommitValidationSuccess | ProjectionSourceCommitValidationFailure;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -56,7 +51,7 @@ export function isCanonicalProjectionUuid(value: unknown): value is string {
 
 const nativeObjectConstructor = Function.prototype.toString.call(Object);
 
-function isPlainObject(value: object): boolean {
+export function isPlainProjectionJsonObject(value: object): boolean {
   const prototype = Object.getPrototypeOf(value);
   if (prototype === Object.prototype) return true;
   // structuredClone and VM boundaries can supply another realm's Object.prototype.
@@ -95,8 +90,8 @@ function validateProjectionJson(value: unknown, allowNullPrototypeRecords: boole
       continue;
     }
     if (active.has(current)) return false;
-    if (!Array.isArray(current) && !isPlainObject(current)
-      && !(allowNullPrototypeRecords && Object.getPrototypeOf(current) === null)) return false;
+    if (!Array.isArray(current) && !isPlainProjectionJsonObject(current) && !(allowNullPrototypeRecords && Object.getPrototypeOf(current) === null))
+      return false;
     const children = jsonChildren(current);
     if (!children) return false;
     active.add(current);
@@ -198,7 +193,5 @@ function validateSourceCommit(candidate: unknown, checkJsonRecord: CheckJsonReco
   for (const field of ['headers', 'metadata'] as const) {
     if (commit[field] !== undefined && !checkJsonRecord(commit[field])) issues.push(field);
   }
-  return issues.length === 0
-    ? { valid: true, value: candidate as ProjectionSourceCommit }
-    : { valid: false, issues };
+  return issues.length === 0 ? { valid: true, value: candidate as ProjectionSourceCommit } : { valid: false, issues };
 }

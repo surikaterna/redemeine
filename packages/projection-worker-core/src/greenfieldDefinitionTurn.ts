@@ -2,6 +2,7 @@ import {
   type ProjectionGreenfieldCommitPlan,
   type ProjectionGreenfieldCommitStore,
   ProjectionGreenfieldSnapshotError,
+  requestGreenfieldViewEdits,
   type ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
 import { GreenfieldProcessingError, reduceGreenfieldCommit } from './greenfieldReducer';
@@ -67,6 +68,7 @@ export async function executeDefinition<T>(
   const { request, routes } = routing;
   if (!routes.length) return undefined;
   if (!request.targetDocumentIds.length && !request.routedMemberships.length) return { status: 'no_work' };
+  requestGreenfieldViewEdits(request);
   try {
     if (definition.joinSeedReaders?.length) return await executeSeeded(definition, store, commit, routing);
     const plan = await store.loadProjectionSourceCommitSnapshot(request, (snapshot) => reduceGreenfieldCommit(definition, commit, request, routes, snapshot));

@@ -45,8 +45,22 @@ export function isServerCode(error: unknown, ...codes: number[]): boolean {
   return (error instanceof MongoServerError || error instanceof MongoBulkWriteError) && typeof error.code === 'number' && codes.includes(error.code);
 }
 
+function bodyOverflowWithConcern(error: unknown): boolean {
+  // Driver 6.18 surfaces the concern instead of the ordered item error on the exception.
+  // Only the aborted body may use the bulk result; this says nothing about a sent commit or direct write.
+  if (!(error instanceof MongoBulkWriteError) || error.code !== 64 || error.errorLabels.length) return false;
+  const { result } = error;
+  if (result.ok !== 1 || result.getWriteConcernError()?.code !== 64) return false;
+  const items = result.getWriteErrors();
+  const [item] = items;
+  if (items.length !== 1 || item?.code !== 17419 || !Number.isSafeInteger(item.index) || item.index < 0) return false;
+  const reported = Array.isArray(error.writeErrors) ? error.writeErrors : [error.writeErrors];
+  return reported.every(({ index, code }) => index === item.index && code === item.code);
+}
+
 export function rejectedBody(error: unknown): ProjectionGreenfieldWriteOutcome {
   // None of these transaction-body errors can publish the staged writes: we never sent commit.
+  if (bodyOverflowWithConcern(error)) return { status: 'terminal', reason: 'Greenfield Mongo updated document exceeds 16 MiB.' };
   const driverBulkItemLimit = error instanceof MongoInvalidArgumentError && /^Document is larger than the maximum size \d+$/.test(error.message);
   const terminal = driverBulkItemLimit || isServerCode(error, 2, 10334, 121, 17280, 17419, 175, 8000, 11000);
   return { status: terminal ? 'terminal' : 'retryable', reason: message(error, 'Mongo transaction body did not commit.') };

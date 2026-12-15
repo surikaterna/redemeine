@@ -1,5 +1,6 @@
 import type { JoinSeedInput, JoinSeedInputs } from './joinSeedReduction';
-import { readJoinSeed, SEED_TIMEOUT_MS, type JoinSeedRead, type JoinSeedReader } from './joinSeedReaders';
+import { readJoinSeed, SEED_TIMEOUT_MS } from './readJoinSeed';
+import type { JoinSeedRead, JoinSeedReader } from './joinSeedReaders';
 
 export const MAX_JOIN_SEED_READS = 64;
 const MAX_TURN_SEED_BYTES = 8 * 1024 * 1024;

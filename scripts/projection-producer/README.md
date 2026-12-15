@@ -1,7 +1,7 @@
-# Stock producer acceptance — redemeine-jw4s.8
+# Stock producer acceptance — redemeine-9tsp.13
 
 The local runner and smoke pins in `pins.mjs` correspond to integration
-revision `38cdc7bd9e286a06833e94d69bd733434845ab60`. Stock publisher and
+revision `81b4b85bb38bae9e0cb0bd2c3574f9385443624b`. Stock publisher and
 service pins are unchanged. Both single-node Rabbit launchers check strict
 provisioning before admission; check **every** serving node in a cluster.
 
@@ -22,7 +22,7 @@ set -euo pipefail
 umask 077
 # Explicit project-root sibling repository, not a path relative to the worktree.
 PUBLISHER_IMAGE_ID=$(bash scripts/projection-producer/build.sh /home/sprawl/projects/tapeworm)
-RUNNER_RECEIPT=/var/tmp/rd188.iA6ESrAC/receipts/runner.json
+RUNNER_RECEIPT="${RUNNER_RECEIPT:?Set the path to the pinned runner.json}"
 ROOT=$(mktemp -d /tmp/opencode/jw4s4.XXXXXXXX)
 NET=jw4s4-$(openssl rand -hex 8)
 MONGO_IMAGE=mongo:8.0.17@sha256:f76c917358b2c4ca1272dd160c82a762408e4e35c8174bf0aede36e7423dbf74
@@ -40,8 +40,8 @@ Both stock Dockerfile stages resolve Node 26.9.0 Alpine at digest
 `sha256:dbaa92e5758cbbcf85d65d5403fdb530fe3442cbe8c6dbfb7ef23365450d5070`;
 the Dockerfile installs npm 11.12.1. Pass only the ID returned by that local
 build or an authorized separate stock build with the same pins and recorded
-provenance. Image labels are consistency checks, not signed provenance. The `.8`
-runner uses the pinned local image `sha256:bd80a5d46f91b4f030bcefd31ad1740eb3ed9f6709264568d720a7285c164f74`.
+provenance. Image labels are consistency checks, not signed provenance. The `.13`
+runner uses the pinned local image `sha256:201990be69aae67b5d9a547fe41cfecf06d1f9277b7abd1895647a7cf810a8df`.
 The gate checks that receipt, its sibling build/smoke receipts and the baked
 entry and definitions. The image has no portable registry digest.
 

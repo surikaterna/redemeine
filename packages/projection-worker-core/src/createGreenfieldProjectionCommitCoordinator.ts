@@ -90,13 +90,21 @@ async function runBatch(group: Turn[], reservations: GreenfieldReservations, com
 export function createGreenfieldProjectionCommitCoordinator<const TStates extends readonly unknown[]>(
   options: GreenfieldProjectionCommitCoordinatorOptions<TStates>
 ): ProjectionCommitDispatch & { readonly prepareDirect: ReturnType<typeof directPreparation> } {
+  return composeGreenfieldDispatch(options);
+}
+
+/** Only the hosted composition can supply decoded targets. */
+export function composeGreenfieldDispatch<const TStates extends readonly unknown[]>(
+  options: GreenfieldProjectionCommitCoordinatorOptions<TStates>,
+  takeOwned?: import('./greenfieldReducer').TakeOwnedGreenfieldCapture
+): ProjectionCommitDispatch & { readonly prepareDirect: ReturnType<typeof directPreparation> } {
   // Erase state types only after checking each input; one definition never consumes another's state.
   const { store } = options;
   const reservations = new GreenfieldReservations();
   const registry = normalizeGreenfieldRegistry(
     options.definitions as unknown as readonly ProjectionCommitRegistryInput[],
     store.joinSeedCapability === 'atomic-v1'
-  );
+  ).map((entry) => ({ ...entry, takeOwned }));
   const groups = batches(registry, store, options.definitionWidth);
   return {
     prepareDirect: options.definitionWidth === 2 ? undefined : directPreparation(registry),

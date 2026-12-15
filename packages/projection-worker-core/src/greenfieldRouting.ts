@@ -20,6 +20,7 @@ import { requireSynchronousResult } from './projectionCommitCallbacks';
 import { snapshotCallbacks } from './snapshotCallbacks';
 
 export interface GreenfieldDefinition<T> extends ProjectionCommitRegistryInput<T> {
+  readonly takeOwned?: import('./greenfieldReducer').TakeOwnedGreenfieldCapture | undefined;
   readonly joins: ReadonlyMap<string, JoinStreamDefinition<T>>;
   readonly primary: string;
   readonly progressPlacement: ProjectionGreenfieldProgressPlacement;

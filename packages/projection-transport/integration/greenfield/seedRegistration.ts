@@ -20,6 +20,10 @@ export function seedRegistration(mode: Mode, kind: 'snapshot' | 'projection', re
   const builder = createProjection('views', (id): State => ({ id, count: 0, steps: [] }))
     .from(primary, {
       noop: (_draft, _event, context) => context.subscribeTo(binding, ORDER.aggregateId),
+      retained(draft, _event, context) {
+        draft.count++;
+        context.subscribeTo(binding, ORDER.aggregateId);
+      },
       cross: (draft, event, context) => {
         const payload = event.payload as { reattach?: boolean; plain?: boolean };
         draft.steps = ['handler'];
@@ -50,7 +54,7 @@ export function seedRegistration(mode: Mode, kind: 'snapshot' | 'projection', re
     .deduplication({ strategy })
     .hooks({
       afterEach(draft, event) {
-        if (event.type !== 'noop') draft.steps.push('hook');
+        if (event.type !== 'noop' && event.type !== 'retained') draft.steps.push('hook');
       }
     });
   const provenance = (aggregateId: string, position: JoinSeedPosition): JoinSeedProvenance => ({

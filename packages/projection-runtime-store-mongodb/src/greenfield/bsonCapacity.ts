@@ -3,9 +3,9 @@ import { BSON, type Document } from 'mongodb';
 const maxDocumentDepth = 100;
 export const maxDocumentBytes = 16 * 1024 * 1024;
 
-/** Mongo's stored-document limits, checked before the driver can issue or retry a mutation. */
+/** Complete outgoing documents; MongoDB enforces the final size of updated views. */
 export function assertBsonCapacity(document: Document): number {
-  assertDepth(document, 1);
+  assertValueDepth(document, 1);
   const bytes = BSON.calculateObjectSize(document);
   assertDocumentBytes(bytes);
   return bytes;
@@ -17,7 +17,11 @@ export function assertDocumentBytes(bytes: number): void {
 
 /** Collection bulk writes (including insertMany) reject an item at, not just above, 16 MiB. */
 export function assertBulkItemBytes(bytes: number): void {
-  if (bytes >= maxDocumentBytes) throw new Error('Greenfield Mongo bulk item must be smaller than 16 MiB.');
+  if (!fitsBulkItem(bytes)) throw new Error('Greenfield Mongo bulk item must be smaller than 16 MiB.');
+}
+
+export function fitsBulkItem(bytes: number): boolean {
+  return bytes < maxDocumentBytes;
 }
 
 // MongoDB accepts a write command body up to BSONObjMaxInternalSize. The fixed envelope
@@ -25,21 +29,17 @@ export function assertBulkItemBytes(bytes: number): void {
 // header) is below 2 KiB for the single update/insert forms used here. The driver caps
 // each legacy bulk batch at 16 MiB, so those batches also fit with the envelope added.
 export function assertSingleWriteBytes(itemBytes: number): void {
-  if (itemBytes + 2048 > maxDocumentBytes + 16 * 1024) {
+  if (!fitsSingleWrite(itemBytes)) {
     throw new Error('Greenfield Mongo single write exceeds the BSON command envelope limit.');
   }
 }
 
-export function valueBytes(value: unknown): number {
-  return BSON.calculateObjectSize({ v: value }) - 8; // BSON document framing and the type/name of "v".
+export function fitsSingleWrite(itemBytes: number): boolean {
+  return itemBytes + 2048 <= maxDocumentBytes + 16 * 1024;
 }
 
-export function stateBytes(state: unknown): number {
-  if (state !== null && typeof state === 'object') assertDepth(state, 2);
-  return valueBytes(state);
-}
-
-function assertDepth(document: object, rootDepth: number): void {
+export function assertValueDepth(document: unknown, rootDepth: number): void {
+  if (document === null || typeof document !== 'object') return;
   const pending: [object, number][] = [[document, rootDepth]];
   while (pending.length) {
     const [container, depth] = pending.pop()!;

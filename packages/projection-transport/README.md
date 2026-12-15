@@ -2,6 +2,24 @@
 
 Private nonsharded transport adapters for commit-native projections.
 
+## Build and consumer checks
+
+Use the package build command rather than invoking `tsup` directly. It
+cleans `dist` once before the ordinary and hosted builds run, then checks
+the JavaScript, declarations and source maps for all three entrypoints.
+Individual build workers do not clean this shared directory.
+
+```sh
+pnpm exec turbo run build --filter=@redemeine/projection-transport
+pnpm --dir packages/projection-transport run test:consumer
+```
+
+The consumer check uses a temporary package containing only the manifest
+and built artifacts, with the installed dependencies available. Strict
+NodeNext checks verify that `.`, `./greenfield`, and `./runner` resolve to
+their packaged declarations from an ESM consumer and a CommonJS consumer
+using dynamic `import()`. The package does not expose a `require()` entry.
+
 ## Greenfield single-owner service
 
 Use `openGreenfieldProjectionService` from `@redemeine/projection-transport/greenfield`.

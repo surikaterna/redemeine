@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { createOwnedGreenfieldCapture } from '../../projection-runtime-core/src/contracts/projectionChangeCapture';
 import {
   type ProjectionChangeTransition,
   type ProjectionGreenfieldCommitPlan,
@@ -8,8 +9,10 @@ import {
   type ProjectionGreenfieldViewWrite,
   type ProjectionJsonValue,
   type ProjectionSourceCommit,
+  beginGreenfieldViewEdits,
   captureProjectionSourceEvent,
   equalProjectionChangeJson,
+  isCertifiedGreenfieldViewState,
   isProjectionGreenfieldIdentifier,
   isProjectionGreenfieldSequence,
   isPortableProjectionChangeJson,
@@ -22,6 +25,8 @@ import type { GreenfieldDefinition, GreenfieldRoute } from './greenfieldRouting'
 import { JoinSeedEvent, NeedsJoinSeedMemberships, NeedsJoinSeeds, type JoinSeedInputs } from './joinSeedReduction';
 import { projectionVisitContext, runProjectionVisit } from './projectionVisit';
 
+type OwnedCapture = ReturnType<typeof createOwnedGreenfieldCapture>;
+export type TakeOwnedGreenfieldCapture = (snapshot: ProjectionGreenfieldSnapshot, target: ProjectionGreenfieldTarget) => OwnedCapture | undefined;
 type Capture = { state: ProjectionJsonValue; transition: ProjectionChangeTransition };
 const strictMembershipEdits = { failOnCaughtEdit: true } as const;
 type ReducedView = {
@@ -29,6 +34,8 @@ type ReducedView = {
   state: ProjectionJsonValue;
   materializedAt?: number;
   captures?: Capture[];
+  live?: ReturnType<typeof beginGreenfieldViewEdits>;
+  captureOwned?: OwnedCapture;
 };
 
 export class GreenfieldProcessingError extends Error {}
@@ -38,10 +45,13 @@ function portable(value: unknown): ProjectionJsonValue {
   return value;
 }
 
-function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null): ReducedView {
+function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null, captureOwned?: OwnedCapture): ReducedView {
+  const observed = original !== null && (captureOwned || isCertifiedGreenfieldViewState(original.state));
   return {
     original,
-    state: structuredClone(portable(original ? original.state : definition.definition.initialState(id))),
+    state: observed ? original.state : structuredClone(portable(original ? original.state : definition.definition.initialState(id))),
+    ...(observed && { live: beginGreenfieldViewEdits(original.state) }),
+    ...(captureOwned && { captureOwned }),
     ...(definition.projectionChanges !== undefined ? { captures: [] } : {})
   };
 }
@@ -106,23 +116,27 @@ function applyVisit<T>(
   const { eventIndex } = route.source;
   const { context, seedEvent, publish } = visitContext(definition, id, route, members, commit, seeds);
   const before = view.state;
-  const capture = captureProjectionSourceEvent(
-    before as T,
-    route.source,
-    (draft) => runProjectionVisit(draft, route.event, route.handler, context, seedEvent, definition.definition.hooks?.afterEach),
-    false,
-    undefined,
-    seedEvent && view.captures ? { seedProvenance: () => seedEvent.applied } : undefined
-  );
-  const state = portable(capture.state);
-  const changed = !equalProjectionChangeJson(before, state);
-  view.state = changed ? state : before;
-  if (!view.original && (changed || route.memberKey === undefined || seedEvent?.applied.length)) view.materializedAt ??= eventIndex;
-  if (!capture.transition) throw new Error('Could not capture projection state transition.');
-  view.captures?.push({
-    state: view.state,
-    transition: changed || capture.transition.changeType === 'noop' ? capture.transition : { ...capture.transition, changeType: 'noop', patch: [] }
-  });
+  const recipe: Parameters<typeof captureProjectionSourceEvent<T>>[2] = (draft) =>
+    runProjectionVisit(draft, route.event, route.handler, context, seedEvent, definition.definition.hooks?.afterEach);
+  const provenance = seedEvent && view.captures ? () => seedEvent.applied : undefined;
+  const capture = view.captureOwned
+    ? view.captureOwned(before as T, route.source, recipe, provenance)
+    : captureProjectionSourceEvent(before as T, route.source, recipe, false, undefined, {
+        ...(view.live && { greenfieldViewEdits: true }),
+        ...(provenance && { seedProvenance: provenance })
+      });
+  if (!capture.transition) throw new Error('Projection state must be portable JSON.');
+  const state = view.live ? (capture.state as ProjectionJsonValue) : Object.is(before, capture.state) ? before : portable(capture.state);
+  view.state = state;
+  // Materialization is a content test for provisional join candidates, not a state rollback.
+  if (
+    !view.original &&
+    view.materializedAt === undefined &&
+    (route.memberKey === undefined || seedEvent?.applied.length || !equalProjectionChangeJson(before, state))
+  )
+    view.materializedAt = eventIndex;
+  view.live?.append(capture.transition);
+  view.captures?.push({ state, transition: capture.transition });
   publish();
 }
 
@@ -145,13 +159,14 @@ function resolveView<T>(
   id: string,
   commitSequence: number,
   snapshot: ProjectionGreenfieldSnapshot,
-  views: Map<string, ReducedView>
+  views: Map<string, ReducedView>,
+  takeOwned?: TakeOwnedGreenfieldCapture
 ): ReducedView | undefined {
   const existing = views.get(id);
   if (existing) return existing;
   const original = getTarget(snapshot, id);
   if (original?.sequence !== undefined && original.sequence >= commitSequence) return undefined;
-  const view = startView(definition, id, original);
+  const view = startView(definition, id, original, original ? takeOwned?.(snapshot, original) : undefined);
   views.set(id, view);
   return view;
 }
@@ -169,7 +184,7 @@ function reduceViewVisits<T>(
     const targets =
       route.memberKey === undefined ? [...new Set(route.candidates)].sort() : mergeJoinTargets([...members.targets(route.memberKey)], route.candidates);
     for (const id of targets) {
-      const view = resolveView(definition, id, commit.commitSequence, snapshot, views);
+      const view = resolveView(definition, id, commit.commitSequence, snapshot, views, definition.takeOwned);
       if (view) applyVisit(definition, route, id, view, members, commit, seeds);
     }
   }
@@ -183,6 +198,35 @@ function finalTransitions(view: ReducedView, createdAt: number): readonly Projec
   );
 }
 
+function finalizeViews(views: ReadonlyMap<string, ReducedView>, attachedAt: ReadonlyMap<string, number>, history: boolean) {
+  const viewWrites: ProjectionGreenfieldViewWrite[] = [];
+  const targets: NonNullable<ProjectionGreenfieldCommitPlan['history']>['targets'][number][] = [];
+  for (const id of [...views.keys()].sort()) {
+    const view = views.get(id)!;
+    const createdAt = Math.min(view.materializedAt ?? Infinity, attachedAt.get(id) ?? Infinity);
+    if (!view.original && createdAt === Infinity) continue;
+    const expectedVersion = view.original?.version ?? null;
+    const revision = (expectedVersion?.revision ?? 0) + 1;
+    if (!Number.isSafeInteger(revision)) throw new Error('Projection view revision exhausted.');
+    const write = {
+      targetDocumentId: id,
+      state: view.state,
+      expectedVersion,
+      nextVersion: { revision, incarnation: expectedVersion?.incarnation ?? randomUUID() }
+    };
+    view.live?.attach(write);
+    viewWrites.push(write);
+    if (history)
+      targets.push({
+        targetDocumentId: id,
+        previousRevision: expectedVersion?.revision ?? null,
+        revision,
+        transitions: finalTransitions(view, view.original ? 0 : createdAt)
+      });
+  }
+  return { viewWrites, targets };
+}
+
 function buildPlan(
   definition: Pick<GreenfieldDefinition<unknown>, 'projectionChanges'>,
   commit: ProjectionSourceCommit,
@@ -194,29 +238,7 @@ function buildPlan(
   const { projectionName, projectionGeneration, sourceId, progressPlacement } = request;
   const scope = { projectionName, projectionGeneration };
   const { commitId, commitSequence } = commit;
-  const viewWrites: ProjectionGreenfieldViewWrite[] = [];
-  const targets: NonNullable<ProjectionGreenfieldCommitPlan['history']>['targets'][number][] = [];
-  for (const id of [...views.keys()].sort()) {
-    const view = views.get(id)!;
-    const createdAt = Math.min(view.materializedAt ?? Infinity, attachedAt.get(id) ?? Infinity);
-    if (!view.original && createdAt === Infinity) continue;
-    const expectedVersion = view.original?.version ?? null;
-    const revision = (expectedVersion?.revision ?? 0) + 1;
-    if (!Number.isSafeInteger(revision)) throw new Error('Projection view revision exhausted.');
-    viewWrites.push({
-      targetDocumentId: id,
-      state: view.state,
-      expectedVersion,
-      nextVersion: { revision, incarnation: expectedVersion?.incarnation ?? randomUUID() }
-    });
-    if (definition.projectionChanges !== undefined)
-      targets.push({
-        targetDocumentId: id,
-        previousRevision: expectedVersion?.revision ?? null,
-        revision,
-        transitions: finalTransitions(view, view.original ? 0 : createdAt)
-      });
-  }
+  const { viewWrites, targets } = finalizeViews(views, attachedAt, definition.projectionChanges !== undefined);
   if (!viewWrites.length) return undefined;
   const applicationId = randomUUID();
   return {

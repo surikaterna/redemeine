@@ -9,6 +9,7 @@ import { type DirectOptions, openDirect } from './leanDirectWindow';
 import { ingressLimits } from './leanIngress';
 import type { LeanProjectionRabbitWorkerOptions } from './leanRabbitContracts';
 import { LeanProjectionRabbitWorker } from './leanRabbitWorker';
+import { composeOwnedGreenfieldMongo } from './ownedGreenfieldMongo';
 
 export type GreenfieldProjectionRegistration<T> = GreenfieldProjectionCommitRegistration<T> & { readonly viewCollection: string };
 
@@ -51,6 +52,10 @@ export interface GreenfieldProjectionService {
 }
 
 class Service implements GreenfieldProjectionService {
+  readonly #worker: LeanProjectionRabbitWorker;
+  readonly #store: MongoGreenfieldProjectionStore;
+  readonly #client: MongoClient;
+  readonly #release: Awaited<ReturnType<typeof acquireGreenfieldOwner>>['release'];
   private rabbit?: LeanAmqpSession;
   private active?: Promise<unknown>;
   private stopping?: Promise<void>;
@@ -61,14 +66,19 @@ class Service implements GreenfieldProjectionService {
   constructor(
     private readonly url: string,
     private readonly observeRabbitLoss: LeanProjectionRabbitWorkerOptions['observeRabbitLoss'],
-    private readonly worker: LeanProjectionRabbitWorker,
-    private readonly store: MongoGreenfieldProjectionStore,
-    private readonly client: MongoClient,
-    private readonly release: Awaited<ReturnType<typeof acquireGreenfieldOwner>>['release']
-  ) {}
+    worker: LeanProjectionRabbitWorker,
+    store: MongoGreenfieldProjectionStore,
+    client: MongoClient,
+    release: Awaited<ReturnType<typeof acquireGreenfieldOwner>>['release']
+  ) {
+    this.#worker = worker;
+    this.#store = store;
+    this.#client = client;
+    this.#release = release;
+  }
 
   get paused() {
-    return this.worker.paused;
+    return this.#worker.paused;
   }
 
   start() {
@@ -80,7 +90,7 @@ class Service implements GreenfieldProjectionService {
         if (this.stopping) throw new Error('Rabbit connection stopped during startup.');
         const channel = await rabbit.openChannel();
         if (this.stopping) throw new Error('Rabbit connection stopped during startup.');
-        await this.worker.start(channel);
+        await this.#worker.start(channel);
       } catch (error) {
         await this.disconnect();
         throw error;
@@ -92,7 +102,7 @@ class Service implements GreenfieldProjectionService {
     if (this.stopping) return this.stopping;
     if (this.shuttingDown) return this.shuttingDown;
     this.stopSignal.abort(new Error('Recovery read cancelled by owner stop.'));
-    const drain = this.worker.stop();
+    const drain = this.#worker.stop();
     const active = this.active;
     return (this.stopping = Promise.resolve().then(async () => {
       try {
@@ -110,14 +120,14 @@ class Service implements GreenfieldProjectionService {
     return this.control(async () => {
       this.requireOffline();
       if (this.paused?.kind !== 'unresolved') throw new Error('No unresolved turn to resolve.');
-      await this.worker.resume(async () => (await this.store.resolvePendingCommit()).status === 'committed');
+      await this.#worker.resume(async () => (await this.#store.resolvePendingCommit()).status === 'committed');
     });
   }
 
   resumeDelivery() {
     return this.control(async () => {
       this.requireOffline();
-      await this.worker.resume(async ({ kind }) => kind === 'settlement_uncertain' || kind === 'retry_exhausted');
+      await this.#worker.resume(async ({ kind }) => kind === 'settlement_uncertain' || kind === 'retry_exhausted');
     });
   }
 
@@ -126,7 +136,7 @@ class Service implements GreenfieldProjectionService {
     return this.control(async () => {
       this.recovered = false;
       await this.disconnect();
-      await this.worker.recover(interval, this.stopSignal.signal);
+      await this.#worker.recover(interval, this.stopSignal.signal);
       this.recovered = true;
     });
   }
@@ -135,7 +145,7 @@ class Service implements GreenfieldProjectionService {
     return this.control(async () => {
       this.requireOffline();
       if (!this.recovered) throw new Error('No completed recovery interval.');
-      await this.worker.resume(async ({ kind }) => kind === 'recovery');
+      await this.#worker.resume(async ({ kind }) => kind === 'recovery');
       this.recovered = false;
     });
   }
@@ -147,16 +157,16 @@ class Service implements GreenfieldProjectionService {
       await drained;
       const kind = this.paused?.kind;
       if (kind && !isCleanGreenfieldPause(kind)) {
-        await this.client.close();
+        await this.#client.close();
         throw new Error('Greenfield owner remains held: the mutation outcome or ownership is uncertain.');
       }
       // The store independently refuses close if any original mutation is still pending.
       try {
-        await this.store.close();
+        await this.#store.close();
       } finally {
-        await this.client.close();
+        await this.#client.close();
       }
-      await this.release(kind);
+      await this.#release(kind);
     }));
   }
 
@@ -165,7 +175,7 @@ class Service implements GreenfieldProjectionService {
   }
 
   private async disconnect() {
-    await this.worker.stop();
+    await this.#worker.stop();
     await this.closeRabbit();
   }
 
@@ -252,20 +262,23 @@ export async function openGreenfieldProjectionService<const TStates extends read
   const client = openMongo(mongoUri, observeMongo);
   let epoch: Awaited<ReturnType<typeof acquireGreenfieldOwner>> | undefined;
   try {
-    const store = MongoGreenfieldProjectionStore.forExclusiveSerializedOwner({
-      client,
-      database,
-      ...(engineCollection !== undefined && { engineCollection }),
-      ...(timeoutMS !== undefined && { timeoutMS }),
-      projections: definitions.map(({ definition, generation, viewCollection, projectionChanges }) => ({
-        projectionName: definition.name,
-        projectionGeneration: generation,
-        viewCollection,
-        directOnly: !definition.joinStreams?.length,
-        ...(projectionChanges !== undefined && { changesCollection: projectionChanges })
-      }))
-    });
-    const coordinator = createGreenfieldProjectionCommitCoordinator({ definitions, store, definitionWidth });
+    const { store, coordinator } = composeOwnedGreenfieldMongo(
+      {
+        client,
+        database,
+        ...(engineCollection !== undefined && { engineCollection }),
+        ...(timeoutMS !== undefined && { timeoutMS }),
+        projections: definitions.map(({ definition, generation, viewCollection, projectionChanges }) => ({
+          projectionName: definition.name,
+          projectionGeneration: generation,
+          viewCollection,
+          directOnly: !definition.joinStreams?.length,
+          ...(projectionChanges !== undefined && { changesCollection: projectionChanges })
+        }))
+      },
+      definitions,
+      definitionWidth
+    );
     const parallel = ingressLimits(rabbit).deliveryWidth === 2;
     if (parallel && definitionWidth !== 1) throw new Error('Greenfield execution is limited to two contexts.');
     const direct = parallel ? deliveryOptions(coordinator, store, definitions) : {};

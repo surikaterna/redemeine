@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { type ProjectionGreenfieldCommitPlan, projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
 import { Collection, MongoClient, Timestamp } from 'mongodb';
 import { MongoGreenfieldProjectionStore } from '../src';
-import { ViewCapacityProofs } from '../src/greenfield/viewCapacity';
+import { ViewObservations } from '../src/greenfield/viewObservation';
 import * as writes from '../src/greenfield/writes';
 
 const sourceId = randomUUID();
@@ -96,7 +96,12 @@ test('partial proof retains only the remaining original session and carries its 
 
 test('an unknown direct update blocks both contexts, even while the other transaction drains and resolves', async () => {
   const { store, sibling, q, body } = owner();
-  jest.spyOn(ViewCapacityProofs.prototype, 'retained').mockReturnValue(10);
+  jest.spyOn(ViewObservations.prototype, 'require').mockImplementation((ns, plan, view) => ({
+    ns,
+    version: view.expectedVersion!,
+    targetId: view.targetDocumentId,
+    markerKey: plan.sourceProgressKey
+  }));
   const direct = jest.spyOn(Collection.prototype, 'updateOne').mockRejectedValue(new Error('direct unknown'));
   let release!: () => void;
   body.mockImplementationOnce(

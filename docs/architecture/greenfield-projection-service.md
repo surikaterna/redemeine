@@ -74,6 +74,22 @@ For the downstream [#188](https://github.com/surikaterna/redemeine/pull/188) rol
 
 ### Delivery limits and settlement
 
+**MongoDB view capacity:** Keep headroom below 16 MiB for all retained fields and
+inline markers. A small update can still overflow the stored row. Invalid outgoing
+payloads fail locally before mutation; a definite size rejection in a transaction
+body aborts all its writes. Both are terminal: the worker pauses and attempts a
+non-requeue NACK to the DLX. An uncertain commit is different: retry only that
+original commit while its session survives.
+
+An exception from a direct update is **unresolved**, including MongoDB error 17419
+on the first attempt. This includes an unchanged join with one existing recipient,
+inline progress, no history and no membership edit. The driver may conceal earlier
+attempts. Do not ACK, dead-letter, switch to a full write, automatically replay or
+release the owner. Stop admission and preserve the active owner evidence. A subsequent
+read cannot resolve the statement. If its outcome and inability to publish later
+cannot be independently established, rebuild in isolated namespaces from authoritative
+history before cutover; do not clear the old owner file to restart.
+
 **Production credit is fixed at one.** Set `maxMessageBytes` for the largest accepted complete commit. It is checked on the admitted body before decoding, not a broker or process memory limit. A body over that application limit, malformed input or a partition mismatch gets one individual `nack` without requeue to the configured DLX, without dispatch. Set and verify the actual broker message ceiling separately.
 
 Only the raw FIFO head is decoded and dispatched. `maxAttempts` counts total attempts per commit (default one); `retryBackoffMs` defaults to zero. Safe retries hold the head. Success calls individual ACK on the original channel after all definitions drain and succeed. Terminal processing pauses and attempts an individual non-requeue NACK; retry exhaustion and unresolved processing pause without settlement. A failed settlement is never attempted twice; check `observeSettlement` and `service.paused` (an existing terminal pause takes precedence). A successful call is not broker confirmation.
@@ -114,9 +130,17 @@ The initializer's `context.event` is the same immutable triggering event seen by
 
 ## External I/O
 
+The hosted runner owns fresh view and engine collections, including across clean
+restarts. It admits decoded state written by that runtime without recursively
+sealing it again. Callbacks must only edit their synchronous draft or staged
+context; the draft's backing state and freezing are not part of the application
+contract. Initial state and newly supplied operands still undergo portable state
+checks. Do not populate hosted collections by raw writes, import, or legacy
+cutover. The standalone adapters remain checked.
+
 Startup performs local epoch open/exclusive create, marker/directory sync, and one lookup for an inherited pause. Rabbit handshake, DLX/queue declarations, prefetch and consume run only on `start()`; **no Mongo network activity** until a delivery or explicit recovery reaches the store. A warm successful delivery performs the Mongo commands required by its plan and one Rabbit `basic.ack`; no owner-file I/O and no source, transport metadata, approvals, or standalone progress writes. A first effective typed attach may read its bound producer and re-observe consumer state before writing. There is no routine seed lookup. Only explicit recovery calls the optional complete-commit range reader. Driver hello/authentication/heartbeats and broker heartbeats are connection-level I/O; TLS and hostname/SRV may add trust-file or DNS I/O. An unpaused owner without an inherited pause performs the same clean shutdown I/O as before. Handoffs that write, change or remove a pause do local I/O only during shutdown.
 
-Joined turns use sequential primary majority reads on the turn's own session, including separate progress markers and membership/presence reads discovered by reducers. This assumes the owner exclusion in the provisioning steps: another writer could invalidate the cross-read decision even if each read were individually majority-committed. On the first joined turn in each new epoch (including offline recovery as the first turn), a bounded primary linearizable point read on a reserved engine key supplies the causal floor for the owner. It adds one cold command, no engine row, and no new permission or startup probe. The barrier can require internal Mongo replication work. If the floor or any decision read fails, the definition does not write or ACK.
+Joined turns and direct turns with separate progress markers use sequential primary majority reads on the turn's own session, including separate progress markers and membership/presence reads discovered by reducers. This assumes the owner exclusion in the provisioning steps: another writer could invalidate the cross-read decision even if each read were individually majority-committed. On the first such turn in each new epoch (including offline recovery as the first turn), a bounded primary linearizable point read on a reserved engine key supplies the causal floor for the owner. It adds one cold command, no engine row, and no new permission or startup probe. The barrier can require internal Mongo replication work. If the floor or any decision read fails, the definition does not write or ACK.
 
 At either definition width, each joined observation uses the epoch floor and the greatest completed owner operation time available on entry. This includes fresh observations after a seed reader returns. Only completed times cross contexts, never active sessions. Rabbit reconnect, Mongo election and recovery within one epoch retain this continuity. A clean successor re-establishes the floor; an unclean epoch remains fail-stopped and cannot use the barrier as write proof.
 

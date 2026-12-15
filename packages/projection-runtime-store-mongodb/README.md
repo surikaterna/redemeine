@@ -21,25 +21,25 @@ receipts; there are no receipt reads on admission, replay, or resolution. Provis
 namespace permissions out of band. Do not mix these collections with legacy stores
 or add TTL/index policies that discard markers and history.
 
-The adapter persists the full portable JSON `state`, not an Immer patch as a Mongo
-modifier. Only UUID22 is interpolated into a BSON update path; nested state keys with dots
-or dollar signs are literal data. BSON-specific types, negative zero and other
-nonportable state are not supported with recording either on or off. Mongo document size
-and nesting limits also apply to the physical view (including all inline markers) and
-to each receipt. The same view `find` reads the whole BSON row, then the adapter records
-the exact retained byte count against the observed version, including other source markers
-and untouched fields. No extra read, document rewrite, or preflight reserialization of the
-old state is needed. A normally submitted update must use the version from the store's
-successful snapshot, as the coordinator does. The adapter checks the complete result
-against the 16 MiB and 100 container-level storage limits (root counts as level one).
+The adapter reads ordinary decoded rows. Updates require the exact version object from
+a successful snapshot, scoped to the namespace, target and inline marker. Authenticated
+edits against the same observed state can become narrow modifiers; unsafe paths or
+unproved edits use the complete `state` before sending. Nested keys with dots or dollar
+signs are literal data. BSON-specific types, negative zero and other nonportable state
+are not supported with recording either on or off. The adapter checks operand nesting
+at the destination (100 container levels including the root). MongoDB enforces the
+16 MiB final size of an updated view, including retained fields and inline markers.
+There is no retained raw row, local final-size estimate or confirmation read.
 
 The Node driver's collection bulk API also rejects a BSON item at or above 16 MiB, even
 when the resulting stored row fits. The adapter sizes each actual update, replacement,
 delete statement and bulk insert row separately; the driver batches the items. The
 single update and receipt insert use MongoDB's larger write-command BSON envelope and
-account for fixed wire metadata. Known capacity failures are terminal before mutation.
-The adapter does not spill or evict data, and does not treat arbitrary errors after a
-sent write or commit as proof of nonapplication.
+account for fixed wire metadata. Invalid outgoing payloads are terminal before mutation.
+An oversized transaction-body update is terminal and aborts the entire write transaction,
+including any earlier bulk items. A direct update exception, **even a first-attempt
+size rejection**, is unresolved. A final driver error can hide earlier retry attempts.
+Never resubmit a different update after send. See the [owner runbook](../../docs/architecture/greenfield-projection-service.md#delivery-limits-and-settlement).
 
 One exclusive owner must serialize Rabbit deliveries, recovery, administration and
 shutdown. Keep the same store and causal sessions while it owns the namespaces.
@@ -68,17 +68,18 @@ discovery (set `replicaSet` on the client; do not enable `directConnection` or
 even for a `primary` read, allowing a demoted primary to serve a decision. A majority
 read on that secondary is not sufficient for the hosted primary-only ACK contract,
 including on duplicates or empty routes. Invalid client options fail before admission,
-without a network probe. In this composition the first joined turn in each
-new store epoch uses a bounded primary linearizable `_id` read on a reserved engine key
-to seed the owner's causal operation time. The barrier is not used as engine data,
-does not create collections and is not run at startup. Joined routing, views, own
+without a network probe. In this composition the first joined turn or direct turn
+with `own_record` progress in each new store epoch uses a bounded primary linearizable
+`_id` read on a reserved engine key to seed the owner's causal operation time.
+The barrier is not used as engine data,
+does not create collections and is not run at startup. Joined routing, views, separate
 cursors, dynamic membership reads, and presence checks then use sequential primary
 majority reads on the turn's own causal session. The epoch floor is shared by
 both contexts and applied by whichever performs a joined observation, including
 fresh observations after detached seed reads. Without interleaving namespace
 writes and with a causal floor after prior owner writes, these reads give a coherent
 decision without a read transaction. No data read, including the barrier, can resolve
-a pending mutation. The write transaction and direct-only command paths are unchanged.
+a pending mutation. Write transactions and direct inline reads are unchanged.
 
 Run the real replica-set gate with Docker (three free loopback ports starting at
 `REDEMEINE_MONGO_PORT`, default `27134`):

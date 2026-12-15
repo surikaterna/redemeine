@@ -120,7 +120,7 @@ async function main() {
   const box = new Qualification(temp, network);
   const result = {
     schemaVersion: 1,
-    bead: 'redemeine-jw4s.8',
+    bead: 'redemeine-9tsp.13',
     network,
     runner: evidence,
     publisher: publisher && { id: publisher, ...source },

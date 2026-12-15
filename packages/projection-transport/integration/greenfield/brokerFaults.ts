@@ -15,11 +15,11 @@ export async function lostAck(f: Fixture, mode: Mode) {
     await service.start();
     assert.deepEqual(proxy.methods, rabbitStartup);
     await f.publish(wire(0, 'bump'));
-    await awaitEvidence(() => proxy.dropped ? true : undefined, 'real basic.ack dropped');
+    await awaitEvidence(() => (proxy.dropped ? true : undefined), 'real basic.ack dropped');
     assert.deepEqual(proxy.methods.slice(8), ['60.80']);
     const first = f.trace.settled.shift()!;
     assert.equal(first.event.kind, 'ack'); // Client ACK call does not confirm broker acceptance.
-    requireCommands(f.trace.sample(f.db.databaseName, first.timing), gates(mode).direct);
+    requireCommands(f.trace.sample(f.db.databaseName, first.timing), gates(mode).firstDirect);
     assert.equal(await marker(f.db, registration, ORDER.aggregateId), 0);
     await service.stop();
     await service.start();
@@ -40,7 +40,9 @@ export async function lostAck(f: Fixture, mode: Mode) {
     await service.shutdown();
     assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 0);
     await f.mark(false);
-  } finally { await proxy.close(); }
+  } finally {
+    await proxy.close();
+  }
 }
 
 export function failCommand(client: MongoClient, mode: string | Record<string, number>, data?: Record<string, unknown>) {
@@ -57,22 +59,34 @@ export async function partialDefinitions(f: Fixture, control: MongoClient) {
   const service = await f.open([p, q], { mongoUri });
   await service.start();
   const message = wire(0, 'bump');
-  await failCommand(control, 'alwaysOn', { appName: 'greenfield-partial', namespace: `${f.db.databaseName}.viewsQ`,
-    failCommands: ['find'], errorCode: 2 });
+  await failCommand(control, 'alwaysOn', { appName: 'greenfield-partial', namespace: `${f.db.databaseName}.viewsQ`, failCommands: ['find'], errorCode: 2 });
   try {
     await f.publish(message);
     await awaitEvidence(() => service.paused, 'definitive Q read failure');
-    assert.equal(service.paused?.kind, 'retry_exhausted', JSON.stringify({
-      pause: service.paused, commands: [...f.trace.commands.values()].map(({ start }) => [start.commandName, start.command[start.commandName]])
-    }));
+    assert.equal(
+      service.paused?.kind,
+      'retry_exhausted',
+      JSON.stringify({
+        pause: service.paused,
+        commands: [...f.trace.commands.values()].map(({ start }) => [start.commandName, start.command[start.commandName]])
+      })
+    );
     assert.equal(f.trace.settled.length, 0);
     assert.equal(await count(f.db, p), 1);
     assert.equal(await count(f.db, q), 0);
-    assert.deepEqual(f.trace.drain().map(({ start }) => start.command[start.commandName]), ['viewsP', 'viewsP', 'viewsQ']);
+    assert.deepEqual(
+      f.trace.drain().map(({ start }) => start.command[start.commandName]),
+      ['viewsP', 'viewsP', 'viewsQ']
+    );
     await service.shutdown();
-  } finally { await failCommand(control, 'off'); }
+  } finally {
+    await failCommand(control, 'off');
+  }
   await f.mark(false, true);
-  assert.deepEqual(f.trace.drain().map(({ start }) => start.commandName), ['endSessions']);
+  assert.deepEqual(
+    f.trace.drain().map(({ start }) => start.commandName),
+    ['endSessions']
+  );
   const successor = await f.open([p, q]);
   assert.equal(successor.paused?.kind, 'retry_exhausted');
   await assert.rejects(successor.start(), /resolve/);
@@ -82,7 +96,9 @@ export async function partialDefinitions(f: Fixture, control: MongoClient) {
   assert.equal(redelivery.event.kind, 'ack');
   assert(redelivery.timing.redelivered);
   requireCommands(f.trace.sample(f.db.databaseName, redelivery.timing), [
-    'viewsP.find:view=1/0', 'viewsQ.find:view=1/0', 'viewsQ.update:inline-marker=1,view=1/1'
+    'viewsP.find:view=1/0',
+    'viewsQ.find:view=1/0',
+    'viewsQ.update:inline-marker=1,view=1/1'
   ]);
   assert.equal(await count(f.db, p), 1);
   assert.equal(await count(f.db, q), 1);
@@ -99,15 +115,20 @@ export async function drainOwnership(f: Fixture, control: MongoClient) {
   await failCommand(control, { times: 1 }, { appName: 'greenfield-drain', failCommands: ['find'], blockConnection: true, blockTimeMS: 800 });
   try {
     await f.publish(wire(0, 'bump'));
-    await awaitEvidence(() => f.trace.commands.size ? true : undefined, 'first admitted turn');
+    await awaitEvidence(() => (f.trace.commands.size ? true : undefined), 'first admitted turn');
     await f.publish(wire(1, 'bump'));
     const shutdown = service.shutdown();
     await assert.rejects(f.open([registration]), /owner active or unclean/);
     await assertNoControl(service);
     assert.equal(f.trace.settled.length, 0);
     await shutdown;
-  } finally { await failCommand(control, 'off'); }
-  assert.deepEqual(f.trace.settled.map(({ event }) => event.kind), ['ack']);
+  } finally {
+    await failCommand(control, 'off');
+  }
+  assert.deepEqual(
+    f.trace.settled.map(({ event }) => event.kind),
+    ['ack']
+  );
   assert.equal(await count(f.db, registration), 1);
   assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 1);
   await f.mark(false);
@@ -126,8 +147,10 @@ export async function drainOwnership(f: Fixture, control: MongoClient) {
 async function assertNoControl(service: GreenfieldProjectionService) {
   await assert.rejects(service.resolvePendingCommit(), /busy or shutting down/);
   await assert.rejects(service.start(), /busy or shutting down/);
-  await assert.rejects(service.recover({ sourceId: 'irrelevant', afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 100 }),
-    /busy or shutting down/);
+  await assert.rejects(
+    service.recover({ sourceId: 'irrelevant', afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 100 }),
+    /busy or shutting down/
+  );
 }
 
 export async function pristineStartup(f: Fixture) {

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { JoinSeedPosition, JoinSeedProvenance } from '@redemeine/projection';
-import type { ProjectionJsonObject } from '@redemeine/projection-runtime-core';
+import { type ProjectionJsonObject, projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
 import type { MongoClient } from 'mongodb';
 import { openGreenfieldProjectionService } from '../../src/greenfield';
 import { failCommand } from './brokerFaults';
-import { awaitEvidence, type Fixture, type Mode, majority, marker, members, ORDER, ORDER_SOURCE, type Row, wire } from './fixture';
+import { awaitEvidence, type Fixture, type Mode, majority, marker, members, ORDER, ORDER_SOURCE, type Row, SAIL_SOURCE, wire } from './fixture';
 import { seedRegistration } from './seedRegistration';
 
 type Kind = 'snapshot' | 'projection';
@@ -83,7 +83,16 @@ export async function seededReattach(f: Fixture, mode: Mode, control: 'same-turn
     if (control === 'separate') {
       await ack(f, first);
       await s.install(60);
-      await ack(f, wire(1, 'cross', next, true));
+      const message = wire(1, 'cross', next, true);
+      const writes = (await ack(f, message)).filter(({ start }) => start.command.update === 'views');
+      assert.equal(writes.length, 1);
+      const [{ q, u }] = writes[0]!.start.command.updates;
+      assert.equal(q._id, 'A');
+      assert.equal(q.revision, 1);
+      assert.equal(u.$set['state.count'], 60, 'Seeded amendment must retain authenticated field edits.');
+      assert.equal(Object.hasOwn(u.$set, 'state'), false);
+      const replay = await ack(f, message);
+      assert(replay.every(({ start }) => start.commandName === 'find'));
     } else {
       const commit = JSON.parse(first.body.toString());
       commit.events.push({ ...commit.events[0], id: randomUUID(), version: 1, payload: next });
@@ -105,8 +114,42 @@ export async function seededReattach(f: Fixture, mode: Mode, control: 'same-turn
     assert.deepEqual(state.steps.slice(-2), [typed ? 'covered' : 'plain', 'hook']);
     assert.equal(await s.sequence('A'), 1);
     assert.equal(s.reads(), control === 'separate' ? 2 : 1);
+    if (control === 'separate') await retainedEdge(f, s, mode);
   } finally {
     await service.shutdown();
+  }
+}
+
+async function retainedEdge(f: Fixture, s: ReturnType<typeof setup>, [placement, history]: Mode) {
+  const proofs = await s.proofs();
+  const before = await s.view('A');
+  assert(before);
+  for (const [sequence, type] of [
+    [2, 'retained'],
+    [3, 'noop']
+  ] as const) {
+    const message = wire(sequence, type, { targets: ['A'] }, true);
+    const commands = await ack(f, message);
+    const writes = commands.filter(({ start }) => start.command.update === 'views');
+    assert.equal(writes.length, 1);
+    const [{ q, u }] = writes[0]!.start.command.updates;
+    const revision: number = before.revision + sequence - 1;
+    assert.deepEqual(q, { _id: 'A', revision: revision - 1, incarnation: before.incarnation });
+    const fields = type === 'retained' ? { 'state.count': 61 } : {};
+    const marker = placement === 'in_document' ? { [`sourceProgress.${projectionUuidToBase64Url22(SAIL_SOURCE)}`]: sequence } : {};
+    assert.deepEqual(u, { $set: { ...fields, ...marker, revision } });
+    const replay = await ack(f, message);
+    assert(replay.length && replay.every(({ start }) => start.commandName === 'find'));
+    assert.equal(s.reads(), 2);
+    assert.deepEqual(await s.proofs(), proofs);
+    assert.deepEqual((await s.view('A'))?.state, { ...before.state, count: 61 });
+    const receipts = (await s.history()).filter((row) => row.sourceId === SAIL_SOURCE && row.commitSequence === sequence);
+    assert.equal(receipts.length, Number(history));
+    if (history) {
+      const [transition] = receipts[0]!.targets[0].transitions;
+      assert.equal(transition.joinSeeds, undefined);
+      assert.deepEqual(transition.patch, type === 'retained' ? [{ op: 'replace', path: '/count', value: 61 }] : []);
+    }
   }
 }
 
