@@ -11,18 +11,19 @@ export const source = {
 export const exchange = 'tapeworm.master.commits';
 export const queue = 'rdm.projection.commits';
 export const checkpoint = 'qualification';
-export const runnerImage = 'sha256:538422f51d0593d0a9fd4b6f7f50ca8cd51aaa53476dda23de129ea9a3aa0295';
+// Local redemeine-jw4s.8 qualification only: clean merge 38cdc7b, not a release pin.
+export const runnerImage = 'sha256:bd80a5d46f91b4f030bcefd31ad1740eb3ed9f6709264568d720a7285c164f74';
 export const qualifiedServices = {
   mongo: 'mongo:8.0.17@sha256:f76c917358b2c4ca1272dd160c82a762408e4e35c8174bf0aede36e7423dbf74',
   rabbit: 'rabbitmq:4.1.4-management@sha256:1021c980f89ffafd43a7a0a583a847a2ba71f1f1ad9a574136849fcce167180b'
 };
-const runnerSha = '098dabf5e91ced11d331ebc4668d375e574b05fc71370226651390d974f8d739';
-const smokeSha = '40d2eed756b2cbb1e4636a0f9fc5188d287565ab2b63067f6c685de3a79298d3';
+const runnerSha = '79872d95e76806727721032a49d036793af7c0675a88af2873d0c04c81cd8c6e';
+const smokeSha = 'b945cbcfd0356b47fea8e718986a500c711e87682189854fc0c10b079fd6fb72';
 
 export function runnerReceipt(path) {
   const bytes = readFileSync(path);
   const smoke = readFileSync(join(dirname(path), 'smoke.json'));
-  assert(sha256(bytes) === runnerSha && sha256(smoke) === smokeSha, 'Expected the independently qualified .2 receipt set');
+  assert(sha256(bytes) === runnerSha && sha256(smoke) === smokeSha, 'Expected the pinned .8 qualification receipt set');
   const receipt = JSON.parse(bytes);
   assert(sha256(readFileSync(join(dirname(path), 'build.json'))) === receipt.image.buildReceiptSha256, 'Build receipt mismatch');
   assert.equal(receipt.image.localImageId, runnerImage);

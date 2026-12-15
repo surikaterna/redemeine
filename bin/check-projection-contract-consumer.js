@@ -465,9 +465,13 @@ await client.close();
   copyFileSync(join(repoRoot, 'bin/fixtures', packedSeeds), join(temporaryDirectory, packedSeeds));
   run(process.execPath, [join(temporaryDirectory, packedSeeds)]);
   const hostedSeed = 'projection-greenfield-seeded.mjs';
+  const runner = 'projection-installed-runner.mjs';
+  copyFileSync(join(repoRoot, 'bin/fixtures', runner), join(temporaryDirectory, runner));
   copyFileSync(join(repoRoot, 'bin/fixtures', hostedSeed), join(temporaryDirectory, hostedSeed));
   run(process.execPath, [join(temporaryDirectory, hostedSeed)]);
   if (process.env.REDEMEINE_MONGO_URI && process.env.REDEMEINE_RABBIT_URI) {
+    for (const format of ['esm', 'cjs', 'peer']) run(process.execPath, [join(temporaryDirectory, hostedSeed), format]);
+    console.log('✅ Installed runner with ESM/CJS definitions, causal reads, seed re-observation and peer loss passed.');
     console.log('✅ Hosted first attach through installed transport and externally bound reader passed on Rabbit and Mongo.');
   }
   console.log('✅ Installed projection ESM/CJS contracts and authored native set dispatch passed.');

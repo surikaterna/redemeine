@@ -63,7 +63,7 @@ GREENFIELD_MEASURED="${GREENFIELD_MEASURED:-100}" GREENFIELD_RECEIPT="$RECEIPT" 
 GREENFIELD_DIRTY="$(if [[ -n "$(git status --porcelain)" ]]; then printf true; else printf false; fi)" \
   timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/greenfield/realGreenfieldStack.ts
 if [[ "${GREENFIELD_PACKED:-0}" == 1 ]]; then
-  pnpm --dir ../.. exec turbo run build --filter=@redemeine/projection...
+  pnpm --dir ../.. exec turbo run build --filter=@redemeine/projection... --filter=@redemeine/projection-runtime-store-inmemory...
   REDEMEINE_MONGO_URI="mongodb://127.0.0.1:$MONGO_PORT,127.0.0.1:$((MONGO_PORT+1)),127.0.0.1:$((MONGO_PORT+2))/?replicaSet=greenfield" \
   REDEMEINE_RABBIT_URI="amqp://guest:guest@127.0.0.1:$RABBIT_PORT" \
     pnpm --dir ../.. run check:projection-contract-consumer

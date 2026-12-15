@@ -130,7 +130,7 @@ async function main() {
       required('GREENFIELD_RECEIPT'),
       `${JSON.stringify(
         {
-          bead: 'redemeine-9hxs.2',
+          bead: 'redemeine-jw4s.8',
           revision: required('GREENFIELD_REVISION'),
           dirty: required('GREENFIELD_DIRTY') !== 'false',
           versions: { node: process.version, mongo: version, rabbit: rabbitVersion },
