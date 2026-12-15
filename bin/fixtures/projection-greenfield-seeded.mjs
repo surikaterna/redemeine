@@ -60,7 +60,7 @@ const seed = bindJoinSeedReader(binding, {
 const options = {
   ownerDirectory,
   database,
-  mongoUri: mongoUri ?? 'mongodb://127.0.0.1:1',
+  mongoUri: mongoUri ?? 'mongodb://127.0.0.1:1/?replicaSet=greenfield',
   rabbitUrl: rabbitUrl ?? 'amqp://127.0.0.1:1',
   queue: database,
   partitionId: 'boards',

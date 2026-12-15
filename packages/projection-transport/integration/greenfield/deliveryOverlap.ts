@@ -88,11 +88,11 @@ async function replay(f: Fixture, service: Service, messages: ReturnType<typeof 
 }
 
 async function held(f: Fixture, mongo: MongoClient, scenario: Scenario) {
-  const { primary } = await mongo.db('admin').command({ hello: 1 });
+  const { hosts } = await mongo.db('admin').command({ hello: 1 });
   const gates = [barrier(), barrier()];
   const release = () => gates.forEach((g) => g.resolve());
   let arrivals = 0;
-  const relay = await mongoWire(primary, () => gates[arrivals++]?.promise);
+  const relay = await mongoWire(hosts, () => gates[arrivals++]?.promise);
   const proxy = await rabbitAckProxy(f.options.rabbitUrl, scenario === 'lost');
   const cancelled = signal();
   const lost = signal();
@@ -243,8 +243,8 @@ export async function routingFailure(f: Fixture, mongo: MongoClient, { credit, m
   await provisionRoutingQueue(f);
   const held = barrier();
   const started = signal();
-  const { primary } = await mongo.db('admin').command({ hello: 1 });
-  const relay = await mongoWire(primary, () => {
+  const { hosts } = await mongo.db('admin').command({ hello: 1 });
+  const relay = await mongoWire(hosts, () => {
     started.notify();
     return mode === 'staggered' ? held.promise : undefined;
   });

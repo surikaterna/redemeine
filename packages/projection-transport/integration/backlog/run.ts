@@ -73,7 +73,7 @@ async function benchmark(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
 
 async function host(mongo: MongoClient, rabbit: Awaited<ReturnType<typeof connect>>) {
   const { version } = await mongo.db('admin').command({ buildInfo: 1 });
-  const { hosts, primary } = await mongo.db('admin').command({ hello: 1 });
+  const { hosts } = await mongo.db('admin').command({ hello: 1 });
   assert.equal(version, required('REDEMEINE_EXPECTED_MONGO_VERSION'));
   assert.equal(hosts.length, 3);
   const rabbitVersion = rabbit.connection.serverProperties.version;
@@ -89,7 +89,7 @@ async function host(mongo: MongoClient, rabbit: Awaited<ReturnType<typeof connec
     replicaMembers: hosts.length,
     rabbit: rabbitVersion
   };
-  return { environment: { ...environment, load: loadavg(), at: new Date().toISOString() }, primary };
+  return { environment: { ...environment, load: loadavg(), at: new Date().toISOString() }, hosts };
 }
 
 async function main() {
@@ -99,8 +99,8 @@ async function main() {
   const url = required('REDEMEINE_RABBIT_URI');
   const rabbit = await connect(url);
   try {
-    const { environment, primary } = await host(mongo, rabbit);
-    const taps = { mongo: await mongoWire(primary), rabbit: await rabbitAckProxy(url, false) };
+    const { environment, hosts } = await host(mongo, rabbit);
+    const taps = { mongo: await mongoWire(hosts), rabbit: await rabbitAckProxy(url, false) };
     try {
       const f = await fixture(mongo.db(`backlog_${randomUUID()}`), await rabbit.createConfirmChannel(), taps);
       const indexed = variant ? variant === 'indexed' : process.argv[2]?.startsWith('indexed');

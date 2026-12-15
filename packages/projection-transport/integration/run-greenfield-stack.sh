@@ -68,5 +68,5 @@ if [[ "${GREENFIELD_PACKED:-0}" == 1 ]]; then
   REDEMEINE_RABBIT_URI="amqp://guest:guest@127.0.0.1:$RABBIT_PORT" \
     pnpm --dir ../.. run check:projection-contract-consumer
 fi
-printf 'PR #183 receipt: %s\n' "$RECEIPT"
+printf 'Greenfield receipt: %s\n' "$RECEIPT"
 sha256sum "$RECEIPT"

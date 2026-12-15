@@ -5,6 +5,7 @@ import type {
   ProjectionGreenfieldSnapshotRequest
 } from '@redemeine/projection-runtime-core';
 import type { MongoClient } from 'mongodb';
+import { JoinedCausalEpoch } from './greenfield/causalEpoch';
 import { ExecutionContext, type ExecutionOwner, type MongoGreenfieldCommitResolution } from './greenfield/context';
 import { type MongoGreenfieldProjectionStoreOptions, registerNamespaces } from './greenfield/namespaces';
 
@@ -22,6 +23,23 @@ export class MongoGreenfieldProjectionStore implements ProjectionGreenfieldCommi
   private secondary?: ExecutionContext;
   private readonly owner: ExecutionOwner = { failure: () => this.primary.pending?.failure ?? this.secondary?.pending?.failure };
   private closed = false;
+
+  /**
+   * Only for a host that excludes other writers and serializes conflicting turns
+   * through recovery and handoff. Only a disjoint direct sibling may overlap a join.
+   * Use the ordinary constructor for multi-command snapshot isolation.
+   */
+  static forExclusiveSerializedOwner(options: MongoGreenfieldProjectionStoreOptions): MongoGreenfieldProjectionStore {
+    const { directConnection, loadBalanced, replicaSet } = options.client.options;
+    // On a direct connection the driver sends primaryPreferred even for primary reads.
+    // Require replica-set discovery so a demoted member cannot serve admission reads.
+    if (directConnection || loadBalanced || !replicaSet) {
+      throw new Error('Greenfield Mongo requires replica-set discovery: specify replicaSet without directConnection=true or loadBalanced=true.');
+    }
+    const store = new MongoGreenfieldProjectionStore(options);
+    store.owner.joinedEpoch = new JoinedCausalEpoch(options.client.db(options.database));
+    return store;
+  }
 
   constructor(options: MongoGreenfieldProjectionStoreOptions) {
     if (!options.client.options.retryWrites) throw new Error('Greenfield Mongo requires retryWrites on the owner client.');

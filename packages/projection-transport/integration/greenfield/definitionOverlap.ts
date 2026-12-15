@@ -57,13 +57,13 @@ export async function uncertainPair(f: Fixture, control: MongoClient) {
     await viewRows(f.db, entry, ORDER.aggregateId);
     await f.db.createCollection(entry.projectionChanges!);
   }
-  const { primary } = await control.db('admin').command({ hello: 1 });
+  const { hosts } = await control.db('admin').command({ hello: 1 });
   let arrivals = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const relay = await mongoWire(primary, () => {
+  const relay = await mongoWire(hosts, () => {
     arrivals++;
     return gate;
   });

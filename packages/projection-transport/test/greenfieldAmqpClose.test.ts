@@ -73,7 +73,7 @@ describe('hosted close with the pinned amqplib driver', () => {
     return {
       ownerDirectory: directory,
       rabbitUrl: 'amqp://unused',
-      mongoUri: 'mongodb://127.0.0.1:1',
+      mongoUri: 'mongodb://127.0.0.1:1/?replicaSet=greenfield',
       database: 'projection',
       queue: 'projection',
       partitionId: PARTITION,

@@ -11,13 +11,14 @@ const engine = (op: string, members: number, cursors = 0) => {
 const proof = '$cmd.commitTransaction:read-proof=1/0';
 const commit = '$cmd.commitTransaction:write-commit=1/0';
 const receipt = 'changes.insert:history=1/1';
+export const epochFence = 'engine.find:epoch=1/0';
 
 export function gates([placement, history]: Mode) {
   const inline = placement === 'in_document';
   const cursors = (n: number) => inline ? [] : [engine('find', 0, n)];
   const snapshot = (n: number, joined: boolean) => [
     ...(joined ? [engine('find', 1)] : []), view('find', n), ...cursors(n),
-    ...(joined || !inline ? [proof] : [])
+    ...(!joined && !inline ? [proof] : [])
   ];
   const writes = (n: number, edit?: 'members' | 'delete') => [
     view('update', n, inline),
@@ -27,14 +28,14 @@ export function gates([placement, history]: Mode) {
     ...(!inline || history || edit || n > 1 ? [commit] : [])
   ];
   const attach = (priorMembers: number) => [view('find', 1), ...cursors(1), engine('find', 1),
-    ...(priorMembers ? [`views.find:view-existence=${priorMembers}/0`] : []), proof, ...writes(1, 'members')];
+    ...(priorMembers ? [`views.find:view-existence=${priorMembers}/0`] : []), ...writes(1, 'members')];
   return {
     direct: [...snapshot(1, false), ...writes(1)],
     duplicate: snapshot(1, false),
     attach,
     plainRoute: [...snapshot(2, true), ...writes(2)],
     removeAll: [...snapshot(2, true), ...writes(2, 'delete')],
-    empty: [engine('find', 1), proof],
+    empty: [engine('find', 1)],
     sailing: [...snapshot(3, true), ...writes(3, 'members')],
     newRecipient: [...snapshot(3, true), ...writes(1, 'members')],
     duplicateSailing: snapshot(2, true)

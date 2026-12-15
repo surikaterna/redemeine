@@ -10,7 +10,9 @@ import { asymmetricLoss } from './exclusiveAdmission';
 import { fixture, modes, required } from './fixture';
 import { hostIo } from './hostIo';
 import { indexedRecovery } from './indexedRecovery';
-import { latePublication, processDeath } from './mongoFaults';
+import { epochFailure, joinedElectionAndHandoff, readFailure } from './joinedCausality';
+import { joinedContexts } from './joinedContexts';
+import { joinedLatePublication, joinedProcessDeath, latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
 import { refusesQueue, unsupportedQueues } from './queueTopology';
 import { rabbitAckProxy } from './rabbitAckProxy';
@@ -28,7 +30,7 @@ async function main() {
   try {
     const admin = await rabbit.createConfirmChannel();
     const { version } = await mongo.db('admin').command({ buildInfo: 1 });
-    const { hosts, primary } = await mongo.db('admin').command({ hello: 1 });
+    const { hosts } = await mongo.db('admin').command({ hello: 1 });
     assert.equal(version, required('REDEMEINE_EXPECTED_MONGO_VERSION'));
     assert.equal(hosts.length, 3);
     const rabbitVersion = rabbit.connection.serverProperties.version;
@@ -42,7 +44,7 @@ async function main() {
       }
     };
     const withWire = async (label: string, operation: (f: Awaited<ReturnType<typeof fixture>>) => Promise<unknown>) => {
-      const mongoTap = await mongoWire(primary);
+      const mongoTap = await mongoWire(hosts);
       const rabbitTap = await rabbitAckProxy(required('REDEMEINE_RABBIT_URI'), false);
       try {
         const f = await fixture(mongo.db(`green_${label}`), admin, { mongo: mongoTap, rabbit: rabbitTap });
@@ -110,13 +112,18 @@ async function main() {
     await run('drain', (f) => drainOwnership(f, mongo));
     await run('death_after_majority', (f) => processDeath(f, mongo, false));
     await run('death_before_majority', (f) => processDeath(f, mongo, true));
+    await run('joined_contexts', joinedContexts);
+    await run('joined_epoch_failure', (f) => epochFailure(f, mongo));
+    await run('joined_read_failure', (f) => readFailure(f, mongo));
+    await run('joined_late_publication', (f) => joinedLatePublication(f, mongo));
+    await run('joined_death_after_majority', joinedProcessDeath);
+    await run('joined_election_handoff', (f) => joinedElectionAndHandoff(f, mongo));
     console.log('Clean startup, paused offline handoff, partial definition retry, exclusive drain and SIGKILL gates passed.');
     await writeFile(
       required('GREENFIELD_RECEIPT'),
       `${JSON.stringify(
         {
-          bead: 'redemeine-50t2.20',
-          pr: 183,
+          bead: 'redemeine-9hxs.2',
           revision: required('GREENFIELD_REVISION'),
           dirty: required('GREENFIELD_DIRTY') !== 'false',
           versions: { node: process.version, mongo: version, rabbit: rabbitVersion },
@@ -149,7 +156,14 @@ async function main() {
             'uncertainPair',
             'drainOwnership',
             'processDeathAfterMajority',
-            'processDeathBeforeMajority'
+            'processDeathBeforeMajority',
+            'joinedContexts',
+            'joinedEpochFailure',
+            'joinedReadFailure',
+            'joinedLatePublication',
+            'joinedProcessDeath',
+            'joinedElectionAndHandoff',
+            'rejectPinnedSecondary'
           ]
         },
         null,

@@ -2,6 +2,8 @@
 
 This qualifies the [greenfield service](greenfield-projection-service.md), not the legacy delivery-I/O benchmark or production throughput. PR #182 measures the older accepted-baseline path; it is not replay, durability or latency evidence for this service.
 
+The results below are historical for PR #183. See the [PR #184 comparison](greenfield-joined-causal-qualification.md) for the current hosted joined profile.
+
 ## Reproduce
 
 Use Linux, Node 24, pnpm 11, Docker, and `strace` (or set `GREENFIELD_STRACE` to its absolute executable path). The runner provisions disposable RabbitMQ 4.1.4 and a three-member Mongo replica set on loopback; the cluster is unauthenticated and unsuitable for production. Use isolated free ports (`REDEMEINE_MONGO_PORT` plus its next two ports, and `REDEMEINE_RABBIT_PORT`).

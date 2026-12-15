@@ -7,6 +7,7 @@ import {
   type ProjectionGreenfieldWriteOutcome
 } from '@redemeine/projection-runtime-core';
 import type { ClientSession, FindOptions, Timestamp } from 'mongodb';
+import type { JoinedCausalEpoch } from './causalEpoch';
 import { type Namespaces, type registerNamespaces } from './namespaces';
 import { SnapshotRead } from './snapshot';
 import {
@@ -27,6 +28,7 @@ export type MongoGreenfieldCommitResolution = Acknowledgement | { readonly statu
 export interface ExecutionOwner {
   failure(): Unresolved | undefined;
   operationTime?: Timestamp;
+  joinedEpoch?: JoinedCausalEpoch;
 }
 
 export class ExecutionContext implements ProjectionGreenfieldCommitStore {
@@ -56,8 +58,11 @@ export class ExecutionContext implements ProjectionGreenfieldCommitStore {
       if (request.progressPlacement !== 'in_document' && request.progressPlacement !== 'own_record') {
         throw new ProjectionGreenfieldSnapshotError('Unknown greenfield Mongo progress placement.');
       }
+      const directPoint = ns.directOnly && request.progressPlacement === 'in_document' && request.targetDocumentIds.length <= 1;
+      const epoch = ns.directOnly ? undefined : this.owner.joinedEpoch;
+      if (epoch) await epoch.establish(this.session, ns.engine.collectionName, this.timeoutMS);
       const options: FindOptions = { session: this.session, timeoutMS: this.timeoutMS, readPreference: 'primary' };
-      if (ns.directOnly && request.progressPlacement === 'in_document' && request.targetDocumentIds.length <= 1) {
+      if (directPoint || epoch) {
         const read = new SnapshotRead(ns, request, { ...options, readConcern: { level: 'majority' } });
         const result = await read.run(callback);
         this.capacity.confirm(read.observed);

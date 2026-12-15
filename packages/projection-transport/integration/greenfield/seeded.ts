@@ -5,7 +5,7 @@ import type { ProjectionJsonObject } from '@redemeine/projection-runtime-core';
 import type { MongoClient } from 'mongodb';
 import { openGreenfieldProjectionService } from '../../src/greenfield';
 import { failCommand } from './brokerFaults';
-import { awaitEvidence, type Fixture, majority, marker, members, type Mode, ORDER, ORDER_SOURCE, type Row, wire } from './fixture';
+import { awaitEvidence, type Fixture, type Mode, majority, marker, members, ORDER, ORDER_SOURCE, type Row, wire } from './fixture';
 import { seedRegistration } from './seedRegistration';
 
 type Kind = 'snapshot' | 'projection';
@@ -29,9 +29,14 @@ function setup(f: Fixture, mode: Mode, kind: Kind) {
   const producer = f.db.collection<{ _id: string; value: number; position: JoinSeedPosition }>(`producer_${kind}`);
   const position: JoinSeedPosition = kind === 'snapshot' ? { kind: 'throughCommit', streamId: ORDER_SOURCE, commitSequence: 1 } : { kind: 'unknown' };
   let reads = 0;
+  let observed = 0;
   const registration = seedRegistration(mode, kind, async () => {
-    const last = [...f.trace.commands.values()].at(-1)?.end;
-    assert(last && 'reply' in last && last.commandName === 'commitTransaction', 'Provider read outside a proved owner observation.');
+    observed = f.trace.commands.size;
+    const last = [...f.trace.commands.values()].at(-1);
+    assert(last?.end && 'reply' in last.end && last.start.commandName === 'find');
+    assert.equal(last.start.command.readConcern.level, 'majority');
+    assert(last.start.command.readConcern.afterClusterTime);
+    assert.equal(last.start.command.autocommit, undefined);
     reads++;
     // Independent producer-side read with a distinct Mongo client/session from the projection owner.
     return producer.findOne({ _id: ORDER.aggregateId }, majority);
@@ -41,6 +46,7 @@ function setup(f: Fixture, mode: Mode, kind: Kind) {
     open: (mongoUri = f.options.mongoUri) => openGreenfieldProjectionService({ ...f.options, mongoUri, definitions: [registration] }),
     install: (value: number) => producer.replaceOne({ _id: ORDER.aggregateId }, { value, position }, { upsert: true }),
     reads: () => reads,
+    observed: () => observed,
     view: (id: string) => f.db.collection<Row>('views').findOne({ _id: id }, majority),
     targets: () => members(f.db, registration),
     sequence: (id: string) => marker(f.db, registration, id),
@@ -106,8 +112,17 @@ export async function seededReattach(f: Fixture, mode: Mode, control: 'same-turn
 
 async function firstAttach(f: Fixture, s: ReturnType<typeof setup>, kind: Kind) {
   const message = attachAndDelta(['A', 'B']);
-  await ack(f, message);
+  const commands = await ack(f, message);
   assert.equal(s.reads(), 1, 'One detached provider input shared across two edges.');
+  const before = commands.slice(0, s.observed());
+  const after = commands.slice(s.observed(), 2 * s.observed());
+  const observation = ({ start: { command } }: (typeof commands)[number]) => {
+    assert.equal(command.readConcern.level, 'majority');
+    assert(command.readConcern.afterClusterTime);
+    assert.equal(command.autocommit, undefined);
+    return [command.find, command.filter, command.lsid];
+  };
+  assert.deepEqual(after.map(observation), before.map(observation), 'Re-observe membership, targets and markers after detached seed work.');
   const proven = kind === 'snapshot';
   for (const id of ['A', 'B']) {
     const state = (await s.view(id))?.state;
@@ -124,7 +139,7 @@ async function firstAttach(f: Fixture, s: ReturnType<typeof setup>, kind: Kind) 
     ['A', 'B']
   );
   const duplicate = await ack(f, message);
-  assert(duplicate.every(({ start }) => ['find', 'commitTransaction'].includes(start.commandName)));
+  assert(duplicate.every(({ start }) => start.commandName === 'find'));
   assert.equal(s.reads(), 1);
 }
 

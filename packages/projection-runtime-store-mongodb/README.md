@@ -7,8 +7,8 @@ Supply a retryable-writes-enabled MongoClient (without automatic BSON encryption
 one database name and a registration per projection/generation. Match `changesCollection`
 to the coordinator's `projectionChanges` setting. Set `directOnly: true` **only** for
 definitions with no joined aggregate bindings. A primary handler on a joined definition
-can discover a membership edit while reducing an event; its original view observation
-must already belong to a coherent snapshot. No startup collection command is needed; do
+can discover a membership edit while reducing an event; all reads in that decision
+must observe coherent state. No startup collection command is needed; do
 not call the older store's initialization API for this path.
 
 Use fresh collections with simple default collation and ordinary unique `_id` indexes.
@@ -42,8 +42,11 @@ The adapter does not spill or evict data, and does not treat arbitrary errors af
 sent write or commit as proof of nonapplication.
 
 One exclusive owner must serialize Rabbit deliveries, recovery, administration and
-shutdown. Keep the same store and session while it owns the namespaces; the causal
-session orders later majority/snapshot reads after the owner's acknowledged writes.
+shutdown. Keep the same store and causal sessions while it owns the namespaces.
+At definition width two, only a physically independent direct definition may
+overlap a joined turn. Neither sibling may use seed readers. Each context advances
+its own session to the greatest completed owner operation time on entry, and
+publishes its time on exit. Neither touches the other context's active session.
 `resolvePendingCommit()` can retry only the original transaction commit when the
 session survives; `committed` is durable resolution and `idle` is not evidence about
 a prior owner. The driver's bounded retryable
@@ -54,6 +57,28 @@ replay, resolve based on a later read, or close while the mutation is unresolved
 After process/client loss the host must preserve the pause and independently prove
 the old operation's durable outcome and inability to publish again before allowing
 another owner. Neither a new store nor broker redelivery provides that evidence.
+
+The ordinary constructor retains snapshot transactions for multi-command reads.
+`MongoGreenfieldProjectionStore.forExclusiveSerializedOwner` is the hosted composition's
+explicit contract, not a tuning option: the caller must exclude all side writers for the
+namespace set and serialize conflicting turns, recovery and handoffs, including awaiting
+any membership callback reads. The factory requires a named replica set with member
+discovery (set `replicaSet` on the client; do not enable `directConnection` or
+`loadBalanced`). With `directConnection=true`, the Node driver sends `primaryPreferred`
+even for a `primary` read, allowing a demoted primary to serve a decision. A majority
+read on that secondary is not sufficient for the hosted primary-only ACK contract,
+including on duplicates or empty routes. Invalid client options fail before admission,
+without a network probe. In this composition the first joined turn in each
+new store epoch uses a bounded primary linearizable `_id` read on a reserved engine key
+to seed the owner's causal operation time. The barrier is not used as engine data,
+does not create collections and is not run at startup. Joined routing, views, own
+cursors, dynamic membership reads, and presence checks then use sequential primary
+majority reads on the turn's own causal session. The epoch floor is shared by
+both contexts and applied by whichever performs a joined observation, including
+fresh observations after detached seed reads. Without interleaving namespace
+writes and with a causal floor after prior owner writes, these reads give a coherent
+decision without a read transaction. No data read, including the barrier, can resolve
+a pending mutation. The write transaction and direct-only command paths are unchanged.
 
 Run the real replica-set gate with Docker (three free loopback ports starting at
 `REDEMEINE_MONGO_PORT`, default `27134`):
@@ -71,9 +96,11 @@ It requires the old primary's rollback ID to change before the test replays.
 
 In the small existing-view vectors below, `V`, `E`, and `C` are the physical view,
 `engine`, and optional `changes` collections in the projection database. `commit`
-is `admin.commitTransaction` with majority write concern. The joined read commit
-is a **read-only** transaction, including on no-work. The adapter never runs a
-normal-path confirmation read.
+is `admin.commitTransaction` with majority write concern. This table is for the raw
+constructor: its joined read commit is a **read-only** transaction, including on
+no-work. With the exclusive factory, subtract that read commit from each warm joined
+row (5/6/6/7 for sailing and 1 for an empty route); add one epoch barrier before
+reads on the first joined turn. Neither path adds a write confirmation read.
 
 | Vector | Inline, off | Inline, on | Own record, off | Own record, on |
 |---|---|---|---|---|
@@ -90,7 +117,7 @@ recipient replay has the same command trace, with one view and, if separate, one
 cursor item; recording appends one receipt in either case. A cleared membership uses
 `E.delete`, separately batched from engine replacements. Optional lazy membership
 edits may add one batched `E.find` and one `_id`-only `V.find` for unseen members
-inside the same read snapshot. Larger result sets and write batches may require
+inside the same decision. Larger result sets and write batches may require
 driver `getMore` or wire batching; the direct point read specifies a single batch.
 These are store/dispatch gates, not Rabbit-to-ACK latency or throughput measurements.
 

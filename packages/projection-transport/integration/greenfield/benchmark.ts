@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { GreenfieldProjectionService } from '../../src/greenfield';
 import { count, definition, type Fixture, keys, majority, marker, members, type Mode, ORDER, type Row, viewRows, wire } from './fixture';
-import { gates, receive } from './gates';
+import { epochFence, gates, receive } from './gates';
 import { rabbitStartup } from './rabbitAckProxy';
 import { type Sample, summary } from './trace';
 
@@ -73,7 +73,7 @@ export async function benchmarkPlain(f: Fixture, mode: Mode, { warmup, measured 
   await startup(f, service, ['views']);
   const sampleSets: Record<'add' | 'route' | 'removeAll' | 'empty', Sample[]> = { add: [], route: [], removeAll: [], empty: [] };
   for (let n = 0; n < warmup + measured; n += 1) {
-    await receive(f, wire(n * 2, 'attach', { target: 'A' }, true), expected.attach(0));
+    await receive(f, wire(n * 2, 'attach', { target: 'A' }, true), n === 0 ? [epochFence, ...expected.attach(0)] : expected.attach(0));
     sampleSets.add.push(await receive(f, wire(n * 2 + 1, 'attach', { target: 'B' }, true), expected.attach(1)));
     assert.deepEqual(await members(f.db, registration), ['A', 'B']);
     sampleSets.route.push(await receive(f, wire(n * 3, 'bump'), expected.plainRoute));
@@ -103,7 +103,8 @@ export async function benchmarkSailing(f: Fixture, mode: Mode, { warmup, measure
     for (const [index, targets] of [['C', 'A', 'A'], ['B', 'A']].entries()) {
       const sequence = n * 2 + index;
       const message = wire(sequence, 'amended', { targets });
-      samples[index]!.push(await receive(f, message, expected.sailing));
+      const commands = sequence === 0 ? [epochFence, ...expected.sailing] : expected.sailing;
+      samples[index]!.push(await receive(f, message, commands));
       assert.deepEqual(await members(f.db, registration), index === 0 ? ['A', 'C'] : ['A', 'B']);
       if (index === 0) changed.push(await changedRecipients(f, mode, n, message));
       if (sequence === 1) await receive(f, message, expected.duplicateSailing);
