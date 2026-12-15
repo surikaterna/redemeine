@@ -31,9 +31,16 @@ function probe(name, before, handler, shared) {
   try {
     assert(certifyGreenfieldViewState(before));
     admission = false;
-    const capture = captureProjectionSourceEvent(before, event, (draft) => {
-      copied = handler(draft);
-    }, false, undefined, { greenfieldViewEdits: true });
+    const capture = captureProjectionSourceEvent(
+      before,
+      event,
+      (draft) => {
+        copied = handler(draft);
+      },
+      false,
+      undefined,
+      { greenfieldViewEdits: true }
+    );
     assert(capture.transition);
     assert.equal(scans.admission, 1, name);
     assert.equal(scans.unchanged, 0, name);
@@ -48,12 +55,29 @@ function probe(name, before, handler, shared) {
 }
 
 const shared = { values: Array.from({ length: 50_000 }, (_, i) => ({ i })) };
-probe('nested-one-line', { untouched, nested: { line: 0 }, shared }, (draft) => { draft.nested.line++; }, shared);
-assert.equal(probe('new-primitive', { untouched }, (draft) => { draft.untouched = changed; }).changed, 1);
+probe(
+  'nested-one-line',
+  { untouched, nested: { line: 0 }, shared },
+  (draft) => {
+    draft.nested.line++;
+  },
+  shared
+);
+assert.equal(
+  probe('new-primitive', { untouched }, (draft) => {
+    draft.untouched = changed;
+  }).changed,
+  1
+);
 const width = 4_096;
 const wide = Object.fromEntries(Array.from({ length: width }, (_, index) => [`f${index}`, index]));
-const copy = probe('copied-record-add', { nested: { untouched, ...wide }, shared }, (draft) => {
-  draft.nested = { ...draft.nested, extra: 1 };
-  return draft.nested;
-}, shared);
+const copy = probe(
+  'copied-record-add',
+  { nested: { untouched, ...wide }, shared },
+  (draft) => {
+    draft.nested = { ...draft.nested, extra: 1 };
+    return draft.nested;
+  },
+  shared
+);
 assert(copy.copiedDescriptors >= width, 'the newly copied immediate fields still require certification');

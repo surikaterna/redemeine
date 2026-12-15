@@ -15,8 +15,14 @@ function field(value: unknown, key: string): unknown {
 }
 
 function canCompare(before: unknown, after: unknown): before is object {
-  return !!before && typeof before === 'object' && !!after && typeof after === 'object'
-    && Array.isArray(before) === Array.isArray(after) && !isCertifiedGreenfieldViewState(after);
+  return (
+    !!before &&
+    typeof before === 'object' &&
+    !!after &&
+    typeof after === 'object' &&
+    Array.isArray(before) === Array.isArray(after) &&
+    !isCertifiedGreenfieldViewState(after)
+  );
 }
 
 function retainedOrder(previous: object, keys: readonly PropertyKey[], ownedPrevious: boolean): readonly string[] | undefined {
@@ -73,7 +79,12 @@ export class GreenfieldBsonReplacements {
   private readonly comparisons = new WeakMap<object, Comparison[]>();
   private readonly replacements = new WeakMap<ProjectionChangePatchOperation, Capture>();
 
-  constructor(before: unknown, after: unknown, patch: readonly ProjectionChangePatchOperation[], private readonly ownedPrevious = false) {
+  constructor(
+    before: unknown,
+    after: unknown,
+    patch: readonly ProjectionChangePatchOperation[],
+    private readonly ownedPrevious = false
+  ) {
     for (const edit of patch) {
       if (edit.op !== 'replace' || !edit.value || typeof edit.value !== 'object') continue;
       const path = parseProjectionChangePointer(edit.path)!;
@@ -134,8 +145,12 @@ export class GreenfieldBsonReplacements {
     }
     if (!plans.length) return undefined;
     return {
-      field(key: string, value: unknown) { for (const plan of plans) plan.field(key, value); },
-      finish() { for (const plan of plans) plan.finish?.(); }
+      field(key: string, value: unknown) {
+        for (const plan of plans) plan.field(key, value);
+      },
+      finish() {
+        for (const plan of plans) plan.finish?.();
+      }
     };
   };
 

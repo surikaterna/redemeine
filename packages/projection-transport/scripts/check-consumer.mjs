@@ -15,15 +15,27 @@ const installed = join(temporary, 'node_modules', manifest.name);
 const tsc = require.resolve('typescript/bin/tsc');
 
 function checkTypes(file) {
-  writeFileSync(join(temporary, 'tsconfig.json'), JSON.stringify({
-    compilerOptions: {
-      strict: true, noEmit: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true,
-      module: 'NodeNext', moduleResolution: 'NodeNext', target: 'ES2022', skipLibCheck: false, types: ['node']
-    },
-    files: [file]
-  }));
+  writeFileSync(
+    join(temporary, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        exactOptionalPropertyTypes: true,
+        noUncheckedIndexedAccess: true,
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        target: 'ES2022',
+        skipLibCheck: false,
+        types: ['node']
+      },
+      files: [file]
+    })
+  );
   const result = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.json', '--listFiles', '--pretty', 'false'], {
-    cwd: temporary, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']
+    cwd: temporary,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit']
   });
   if (result.error) throw result.error;
   const lines = result.stdout.split(/\r?\n/);

@@ -10,7 +10,11 @@ import { awaitEvidence, type Fixture, majority, ORDER, PARTITION, type Row, SAIL
 import { type MongoWire, mongoWire } from './mongoWire';
 import { type RabbitWire, rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
 
-async function runner(f: Fixture, mongoUri: string, rabbitUrl = f.options.rabbitUrl, database = f.db.databaseName,
+async function runner(
+  f: Fixture,
+  mongoUri: string,
+  rabbitUrl = f.options.rabbitUrl,
+  database = f.db.databaseName,
   entry = '../../examples/greenfield/main.ts'
 ) {
   const portReservation = createServer().listen(0, '127.0.0.1');
@@ -69,11 +73,15 @@ export async function runnerOwnedAdmission(f: Fixture) {
       if (sequence === 1) assert.match(owner.logs, /owned-admission enumerations: 0\b/);
       await f.mark(false);
       const commands = [...mongo.exchanges.values()].map(({ request }) => request.kind);
-      assert.deepEqual(commands.filter((command) => command !== 'endSessions'),
-        ['find', sequence === 0 ? 'insert' : 'update', 'insert', 'commitTransaction']);
+      assert.deepEqual(
+        commands.filter((command) => command !== 'endSessions'),
+        ['find', sequence === 0 ? 'insert' : 'update', 'insert', 'commitTransaction']
+      );
       // The restarted process has its own driver request-ID counter.
       mongo.exchanges.clear();
-    } finally { await owner.close(); }
+    } finally {
+      await owner.close();
+    }
   }
   const view = await f.db.collection<Row>('views').findOne({ _id: ORDER.aggregateId }, majority);
   assert.deepEqual(view?.state, { count: 2, retained: { ownedAdmissionSentinel: true } });

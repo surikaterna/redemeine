@@ -1,6 +1,7 @@
 import { parseProjectionChangePointer } from '@redemeine/projection-runtime-core';
 
-export type MongoStateEdit = { readonly op: 'remove'; readonly path: string }
+export type MongoStateEdit =
+  | { readonly op: 'remove'; readonly path: string }
   | { readonly op: 'add' | 'replace'; readonly path: string; readonly value: unknown };
 
 type Mutation = {
@@ -10,11 +11,9 @@ type Mutation = {
   readonly newMemberOf?: string;
 };
 
-type UnsafeReason = 'invalid-pointer' | 'undefined-value' | 'root-edit' | 'unsafe-path'
-  | 'conflicting-paths' | 'sibling-insertion-order';
+type UnsafeReason = 'invalid-pointer' | 'undefined-value' | 'root-edit' | 'unsafe-path' | 'conflicting-paths' | 'sibling-insertion-order';
 
-type StateDelta = { mode: 'delta'; mutations: ReadonlyMap<string, Mutation> }
-  | { mode: 'full'; reason: UnsafeReason };
+type StateDelta = { mode: 'delta'; mutations: ReadonlyMap<string, Mutation> } | { mode: 'full'; reason: UnsafeReason };
 
 function indexOf(token: string): number | undefined {
   if (!/^(0|[1-9][0-9]*)$/u.test(token)) return undefined;
@@ -50,9 +49,7 @@ function safeMutation(op: MongoStateEdit, tokens: string[], original: unknown, s
   return boundaryArrayMutation(op, ancestors.join('.'), leaf, index, parent.length);
 }
 
-function boundaryArrayMutation(
-  op: MongoStateEdit, path: string, leaf: string, index: number | undefined, length: number
-): Mutation | undefined {
+function boundaryArrayMutation(op: MongoStateEdit, path: string, leaf: string, index: number | undefined, length: number): Mutation | undefined {
   if (op.op === 'add' && (leaf === '-' || index === length)) return { kind: '$push', path, value: { $each: [op.value] } };
   if (op.op === 'remove' && length > 0 && (index === 0 || index === length - 1)) {
     return { kind: '$pop', path, value: index === 0 ? -1 : 1 };
@@ -146,7 +143,8 @@ export function compileMongoStateDelta(batches: EditBatches, original: unknown, 
 
 /** Metadata must not address state or overlap a state modifier. */
 export function formatMongoStateUpdate(
-  mutations: ReadonlyMap<string, Mutation>, metadata: Readonly<Record<string, unknown>>
+  mutations: ReadonlyMap<string, Mutation>,
+  metadata: Readonly<Record<string, unknown>>
 ): Record<string, Record<string, unknown>> {
   const update: Record<string, Record<string, unknown>> = { $set: { ...metadata } };
   for (const { kind, path, value } of mutations.values()) {

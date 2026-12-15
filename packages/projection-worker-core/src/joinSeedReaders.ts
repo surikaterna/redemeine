@@ -1,15 +1,7 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import { isJoinSeedDeployment, type JoinSeedDeployment } from '@redemeine/projection-runtime-core';
-import {
-  isJoinSeedBinding,
-  validateJoinInitializers,
-  type JoinSeedKey,
-  type ReadonlySeed
-} from '@redemeine/projection/seed-contract';
-import type {
-  JoinSeed,
-  JoinSeedProvenance
-} from '@redemeine/projection';
+import { isJoinSeedBinding, validateJoinInitializers, type JoinSeedKey, type ReadonlySeed } from '@redemeine/projection/seed-contract';
+import type { JoinSeed, JoinSeedProvenance } from '@redemeine/projection';
 import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
 
 export interface JoinSeedRead<TState> {

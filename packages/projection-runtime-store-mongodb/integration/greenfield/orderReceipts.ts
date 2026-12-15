@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import {
-  type ProjectionGreenfieldHistoryReceipt, type ProjectionJsonValue, replayProjectionChangeTransition
-} from '@redemeine/projection-runtime-core';
+import { type ProjectionGreenfieldHistoryReceipt, type ProjectionJsonValue, replayProjectionChangeTransition } from '@redemeine/projection-runtime-core';
 import { BSON, type Db, type MongoClient } from 'mongodb';
 import { createGreenfieldProjectionCommitCoordinator } from '../../../projection-worker-core/src';
 import { durable, fixture, order, orderSource, scope, turn } from './fixture';
@@ -11,11 +9,21 @@ export async function primitiveNoopReceipts(client: MongoClient, db: Db) {
   const f = fixture(client, db, 'in_document', true, true);
   const values = [null, 1, 'same', true] as const;
   const { process } = createGreenfieldProjectionCommitCoordinator<[ProjectionJsonValue]>({
-    store: f.store, definitions: [{ generation: scope.projectionGeneration, projectionChanges: 'changes', definition: {
-      name: scope.projectionName, deduplication: { strategy: 'in_document' }, subscriptions: [],
-      initialState: () => null as ProjectionJsonValue, identity: (event) => event.payload.target as string,
-      fromStream: { aggregate: order, handlers: { noop() {} } }
-    } }]
+    store: f.store,
+    definitions: [
+      {
+        generation: scope.projectionGeneration,
+        projectionChanges: 'changes',
+        definition: {
+          name: scope.projectionName,
+          deduplication: { strategy: 'in_document' },
+          subscriptions: [],
+          initialState: () => null as ProjectionJsonValue,
+          identity: (event) => event.payload.target as string,
+          fromStream: { aggregate: order, handlers: { noop() {} } }
+        }
+      }
+    ]
   });
   try {
     for (const [seq, state] of values.entries()) {
@@ -37,7 +45,10 @@ export async function primitiveNoopReceipts(client: MongoClient, db: Db) {
 }
 
 const initial = () => ({
-  blob: 'x'.repeat(9 * 1024 * 1024), small: 11, end: 22, nested: { a: 1, b: 2, c: 3 }
+  blob: 'x'.repeat(9 * 1024 * 1024),
+  small: 11,
+  end: 22,
+  nested: { a: 1, b: 2, c: 3 }
 });
 const orders = [
   ['small', 'end', 'nested', 'blob'],
@@ -49,23 +60,38 @@ export async function largeFieldOrderReceipts(client: MongoClient, db: Db, histo
   const f = fixture(client, db, 'in_document', history, true);
   const trace: string[][] = [];
   const { process } = createGreenfieldProjectionCommitCoordinator<[ReturnType<typeof initial>]>({
-    store: f.store, definitions: [{ generation: scope.projectionGeneration, ...(history && { projectionChanges: 'changes' }), definition: {
-      name: scope.projectionName, deduplication: { strategy: 'in_document' }, initialState: initial, identity: () => order.aggregateId,
-      subscriptions: [],
-      fromStream: { aggregate: order, handlers: {
-        moveBig(draft) {
-          const value = draft.blob;
-          Reflect.deleteProperty(draft, 'blob');
-          draft.blob = value;
-        },
-        moveSmall(draft) {
-          const value = draft.small;
-          Reflect.deleteProperty(draft, 'small');
-          draft.small = value;
-        },
-        observe(draft) { trace.push(Object.keys(draft)); }
-      } }
-    } }]
+    store: f.store,
+    definitions: [
+      {
+        generation: scope.projectionGeneration,
+        ...(history && { projectionChanges: 'changes' }),
+        definition: {
+          name: scope.projectionName,
+          deduplication: { strategy: 'in_document' },
+          initialState: initial,
+          identity: () => order.aggregateId,
+          subscriptions: [],
+          fromStream: {
+            aggregate: order,
+            handlers: {
+              moveBig(draft) {
+                const value = draft.blob;
+                Reflect.deleteProperty(draft, 'blob');
+                draft.blob = value;
+              },
+              moveSmall(draft) {
+                const value = draft.small;
+                Reflect.deleteProperty(draft, 'small');
+                draft.small = value;
+              },
+              observe(draft) {
+                trace.push(Object.keys(draft));
+              }
+            }
+          }
+        }
+      }
+    ]
   });
   try {
     const before = initial();
@@ -87,9 +113,7 @@ export async function largeFieldOrderReceipts(client: MongoClient, db: Db, histo
   }
 }
 
-function assertLargeFieldReceipt(
-  receipt: ProjectionGreenfieldHistoryReceipt | null, before: ReturnType<typeof initial>, persisted: unknown
-) {
+function assertLargeFieldReceipt(receipt: ProjectionGreenfieldHistoryReceipt | null, before: ReturnType<typeof initial>, persisted: unknown) {
   assert.ok(receipt && BSON.calculateObjectSize(receipt) < 2048);
   const transitions = receipt.targets[0]!.transitions;
   assert.equal(transitions.length, 6);

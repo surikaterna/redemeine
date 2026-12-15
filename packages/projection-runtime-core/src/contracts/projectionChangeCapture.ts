@@ -88,9 +88,7 @@ export function ownProjectionState(root: unknown): boolean {
 
 type GreenfieldValidation = (...args: Parameters<typeof certifyGreenfieldViewState>) => boolean;
 
-function portableGreenfieldOperand(state: unknown, edit: Exclude<ProjectionChangePatchOperation, { op: 'remove' }>,
-  validate: GreenfieldValidation
-): boolean {
+function portableGreenfieldOperand(state: unknown, edit: Exclude<ProjectionChangePatchOperation, { op: 'remove' }>, validate: GreenfieldValidation): boolean {
   const { value } = edit;
   if (typeof value === 'string') {
     let actual = state;
@@ -105,8 +103,12 @@ function portableGreenfieldOperand(state: unknown, edit: Exclude<ProjectionChang
 
 /** Only an actual Immer execution mints a capture. Native payloads follow the synchronous draft-only contract. */
 export function captureProjectionSourceEvent<T>(
-  before: T, event: ProjectionSourceEvent, recipe: (draft: Draft<T>) => void, creating: boolean,
-  native?: NativeCaptureOrigin, options?: { readonly greenfieldViewEdits?: true; readonly seedProvenance?: SeedProvenance }
+  before: T,
+  event: ProjectionSourceEvent,
+  recipe: (draft: Draft<T>) => void,
+  creating: boolean,
+  native?: NativeCaptureOrigin,
+  options?: { readonly greenfieldViewEdits?: true; readonly seedProvenance?: SeedProvenance }
 ): { state: T; transition?: ProjectionChangeTransition } {
   return capture(before, event, recipe, creating, native, options?.greenfieldViewEdits === true, undefined, options?.seedProvenance);
 }
@@ -119,8 +121,14 @@ export function createOwnedGreenfieldCapture(root: object) {
 }
 
 function capture<T>(
-  before: T, event: ProjectionSourceEvent, recipe: (draft: Draft<T>) => void, creating: boolean,
-  native: NativeCaptureOrigin | undefined, editView: boolean, ownedValidate?: GreenfieldValidation, seedProvenance?: SeedProvenance
+  before: T,
+  event: ProjectionSourceEvent,
+  recipe: (draft: Draft<T>) => void,
+  creating: boolean,
+  native: NativeCaptureOrigin | undefined,
+  editView: boolean,
+  ownedValidate?: GreenfieldValidation,
+  seedProvenance?: SeedProvenance
 ): { state: T; transition?: ProjectionChangeTransition } {
   if (!patchesEnabled) {
     enablePatches();
@@ -137,11 +145,16 @@ function capture<T>(
   const edits = Object.is(before, state) ? [] : patches;
   const patch: ProjectionChangePatchOperation[] = creating
     ? [{ op: 'add', path: '', value: state as ProjectionJsonValue }]
-    : edits.map(({ op, path, value }) => op === 'remove' ? { op, path: formatProjectionChangePointer(path) }
-      : { op, path: formatProjectionChangePointer(path), value: value as ProjectionJsonValue });
+    : edits.map(({ op, path, value }) =>
+        op === 'remove'
+          ? { op, path: formatProjectionChangePointer(path) }
+          : { op, path: formatProjectionChangePointer(path), value: value as ProjectionJsonValue }
+      );
   const order = greenfield && !creating && !Object.is(before, state) ? new GreenfieldBsonOrder() : undefined;
-  const replacements = order && patch.some((edit) => edit.op === 'replace' && !!edit.value && typeof edit.value === 'object')
-    ? new GreenfieldBsonReplacements(before, state, patch, ownedValidate !== undefined) : undefined;
+  const replacements =
+    order && patch.some((edit) => edit.op === 'replace' && !!edit.value && typeof edit.value === 'object')
+      ? new GreenfieldBsonReplacements(before, state, patch, ownedValidate !== undefined)
+      : undefined;
   if (!origin && !(greenfield ? validate(state, order, replacements?.fields, before) : ownProjectionState(state))) return { state };
   for (const op of patch) {
     if (!origin && op.op !== 'remove' && !(greenfield ? portableGreenfieldOperand(state, op, validate) : ownProjectionState(op.value))) return { state };

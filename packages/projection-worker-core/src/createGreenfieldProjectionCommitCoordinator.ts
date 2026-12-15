@@ -95,7 +95,8 @@ export function createGreenfieldProjectionCommitCoordinator<const TStates extend
 
 /** Only the hosted composition can supply decoded targets. */
 export function composeGreenfieldDispatch<const TStates extends readonly unknown[]>(
-  options: GreenfieldProjectionCommitCoordinatorOptions<TStates>, takeOwned?: import('./greenfieldReducer').TakeOwnedGreenfieldCapture
+  options: GreenfieldProjectionCommitCoordinatorOptions<TStates>,
+  takeOwned?: import('./greenfieldReducer').TakeOwnedGreenfieldCapture
 ): ProjectionCommitDispatch & { readonly prepareDirect: ReturnType<typeof directPreparation> } {
   // Erase state types only after checking each input; one definition never consumes another's state.
   const { store } = options;

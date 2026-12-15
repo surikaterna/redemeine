@@ -7,17 +7,14 @@ type Token = string | number;
 const plainPrototypes = new Set([Object.prototype, Object.getPrototypeOf(structuredClone({})), null]);
 
 function plainObject(value: unknown): value is ObjectState {
-  return value !== null && typeof value === 'object' && !types.isProxy(value)
-    && plainPrototypes.has(Object.getPrototypeOf(value));
+  return value !== null && typeof value === 'object' && !types.isProxy(value) && plainPrototypes.has(Object.getPrototypeOf(value));
 }
 
 function replace(path: readonly Token[], value: unknown): MongoStateEdit {
   return { op: 'replace', path: formatProjectionChangePointer(path), value };
 }
 
-function arrayEdits(
-  before: unknown[], after: unknown[], path: readonly Token[], result: MongoStateEdit[]
-): void {
+function arrayEdits(before: unknown[], after: unknown[], path: readonly Token[], result: MongoStateEdit[]): void {
   if (before.length === after.length) {
     for (let i = 0; i < after.length; i++) collect(before[i], after[i], [...path, i], result);
   } else if (after.length === before.length + 1 && before.every((value, i) => Object.is(value, after[i]))) {
@@ -53,8 +50,14 @@ function objectEdits(before: ObjectState, after: ObjectState, path: readonly Tok
 
 function collect(before: unknown, after: unknown, path: readonly Token[], result: MongoStateEdit[]): void {
   if (Object.is(before, after)) return;
-  if (Array.isArray(before) && Array.isArray(after) && !types.isProxy(before) && !types.isProxy(after)
-    && Object.keys(before).length === before.length && Object.keys(after).length === after.length) {
+  if (
+    Array.isArray(before) &&
+    Array.isArray(after) &&
+    !types.isProxy(before) &&
+    !types.isProxy(after) &&
+    Object.keys(before).length === before.length &&
+    Object.keys(after).length === after.length
+  ) {
     arrayEdits(before, after, path, result);
   } else if (plainObject(before) && plainObject(after)) {
     objectEdits(before, after, path, result);

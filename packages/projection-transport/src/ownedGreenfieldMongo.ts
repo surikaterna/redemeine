@@ -3,12 +3,15 @@ import { createHostedMongoGreenfieldStore } from '../../projection-runtime-store
 import type { MongoGreenfieldProjectionStoreOptions } from '../../projection-runtime-store-mongodb/src/greenfield/namespaces';
 import type { DecodedObservations } from '../../projection-runtime-store-mongodb/src/greenfield/snapshot';
 import {
-  composeGreenfieldDispatch, type GreenfieldProjectionCommitCoordinatorOptions
+  composeGreenfieldDispatch,
+  type GreenfieldProjectionCommitCoordinatorOptions
 } from '../../projection-worker-core/src/createGreenfieldProjectionCommitCoordinator';
 
 /** The hosted service owns its fresh namespaces and never publishes snapshots or plans. */
 export function composeOwnedGreenfieldMongo<const TStates extends readonly unknown[]>(
-  options: MongoGreenfieldProjectionStoreOptions, definitions: GreenfieldProjectionCommitCoordinatorOptions<TStates>['definitions'], definitionWidth: 1 | 2 = 1
+  options: MongoGreenfieldProjectionStoreOptions,
+  definitions: GreenfieldProjectionCommitCoordinatorOptions<TStates>['definitions'],
+  definitionWidth: 1 | 2 = 1
 ) {
   const decoded: DecodedObservations = new WeakMap();
   const store = createHostedMongoGreenfieldStore(options, decoded);

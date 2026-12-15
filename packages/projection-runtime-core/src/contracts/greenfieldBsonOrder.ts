@@ -57,8 +57,7 @@ function descend(visit: Visit, observation: Observation, pending: Visit[]): void
   for (const { key, value } of observation.children ?? []) {
     if (!Object.hasOwn(visit.before, key)) continue;
     const previous = (visit.before as ProjectionJsonObject)[key];
-    if (!previous || typeof previous !== 'object'
-      || previous === value || Array.isArray(previous) !== Array.isArray(value)) continue;
+    if (!previous || typeof previous !== 'object' || previous === value || Array.isArray(previous) !== Array.isArray(value)) continue;
     const edits = visit.edits?.children.get(key);
     if (!edits?.written) pending.push({ before: previous, after: value, path: [...visit.path, key], ...(edits && { edits }) });
   }

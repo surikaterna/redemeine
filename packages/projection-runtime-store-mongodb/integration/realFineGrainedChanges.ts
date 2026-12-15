@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import { BSON, type CommandStartedEvent, type Db, type MongoClient } from 'mongodb';
 import {
-  MongoProjectionStore, type MongoProjectionChangesRecord, type ProjectionDocumentRecord,
-  type ProjectionDedupeRecord, type ProjectionLinkRecord
+  MongoProjectionStore,
+  type MongoProjectionChangesRecord,
+  type ProjectionDocumentRecord,
+  type ProjectionDedupeRecord,
+  type ProjectionLinkRecord
 } from '../src';
-import { baselineOrder, legacyOrderWrite, orderCases, orderSnapshotRequest, orderTurn, replayOrderEdits, stateWriteShape, type Order, type OrderCase } from '../test/fineGrainedChangeCases';
+import {
+  baselineOrder,
+  legacyOrderWrite,
+  orderCases,
+  orderSnapshotRequest,
+  orderTurn,
+  replayOrderEdits,
+  stateWriteShape,
+  type Order,
+  type OrderCase
+} from '../test/fineGrainedChangeCases';
 
 type Write = { q: Record<string, unknown>; u: Record<string, Record<string, unknown>> };
 
@@ -20,10 +33,12 @@ async function checkLegacyArraySet(store: MongoProjectionStore<Order>, writes: r
   await store.save('legacy-guarded', wrongLength, { sequence: 0 });
   const request = legacyOrderWrite(scenario, 'legacy-guarded');
   const write = request.writes[0]!;
-  const rejected = await store.commitAtomicMany({ ...request, writes: [{ ...write, documents: [
-    { mode: 'full', documentId: 'legacy-rollback', fullDocument: baselineOrder, checkpoint: { sequence: 1 } },
-    ...write.documents
-  ] }] });
+  const rejected = await store.commitAtomicMany({
+    ...request,
+    writes: [
+      { ...write, documents: [{ mode: 'full', documentId: 'legacy-rollback', fullDocument: baselineOrder, checkpoint: { sequence: 1 } }, ...write.documents] }
+    ]
+  });
   assert.equal(rejected.status, 'rejected');
   assert.equal(rejected.failure.category, 'conflict');
   assert.deepEqual(await store.load('legacy-guarded'), wrongLength);
@@ -31,9 +46,7 @@ async function checkLegacyArraySet(store: MongoProjectionStore<Order>, writes: r
   assert.equal(await store.load('legacy-rollback'), null);
 }
 
-async function checkReplayVerifiedOrder(
-  store: MongoProjectionStore<Order>, scenario: OrderCase, recording: boolean, writes: readonly Write[]
-) {
+async function checkReplayVerifiedOrder(store: MongoProjectionStore<Order>, scenario: OrderCase, recording: boolean, writes: readonly Write[]) {
   const snapshot = () => store.loadProjectionSourceCommitSnapshot(orderSnapshotRequest(scenario));
   assert.equal((await store.commitProjectionSourceCommit(orderTurn(scenario, 0, await snapshot(), recording))).status, 'committed');
   const request = orderTurn(scenario, 1, await snapshot(), recording);
@@ -75,7 +88,7 @@ async function writePreparedOrder(store: MongoProjectionStore<Order>, scenario: 
   assert.equal(write.q._id, scenario.name);
   assert.equal(write.q.v2Revision, 1);
   if (!full) assert.ok(write.q.v2WriteId, 'native write uses the observed writer fence');
-  assert.deepEqual(stateWriteShape(write.u), full ? ['$set:state'] : scenario.nativeWrites ?? scenario.writes, scenario.name);
+  assert.deepEqual(stateWriteShape(write.u), full ? ['$set:state'] : (scenario.nativeWrites ?? scenario.writes), scenario.name);
   assert.equal((await load()).ownRecordSequence, 1);
   return BSON.serialize({ state: await store.load(scenario.name) });
 }
@@ -92,13 +105,17 @@ async function checkPreparedVsFull(store: MongoProjectionStore<Order>, writes: r
 export async function checkRealFineGrainedChanges(db: Db, mongoClient: MongoClient): Promise<void> {
   const collection = db.collection<ProjectionDocumentRecord<Order>>('fine_grained_orders');
   const changeCollection = await db.createCollection<MongoProjectionChangesRecord>('fine_grained_feed');
-  const store = new MongoProjectionStore({ collection, changeCollection, mongoClient,
+  const store = new MongoProjectionStore({
+    collection,
+    changeCollection,
+    mongoClient,
     linkCollection: db.collection<ProjectionLinkRecord>('fine_grained_links'),
-    dedupeCollection: db.collection<ProjectionDedupeRecord>('fine_grained_dedupe') });
+    dedupeCollection: db.collection<ProjectionDedupeRecord>('fine_grained_dedupe')
+  });
   const writes: Write[] = [];
   let feedCommands = 0;
   const monitor = ({ commandName, command }: CommandStartedEvent): void => {
-    if (commandName === 'update' && command.update === collection.collectionName) writes.push(...command.updates as Write[]);
+    if (commandName === 'update' && command.update === collection.collectionName) writes.push(...(command.updates as Write[]));
     if (command[commandName] === changeCollection.collectionName) feedCommands++;
   };
   mongoClient.on('commandStarted', monitor);

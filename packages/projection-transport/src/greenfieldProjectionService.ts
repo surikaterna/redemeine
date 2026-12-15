@@ -262,19 +262,23 @@ export async function openGreenfieldProjectionService<const TStates extends read
   const client = openMongo(mongoUri, observeMongo);
   let epoch: Awaited<ReturnType<typeof acquireGreenfieldOwner>> | undefined;
   try {
-    const { store, coordinator } = composeOwnedGreenfieldMongo({
-      client,
-      database,
-      ...(engineCollection !== undefined && { engineCollection }),
-      ...(timeoutMS !== undefined && { timeoutMS }),
-      projections: definitions.map(({ definition, generation, viewCollection, projectionChanges }) => ({
-        projectionName: definition.name,
-        projectionGeneration: generation,
-        viewCollection,
-        directOnly: !definition.joinStreams?.length,
-        ...(projectionChanges !== undefined && { changesCollection: projectionChanges })
-      }))
-    }, definitions, definitionWidth);
+    const { store, coordinator } = composeOwnedGreenfieldMongo(
+      {
+        client,
+        database,
+        ...(engineCollection !== undefined && { engineCollection }),
+        ...(timeoutMS !== undefined && { timeoutMS }),
+        projections: definitions.map(({ definition, generation, viewCollection, projectionChanges }) => ({
+          projectionName: definition.name,
+          projectionGeneration: generation,
+          viewCollection,
+          directOnly: !definition.joinStreams?.length,
+          ...(projectionChanges !== undefined && { changesCollection: projectionChanges })
+        }))
+      },
+      definitions,
+      definitionWidth
+    );
     const parallel = ingressLimits(rabbit).deliveryWidth === 2;
     if (parallel && definitionWidth !== 1) throw new Error('Greenfield execution is limited to two contexts.');
     const direct = parallel ? deliveryOptions(coordinator, store, definitions) : {};

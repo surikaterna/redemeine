@@ -23,8 +23,7 @@ function isPortablePrimitive(value: unknown): boolean {
 
 function portableShape(value: object, array: boolean, keys: readonly PropertyKey[]): boolean {
   if (array) {
-    return arrayPrototypes.has(Object.getPrototypeOf(value))
-      && keys.length === (value as unknown[]).length + 1 && keys.at(-1) === 'length';
+    return arrayPrototypes.has(Object.getPrototypeOf(value)) && keys.length === (value as unknown[]).length + 1 && keys.at(-1) === 'length';
   }
   if (!isPlainProjectionJsonObject(value) || Object.hasOwn(value, '__proto__')) return false;
   const member = (key: string) => Object.getOwnPropertyDescriptor(value, key)?.value;
@@ -32,8 +31,9 @@ function portableShape(value: object, array: boolean, keys: readonly PropertyKey
 }
 
 function certifiedPeer(value: unknown, current: unknown, turn?: Turn): object | undefined {
-  return value && typeof value === 'object' && (certified.has(value) || turn?.has(value))
-    && Array.isArray(value) === Array.isArray(current) ? value : undefined;
+  return value && typeof value === 'object' && (certified.has(value) || turn?.has(value)) && Array.isArray(value) === Array.isArray(current)
+    ? value
+    : undefined;
 }
 
 function previousMember(previous: object | undefined, key: string): unknown {
@@ -78,9 +78,7 @@ function enqueue(frame: Frame, pending: Frame[], observer?: Observer, compareFie
 }
 
 /** @internal Validate, observe key order, and seal detached/finalized data in the same pass. */
-export function certifyGreenfieldViewState(root: unknown, observer?: Observer, compareFields?: CompareFields,
-  observed?: unknown
-): root is ProjectionJsonValue {
+export function certifyGreenfieldViewState(root: unknown, observer?: Observer, compareFields?: CompareFields, observed?: unknown): root is ProjectionJsonValue {
   return validateState(root, observer, compareFields, observed);
 }
 
@@ -91,9 +89,7 @@ export function createOwnedGreenfieldState(root: object) {
     validateState(value, observer, compareFields, observed, turn);
 }
 
-function validateState(root: unknown, observer?: Observer, compareFields?: CompareFields, observed?: unknown,
-  turn?: Turn
-): root is ProjectionJsonValue {
+function validateState(root: unknown, observer?: Observer, compareFields?: CompareFields, observed?: unknown, turn?: Turn): root is ProjectionJsonValue {
   if (!root || typeof root !== 'object') return isPortablePrimitive(root);
   if (certified.has(root) || turn?.has(root)) return true;
   const active = new Set<object>();

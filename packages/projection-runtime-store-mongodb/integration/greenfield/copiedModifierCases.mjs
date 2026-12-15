@@ -16,19 +16,41 @@ function near(name, handler) {
 }
 
 export const copiedModifierCases = [
-  edit('large-in-place-add', (d) => { d.nested.extra = 1; }),
-  edit('large-copy-add', (d) => { d.nested = { ...d.nested, extra: 1 }; }),
-  edit('large-in-place-remove', (d) => { delete d.nested.obsolete; }),
+  edit('large-in-place-add', (d) => {
+    d.nested.extra = 1;
+  }),
+  edit('large-copy-add', (d) => {
+    d.nested = { ...d.nested, extra: 1 };
+  }),
+  edit('large-in-place-remove', (d) => {
+    delete d.nested.obsolete;
+  }),
   edit('large-copy-remove', (d) => {
     const { obsolete, ...kept } = d.nested;
     d.nested = kept;
   }),
-  edit('large-in-place-append', (d) => { d.items.push('tail'); }),
-  edit('large-copy-append', (d) => { d.items = [...d.items, 'tail']; }),
-  edit('large-in-place-pop', (d) => { d.items.pop(); }),
-  edit('large-copy-pop', (d) => { d.items = d.items.slice(0, -1); }),
-  edit('large-copy-shift', (d) => { d.items = d.items.slice(1); }),
-  edit('large-copy-unshift', (d) => { d.items = ['lead', ...d.items]; }),
-  near('near-limit-in-place-add', (d) => { d.nested.extra = 1; }),
-  near('near-limit-copy-add', (d) => { d.nested = { ...d.nested, extra: 1 }; })
+  edit('large-in-place-append', (d) => {
+    d.items.push('tail');
+  }),
+  edit('large-copy-append', (d) => {
+    d.items = [...d.items, 'tail'];
+  }),
+  edit('large-in-place-pop', (d) => {
+    d.items.pop();
+  }),
+  edit('large-copy-pop', (d) => {
+    d.items = d.items.slice(0, -1);
+  }),
+  edit('large-copy-shift', (d) => {
+    d.items = d.items.slice(1);
+  }),
+  edit('large-copy-unshift', (d) => {
+    d.items = ['lead', ...d.items];
+  }),
+  near('near-limit-in-place-add', (d) => {
+    d.nested.extra = 1;
+  }),
+  near('near-limit-copy-add', (d) => {
+    d.nested = { ...d.nested, extra: 1 };
+  })
 ];

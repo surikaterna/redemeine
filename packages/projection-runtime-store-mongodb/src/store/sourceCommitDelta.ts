@@ -1,6 +1,4 @@
-import type {
-  ProjectionSourceCommitDocument, VerifiedProjectionSourceCommitStatePatch
-} from '@redemeine/projection-runtime-core';
+import type { ProjectionSourceCommitDocument, VerifiedProjectionSourceCommitStatePatch } from '@redemeine/projection-runtime-core';
 import { BSON } from 'mongodb';
 import type { MongoSourceCommitPatchDecision } from '../types';
 import { authoritativeMongoEdits } from './authoritativeMongoEdits';

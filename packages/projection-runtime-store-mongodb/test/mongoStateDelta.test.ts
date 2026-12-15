@@ -15,7 +15,13 @@ test.each([
   ['unsafe-path', [replace('/missing/field', 1)]],
   ['conflicting-paths', [replace('/nested/first', 3), replace('/nested/first', 4)]],
   ['conflicting-paths', [replace('/nested', { first: 3 }), replace('/nested/first', 4)]],
-  ['sibling-insertion-order', [{ op: 'add', path: '/nested/z', value: 1 }, { op: 'add', path: '/nested/a', value: 2 }]]
+  [
+    'sibling-insertion-order',
+    [
+      { op: 'add', path: '/nested/z', value: 1 },
+      { op: 'add', path: '/nested/a', value: 2 }
+    ]
+  ]
 ] as const)('reports %s instead of emitting a partial modifier', (reason, edits) => {
   expect(compileMongoStateDelta([edits], original, original)).toEqual({ mode: 'full', reason });
 });
@@ -31,7 +37,9 @@ test('a shifted array uses its final value, including later edits to moved indic
 
 test('lowers only named paths and does not walk even a replacement value', () => {
   const unvisited = {
-    get absent(): never { throw new Error('Unrelated or replacement payload was walked'); }
+    get absent(): never {
+      throw new Error('Unrelated or replacement payload was walked');
+    }
   };
   const before = { ...original, unvisited };
   const after = { ...before, nested: unvisited };
@@ -45,8 +53,12 @@ test('authoritative edits retain a pure root key-order change and legacy telemet
   const authoritative = authoritativeMongoEdits(original, finalDocument);
   expect(compileMongoStateDelta([authoritative], original, finalDocument)).toEqual({ mode: 'full', reason: 'root-edit' });
   const metadata = { v2Revision: 2 };
-  const write = planSourceDocumentWrite({ targetDocumentId: 'target', expectedRevision: 1, finalDocument },
-    { unchanged: false, captured: true, transitions: [] }, original, metadata);
+  const write = planSourceDocumentWrite(
+    { targetDocumentId: 'target', expectedRevision: 1, finalDocument },
+    { unchanged: false, captured: true, transitions: [] },
+    original,
+    metadata
+  );
   expect(write.decision).toEqual({ mode: 'full', reason: 'unsafe-delta' });
   expect(Object.keys((write.update.$set as { state: typeof finalDocument }).state)).toEqual(['items', 'nested']);
 });

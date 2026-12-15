@@ -10,23 +10,28 @@ export async function finalizedStateCases(client: MongoClient, db: Db, placement
   const f = fixture(client, db, placement, history, true);
   const def = definition(placement, true);
   def.initialState = initial;
-  def.fromStream = { aggregate: order, handlers: {
-    seed() {},
-    reorder(draft) { (draft!.values as Values).fields = { b: 2, a: 1 }; },
-    observe(draft) {
-      const values = draft!.values as Values;
-      values.observed = Object.keys(values.fields);
-    },
-    equalArray(draft) {
-      const values = draft!.values as Values;
-      values.array = [...values.array];
-    },
-    netNoop(draft) {
-      const values = draft!.values as Values;
-      values.array[0] = 3;
-      values.array[0] = 1;
+  def.fromStream = {
+    aggregate: order,
+    handlers: {
+      seed() {},
+      reorder(draft) {
+        (draft!.values as Values).fields = { b: 2, a: 1 };
+      },
+      observe(draft) {
+        const values = draft!.values as Values;
+        values.observed = Object.keys(values.fields);
+      },
+      equalArray(draft) {
+        const values = draft!.values as Values;
+        values.array = [...values.array];
+      },
+      netNoop(draft) {
+        const values = draft!.values as Values;
+        values.array[0] = 3;
+        values.array[0] = 1;
+      }
     }
-  } };
+  };
   const { process } = f.dispatch(def);
   try {
     assert.equal((await process(turn(0, order, orderSource, ['seed']))).status, 'completed');
@@ -41,7 +46,10 @@ export async function finalizedStateCases(client: MongoClient, db: Db, placement
     if (!history) return;
     const receipt = await f.changes.findOne<ProjectionGreenfieldHistoryReceipt>({ commitId: input.commitId }, durable);
     const transitions = receipt!.targets[0]!.transitions;
-    assert.deepEqual(transitions.map(({ changeType }) => changeType), ['update', 'update', 'update', 'noop']);
+    assert.deepEqual(
+      transitions.map(({ changeType }) => changeType),
+      ['update', 'update', 'update', 'noop']
+    );
     const replayed = transitions.reduce<ReturnType<typeof replayProjectionChangeTransition>>(replayProjectionChangeTransition, initial());
     assert.deepEqual(replayed, row?.state);
   } finally {

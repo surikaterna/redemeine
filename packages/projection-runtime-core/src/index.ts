@@ -29,8 +29,13 @@ export {
 export { prepareProjectionSeedWrite } from './contracts/projectionSeedWrite';
 export * from './contracts/dispatchBinding';
 export * from './contracts/greenfieldCommitStore';
-export { attachGreenfieldViewEdits, beginGreenfieldViewEdits, readGreenfieldViewEdits, requestGreenfieldViewEdits, requestsGreenfieldViewEdits }
-  from './contracts/greenfieldViewEdits';
+export {
+  attachGreenfieldViewEdits,
+  beginGreenfieldViewEdits,
+  readGreenfieldViewEdits,
+  requestGreenfieldViewEdits,
+  requestsGreenfieldViewEdits
+} from './contracts/greenfieldViewEdits';
 export { certifyGreenfieldViewState, greenfieldViewObjectKeys, isCertifiedGreenfieldViewState } from './contracts/greenfieldViewState';
 export { validateProjectionGreenfieldSourceCommit } from './contracts/greenfieldSourceCommit';
 export { isOwnedProjectionJson, ownProjectionJson } from './contracts/captureProjectionJson';

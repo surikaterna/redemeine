@@ -3,8 +3,16 @@ import { attachGreenfieldViewEdits, readGreenfieldViewEdits } from '../src/contr
 import { certifyGreenfieldViewState } from '../src/contracts/greenfieldViewState';
 import type { ProjectionJsonValue } from '../src/contracts/sourceCommit';
 
-const event = { eventId: 'event', eventIndex: 0, streamVersion: 1, aggregateType: 'Order', aggregateId: 'one',
-  type: 'edit', payload: {}, timestamp: '2026-12-07T00:00:00.000Z' };
+const event = {
+  eventId: 'event',
+  eventIndex: 0,
+  streamVersion: 1,
+  aggregateType: 'Order',
+  aggregateId: 'one',
+  type: 'edit',
+  payload: {},
+  timestamp: '2026-12-07T00:00:00.000Z'
+};
 const version = { revision: 1, incarnation: 'first' };
 
 function live<T extends ProjectionJsonValue>(before: T, recipe: Parameters<typeof captureProjectionSourceEvent<T>>[2]) {
@@ -21,23 +29,37 @@ test('copied object removes fields and appends fields without replacing retained
     const { obsolete, ...kept } = draft.nested;
     draft.nested = { ...kept, extra: 1 };
   });
-  expect(result.edits).toEqual([{ op: 'remove', path: '/nested/obsolete' }, { op: 'add', path: '/nested/extra', value: 1 }]);
+  expect(result.edits).toEqual([
+    { op: 'remove', path: '/nested/obsolete' },
+    { op: 'add', path: '/nested/extra', value: 1 }
+  ]);
   expect(result.patch).toEqual([{ op: 'replace', path: '/nested', value: result.state.nested }]);
 });
 
 test('copy inserting ahead of a surviving key cannot be expressed as a dotted append', () => {
   const before = { nested: { keep: 2 } } as { nested: Record<string, ProjectionJsonValue> };
-  const result = live(before, (draft) => { draft.nested = { extra: 1, ...draft.nested }; });
+  const result = live(before, (draft) => {
+    draft.nested = { extra: 1, ...draft.nested };
+  });
   expect(result.edits).toEqual([{ op: 'replace', path: '/nested', value: result.state.nested }]);
   expect(Object.keys(result.state.nested)).toEqual(['extra', 'keep']);
 });
 
 test('copied array tail edits require an identical retained prefix', () => {
   const before = { items: ['large operand', 'last'] };
-  expect(live(before, (draft) => { draft.items = [...draft.items, 'tail']; }).edits)
-    .toEqual([{ op: 'add', path: '/items/2', value: 'tail' }]);
-  expect(live(before, (draft) => { draft.items = draft.items.slice(0, -1); }).edits)
-    .toEqual([{ op: 'remove', path: '/items/1' }]);
-  expect(live(before, (draft) => { draft.items = [...draft.items.slice(1), 'x', 'y']; }).edits)
-    .toEqual([{ op: 'replace', path: '/items', value: ['last', 'x', 'y'] }]);
+  expect(
+    live(before, (draft) => {
+      draft.items = [...draft.items, 'tail'];
+    }).edits
+  ).toEqual([{ op: 'add', path: '/items/2', value: 'tail' }]);
+  expect(
+    live(before, (draft) => {
+      draft.items = draft.items.slice(0, -1);
+    }).edits
+  ).toEqual([{ op: 'remove', path: '/items/1' }]);
+  expect(
+    live(before, (draft) => {
+      draft.items = [...draft.items.slice(1), 'x', 'y'];
+    }).edits
+  ).toEqual([{ op: 'replace', path: '/items', value: ['last', 'x', 'y'] }]);
 });

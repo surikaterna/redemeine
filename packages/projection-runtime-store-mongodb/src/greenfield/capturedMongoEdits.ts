@@ -1,5 +1,9 @@
-import { formatProjectionChangePointer, greenfieldViewObjectKeys, parseProjectionChangePointer, type readGreenfieldViewEdits }
-  from '@redemeine/projection-runtime-core';
+import {
+  formatProjectionChangePointer,
+  greenfieldViewObjectKeys,
+  parseProjectionChangePointer,
+  type readGreenfieldViewEdits
+} from '@redemeine/projection-runtime-core';
 import type { MongoStateEdit } from '../store/mongoStateDelta';
 
 type StructuralEdit = { token: string; op: 'add' | 'remove' };
@@ -67,8 +71,8 @@ function tailOnly(edits: readonly StructuralEdit[], beforeLength: number, afterL
 }
 
 function reorders(before: object, after: object, branch: Branch): boolean {
-  const couldReorder = branch.order || [...branch.children].some(([key, child]) =>
-    child.added && child.removed && Object.hasOwn(before, key) && Object.hasOwn(after, key));
+  const couldReorder =
+    branch.order || [...branch.children].some(([key, child]) => child.added && child.removed && Object.hasOwn(before, key) && Object.hasOwn(after, key));
   if (!couldReorder) return false;
   // Only a proved remove/reinsert can require looking at sibling order. Compare
   // the immediate parent, never recursively compare values under its other keys.
@@ -108,8 +112,7 @@ function collect(root: Visit): MongoStateEdit[] {
  * work is indexed by edited paths, not a second structural diff. Keep the common
  * zero/one-edit case on the verified compiler's original path.
  */
-export function coalesceCapturedMongoEdits(batches: LiveBatches, before: unknown, after: unknown):
-  readonly (readonly MongoStateEdit[])[] | undefined {
+export function coalesceCapturedMongoEdits(batches: LiveBatches, before: unknown, after: unknown): readonly (readonly MongoStateEdit[])[] | undefined {
   if (Object.is(before, after)) return [];
   if (batches.reduce((count, batch) => count + batch.length, 0) <= 1) {
     const single = batches.find((batch) => batch.length)?.[0];

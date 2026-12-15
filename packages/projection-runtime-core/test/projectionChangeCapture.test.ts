@@ -1,11 +1,20 @@
 import { current, original } from 'immer';
 import {
-  captureProjectionSourceEvent, isOwnedProjectionState, ownProjectionState, registerNativeProjectionCaptureSnapshot
+  captureProjectionSourceEvent,
+  isOwnedProjectionState,
+  ownProjectionState,
+  registerNativeProjectionCaptureSnapshot
 } from '../src/contracts/projectionChangeCapture';
 
 const event = {
-  eventId: 'event', eventIndex: 0, streamVersion: 0, type: 'Changed',
-  aggregateId: 'one', aggregateType: 'Order', timestamp: '2026-11-19T00:00:00.000Z', payload: {}
+  eventId: 'event',
+  eventIndex: 0,
+  streamVersion: 0,
+  type: 'Changed',
+  aggregateId: 'one',
+  aggregateType: 'Order',
+  timestamp: '2026-11-19T00:00:00.000Z',
+  payload: {}
 };
 
 function expectInvalid(invalid: unknown): void {
@@ -19,8 +28,14 @@ function expectInvalid(invalid: unknown): void {
 }
 
 test('rejects accessors and proxies without evaluating them or publishing partial ownership', () => {
-  const evaluate = jest.fn(() => { throw new Error('must not evaluate'); });
-  expectInvalid({ get accessor() { return evaluate(); } });
+  const evaluate = jest.fn(() => {
+    throw new Error('must not evaluate');
+  });
+  expectInvalid({
+    get accessor() {
+      return evaluate();
+    }
+  });
   expectInvalid(new Proxy({}, { getPrototypeOf: evaluate, ownKeys: evaluate, getOwnPropertyDescriptor: evaluate }));
   expect(evaluate).not.toHaveBeenCalled();
 });
@@ -48,18 +63,29 @@ test('retains structural sharing and protects leaked originals and assigned valu
   const before = { nested: { value: 1 }, assigned: { value: 0 } };
   const external = { value: 1 };
   let leaked: typeof before | undefined;
-  const { state, transition } = captureProjectionSourceEvent(before, event, draft => {
-    leaked = original(draft);
-    expect(() => { leaked!.nested.value++; }).toThrow(TypeError);
-    draft.assigned = external;
-    draft.assigned.value++;
-  }, false);
+  const { state, transition } = captureProjectionSourceEvent(
+    before,
+    event,
+    (draft) => {
+      leaked = original(draft);
+      expect(() => {
+        leaked!.nested.value++;
+      }).toThrow(TypeError);
+      draft.assigned = external;
+      draft.assigned.value++;
+    },
+    false
+  );
   expect(state.nested).toBe(before.nested);
   expect(state.assigned.value).toBe(2);
   expect(transition?.patch).toEqual([{ op: 'replace', path: '/assigned', value: { value: 2 } }]);
   await Promise.resolve().then(() => {
-    expect(() => { leaked!.nested.value++; }).toThrow(TypeError);
-    expect(() => { external.value++; }).toThrow(TypeError);
+    expect(() => {
+      leaked!.nested.value++;
+    }).toThrow(TypeError);
+    expect(() => {
+      external.value++;
+    }).toThrow(TypeError);
   });
   expect(state.assigned.value).toBe(2);
 });
@@ -67,15 +93,20 @@ test('retains structural sharing and protects leaked originals and assigned valu
 test('native capture supports synchronous draft edits and read-only original/current, without freezing payloads', () => {
   const before = { nested: { count: 1 }, assigned: { count: 0 } };
   const external = { count: 2 };
-  const snapshot = { targets: [{ targetDocumentId: 'one', revision: 1, state: before, sourceProgress: {} }],
-    links: [], ownRecordSequence: null };
+  const snapshot = { targets: [{ targetDocumentId: 'one', revision: 1, state: before, sourceProgress: {} }], links: [], ownRecordSequence: null };
   registerNativeProjectionCaptureSnapshot(snapshot);
-  const { state, transition } = captureProjectionSourceEvent(before, event, draft => {
-    expect(original(draft)?.nested.count).toBe(1);
-    draft.assigned = external;
-    draft.assigned.count++;
-    expect(current(draft).assigned.count).toBe(3);
-  }, false, { snapshot, targetId: 'one' });
+  const { state, transition } = captureProjectionSourceEvent(
+    before,
+    event,
+    (draft) => {
+      expect(original(draft)?.nested.count).toBe(1);
+      draft.assigned = external;
+      draft.assigned.count++;
+      expect(current(draft).assigned.count).toBe(3);
+    },
+    false,
+    { snapshot, targetId: 'one' }
+  );
   expect(state.nested).toBe(before.nested);
   expect(state.assigned).toBe(external);
   expect(transition?.patch).toEqual([{ op: 'replace', path: '/assigned', value: { count: 3 } }]);
@@ -96,12 +127,19 @@ test('a recorded scalar edit captures one patch without re-enumerating a 50,000-
   const wide = ([value]: readonly unknown[]) => Array.isArray(value) && value.length === 50_000;
   const evidence = (() => {
     try {
-      const { state, transition } = captureProjectionSourceEvent(before, event, draft => {
-        draft.rows[49_999]!.value = -1;
-      }, false);
+      const { state, transition } = captureProjectionSourceEvent(
+        before,
+        event,
+        (draft) => {
+          draft.rows[49_999]!.value = -1;
+        },
+        false
+      );
       return {
-        keys: keys.mock.calls.filter(wide).length, ownKeys: ownKeys.mock.calls.filter(wide).length,
-        patch: transition!.patch, shared: before.unrelated === state.unrelated && before.rows[0] === state.rows[0]
+        keys: keys.mock.calls.filter(wide).length,
+        ownKeys: ownKeys.mock.calls.filter(wide).length,
+        patch: transition!.patch,
+        shared: before.unrelated === state.unrelated && before.rows[0] === state.rows[0]
       };
     } finally {
       keys.mockRestore();

@@ -1,6 +1,4 @@
-import type {
-  ProjectionGreenfieldSnapshotRequest, ProjectionGreenfieldViewVersion, ProjectionGreenfieldViewWrite
-} from './greenfieldCommitStore';
+import type { ProjectionGreenfieldSnapshotRequest, ProjectionGreenfieldViewVersion, ProjectionGreenfieldViewWrite } from './greenfieldCommitStore';
 import type { GreenfieldBsonOrderEdit } from './greenfieldBsonOrder';
 import type { ProjectionChangePatchOperation, ProjectionChangeTransition } from './projectionChanges';
 import type { ProjectionJsonValue } from './sourceCommit';
@@ -30,7 +28,10 @@ export function requestsGreenfieldViewEdits(request: ProjectionGreenfieldSnapsho
 
 /** Only the capture implementation may attest its immutable, portable, order-exact transitions. */
 export function recordExactGreenfieldTransition(
-  transition: ProjectionChangeTransition, before: unknown, after: unknown, order: readonly GreenfieldBsonOrderEdit[] = [],
+  transition: ProjectionChangeTransition,
+  before: unknown,
+  after: unknown,
+  order: readonly GreenfieldBsonOrderEdit[] = [],
   live: readonly ProjectionChangePatchOperation[] = transition.patch
 ): void {
   const edits = order.length ? Object.freeze([...live, ...order.map((edit) => Object.freeze(edit))]) : Object.freeze(live);
@@ -38,9 +39,7 @@ export function recordExactGreenfieldTransition(
 }
 
 /** @internal Attach by write identity, never to the public serialized plan. */
-export function attachGreenfieldViewEdits(
-  write: ProjectionGreenfieldViewWrite, before: unknown, transitions: readonly ProjectionChangeTransition[]
-): void {
+export function attachGreenfieldViewEdits(write: ProjectionGreenfieldViewWrite, before: unknown, transitions: readonly ProjectionChangeTransition[]): void {
   const recorder = beginGreenfieldViewEdits(before);
   for (const transition of transitions) recorder.append(transition);
   recorder.attach(write);

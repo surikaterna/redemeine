@@ -45,9 +45,7 @@ function portable(value: unknown): ProjectionJsonValue {
   return value;
 }
 
-function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null,
-  captureOwned?: OwnedCapture
-): ReducedView {
+function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null, captureOwned?: OwnedCapture): ReducedView {
   const observed = original !== null && (captureOwned || isCertifiedGreenfieldViewState(original.state));
   return {
     original,
@@ -128,11 +126,15 @@ function applyVisit<T>(
         ...(provenance && { seedProvenance: provenance })
       });
   if (!capture.transition) throw new Error('Projection state must be portable JSON.');
-  const state = view.live ? capture.state as ProjectionJsonValue : Object.is(before, capture.state) ? before : portable(capture.state);
+  const state = view.live ? (capture.state as ProjectionJsonValue) : Object.is(before, capture.state) ? before : portable(capture.state);
   view.state = state;
   // Materialization is a content test for provisional join candidates, not a state rollback.
-  if (!view.original && view.materializedAt === undefined
-    && (route.memberKey === undefined || seedEvent?.applied.length || !equalProjectionChangeJson(before, state))) view.materializedAt = eventIndex;
+  if (
+    !view.original &&
+    view.materializedAt === undefined &&
+    (route.memberKey === undefined || seedEvent?.applied.length || !equalProjectionChangeJson(before, state))
+  )
+    view.materializedAt = eventIndex;
   view.live?.append(capture.transition);
   view.captures?.push({ state, transition: capture.transition });
   publish();
@@ -153,8 +155,12 @@ function getTarget(snapshot: ProjectionGreenfieldSnapshot, id: string): Projecti
 }
 
 function resolveView<T>(
-  definition: GreenfieldDefinition<T>, id: string, commitSequence: number, snapshot: ProjectionGreenfieldSnapshot,
-  views: Map<string, ReducedView>, takeOwned?: TakeOwnedGreenfieldCapture
+  definition: GreenfieldDefinition<T>,
+  id: string,
+  commitSequence: number,
+  snapshot: ProjectionGreenfieldSnapshot,
+  views: Map<string, ReducedView>,
+  takeOwned?: TakeOwnedGreenfieldCapture
 ): ReducedView | undefined {
   const existing = views.get(id);
   if (existing) return existing;

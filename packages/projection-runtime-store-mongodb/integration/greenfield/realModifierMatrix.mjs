@@ -15,11 +15,16 @@ const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const read = { readConcern: { level: 'majority' }, readPreference: 'primary' };
 
 function stateOperands(update) {
-  return Object.entries(update).flatMap(([op, edits]) => Object.entries(edits)
-    .filter(([path]) => path === 'state' || path.startsWith('state.')).map(([path, value]) => ({
-      op, path, valueBytes: BSON.calculateObjectSize({ v: value }) - 8,
-      ...(op === '$pop' && { direction: value })
-    })));
+  return Object.entries(update).flatMap(([op, edits]) =>
+    Object.entries(edits)
+      .filter(([path]) => path === 'state' || path.startsWith('state.'))
+      .map(([path, value]) => ({
+        op,
+        path,
+        valueBytes: BSON.calculateObjectSize({ v: value }) - 8,
+        ...(op === '$pop' && { direction: value })
+      }))
+  );
 }
 
 function commandProbe(db, trace, viewWrites) {
@@ -36,20 +41,29 @@ function commandProbe(db, trace, viewWrites) {
 }
 
 function summarizeState(raw, expected) {
-  const field = Array.from(BSON.onDemand.parseToElements(raw)).find((element) =>
-    raw.toString('utf8', element[1], element[1] + element[2]) === 'state');
+  const field = Array.from(BSON.onDemand.parseToElements(raw)).find((element) => raw.toString('utf8', element[1], element[1] + element[2]) === 'state');
   const state = raw.subarray(field[3], field[3] + field[4]);
   const reference = BSON.serialize(expected.state);
   const row = BSON.deserialize(raw);
   return {
-    hash: hash(state), bytes: state.length, rowBytes: raw.length, exact: Buffer.from(reference).equals(state),
+    hash: hash(state),
+    bytes: state.length,
+    rowBytes: raw.length,
+    exact: Buffer.from(reference).equals(state),
     content: sameContent(row.state, expected.state),
-    revision: row.revision ?? row.v2Revision, progress: row.sourceProgress, keys: Object.keys(row.state)
+    revision: row.revision ?? row.v2Revision,
+    progress: row.sourceProgress,
+    keys: Object.keys(row.state)
   };
 }
 
 function sameContent(left, right) {
-  try { assert.deepEqual(left, right); return true; } catch { return false; }
+  try {
+    assert.deepEqual(left, right);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function summarizeHistory(adapter, receipt, scenario, input, expected) {
@@ -58,11 +72,19 @@ function summarizeHistory(adapter, receipt, scenario, input, expected) {
   let state = scenario.initial();
   const visits = [];
   for (const [i, transition] of (target?.transitions ?? []).entries()) {
-    try { state = adapter.core.replayProjectionChangeTransition(state, transition); }
-    catch (error) { return { replayError: error.message, transition: i }; }
+    try {
+      state = adapter.core.replayProjectionChangeTransition(state, transition);
+    } catch (error) {
+      return { replayError: error.message, transition: i };
+    }
     const identity = transition.eventIndex === i && transition.eventId === input.events[i]?.eventId;
-    visits.push({ kind: transition.changeType, edits: transition.patch.map(({ op, path }) => `${op}:${path}`), identity,
-      exact: JSON.stringify(state) === expected.after[i], content: sameContent(state, JSON.parse(expected.after[i])) });
+    visits.push({
+      kind: transition.changeType,
+      edits: transition.patch.map(({ op, path }) => `${op}:${path}`),
+      identity,
+      exact: JSON.stringify(state) === expected.after[i],
+      content: sameContent(state, JSON.parse(expected.after[i]))
+    });
   }
   return { visits, rows: receipt.targets?.length, receiptBytes: BSON.calculateObjectSize(receipt) };
 }
@@ -84,7 +106,9 @@ async function dispose(db, close, outcome) {
 
 async function run(adapter, scenario, mode, input, expected, full = false) {
   const db = client.db(`delta_matrix_${randomUUID().replaceAll('-', '')}`);
-  const trace = [], writes = [], observed = [];
+  const trace = [],
+    writes = [],
+    observed = [];
   const monitor = commandProbe(db, trace, writes);
   const { process, close } = await fixture(adapter, client, db, scenario, mode, observed, full);
   let outcome;
@@ -98,8 +122,14 @@ async function run(adapter, scenario, mode, input, expected, full = false) {
     delete state.progress;
     const receipt = await db.collection('changes').findOne({ commitId: input.commitId }, read);
     return {
-      status: outcome.status, reason: outcome.reason ?? outcome.definitions?.[0]?.outcome?.reason, trace, writes, state, progress,
-      callbacks: sameContent(observed, expected.before), history: summarizeHistory(adapter, receipt, scenario, input, expected)
+      status: outcome.status,
+      reason: outcome.reason ?? outcome.definitions?.[0]?.outcome?.reason,
+      trace,
+      writes,
+      state,
+      progress,
+      callbacks: sameContent(observed, expected.before),
+      history: summarizeHistory(adapter, receipt, scenario, input, expected)
     };
   } finally {
     client.off('commandStarted', monitor);
@@ -123,12 +153,17 @@ function writeDivergences(old, next) {
   else if (old.kind === 'modifier' && next.kind === 'modifier') {
     const shape = ({ operands }) => operands.map(({ op, path }) => `${op}:${path}`).sort();
     if (!sameContent(shape(old), shape(next))) flags.push('different-modifiers');
-    if (next.operands.some(({ op, path }) => op === '$set' && old.operands.some((operand) =>
-      operand.path.startsWith(`${path}.`) || (operand.path === path && (operand.op === '$push' || operand.op === '$pop'))
-    ))) flags.push('broader-subtree-write');
+    if (
+      next.operands.some(
+        ({ op, path }) =>
+          op === '$set' &&
+          old.operands.some((operand) => operand.path.startsWith(`${path}.`) || (operand.path === path && (operand.op === '$push' || operand.op === '$pop')))
+      )
+    )
+      flags.push('broader-subtree-write');
   }
-  if (significantGrowth(old.statementBytes, next.statementBytes)
-    || significantGrowth(operandBytes(old), operandBytes(next))) flags.push('wire-size-regression');
+  if (significantGrowth(old.statementBytes, next.statementBytes) || significantGrowth(operandBytes(old), operandBytes(next)))
+    flags.push('wire-size-regression');
   return flags;
 }
 
@@ -143,10 +178,13 @@ function divergences(a, b) {
 function compareFullControl(candidate, full, scenario) {
   if (scenario.nearLimit) {
     const index = candidate.trace.indexOf('update:views');
-    const rejectedFull = full.status === 'terminal' && /bulk item must be smaller than 16 MiB/.test(full.reason)
-      && full.progress === null && full.state.revision === 1 && !full.writes.length;
-    const safelyBounded = candidate.state.rowBytes > 2 ** 24 - 256 && candidate.state.rowBytes <= 2 ** 24
-      && candidate.writes.at(-1)?.kind === 'modifier';
+    const rejectedFull =
+      full.status === 'terminal' &&
+      /bulk item must be smaller than 16 MiB/.test(full.reason) &&
+      full.progress === null &&
+      full.state.revision === 1 &&
+      !full.writes.length;
+    const safelyBounded = candidate.state.rowBytes > 2 ** 24 - 256 && candidate.state.rowBytes <= 2 ** 24 && candidate.writes.at(-1)?.kind === 'modifier';
     return [
       ...(!rejectedFull || !safelyBounded ? ['near-limit-bounded-write'] : []),
       ...(index < 0 || !sameContent(candidate.trace.slice(0, index), full.trace) ? ['candidate-extra-commands'] : [])
@@ -182,15 +220,16 @@ function* caseModes(scenario) {
     yield { route: 'direct', placement: 'own_record', history: false };
     return;
   }
-  for (const route of ['direct', 'join']) for (const placement of ['in_document', 'own_record']) for (const history of [false, true]) {
-    if (!scenario.historyOffOnly || !history) yield { route, placement, history };
-  }
+  for (const route of ['direct', 'join'])
+    for (const placement of ['in_document', 'own_record'])
+      for (const history of [false, true]) {
+        if (!scenario.historyOffOnly || !history) yield { route, placement, history };
+      }
 }
 
 function historyMatches(history, scenario, enabled) {
   if (!enabled) return history === null;
-  return history?.rows === 1 && history.visits?.length === scenario.visits.length
-    && history.visits.every(({ content, identity }) => content && identity);
+  return history?.rows === 1 && history.visits?.length === scenario.visits.length && history.visits.every(({ content, identity }) => content && identity);
 }
 
 try {

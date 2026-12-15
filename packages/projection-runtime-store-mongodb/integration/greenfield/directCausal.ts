@@ -24,10 +24,12 @@ function requireBarrier({ command }: CommandStartedEvent) {
 
 export async function directCausalCases(client: MongoClient, db: Db, history: boolean) {
   const f = fixture(client, db, 'own_record', history, true);
-  const open = () => MongoGreenfieldProjectionStore.forExclusiveSerializedOwner({
-    client, database: db.databaseName,
-    projections: [{ ...scope, viewCollection: 'views', directOnly: true, ...(history && { changesCollection: 'changes' }) }]
-  });
+  const open = () =>
+    MongoGreenfieldProjectionStore.forExclusiveSerializedOwner({
+      client,
+      database: db.databaseName,
+      projections: [{ ...scope, viewCollection: 'views', directOnly: true, ...(history && { changesCollection: 'changes' }) }]
+    });
   const input = turn(0, order, orderSource, ['bump']);
   const increment = definition('own_record', true);
   await f.seed(order.aggregateId);
@@ -48,15 +50,28 @@ export async function directCausalCases(client: MongoClient, db: Db, history: bo
   }
 }
 
-async function applyFirstTurn(store: MongoGreenfieldProjectionStore, f: ReturnType<typeof fixture>,
-  increment: ReturnType<typeof definition>, input: ReturnType<typeof turn>, history: boolean, db: Db) {
+async function applyFirstTurn(
+  store: MongoGreenfieldProjectionStore,
+  f: ReturnType<typeof fixture>,
+  increment: ReturnType<typeof definition>,
+  input: ReturnType<typeof turn>,
+  history: boolean,
+  db: Db
+) {
   try {
     const { process } = f.dispatch(increment, store);
     requireTrace(f.commands, [], 'owner construction performs no probe');
     if (history) await failBarrier(f, db, process, input);
     assert.equal((await process(input)).status, 'completed');
-    requireTrace(f.commands, ['find:engine', 'find:views', 'find:engine', 'update:views', 'update:engine',
-      ...(history ? ['insert:changes'] : []), 'commitTransaction:admin']);
+    requireTrace(f.commands, [
+      'find:engine',
+      'find:views',
+      'find:engine',
+      'update:views',
+      'update:engine',
+      ...(history ? ['insert:changes'] : []),
+      'commitTransaction:admin'
+    ]);
     requireBarrier(f.commands[0]!);
     requireCausalReads(f.commands.slice(1, 3));
     const commit = f.commands.at(-1)!;
@@ -71,12 +86,22 @@ async function applyFirstTurn(store: MongoGreenfieldProjectionStore, f: ReturnTy
   }
 }
 
-async function failBarrier(f: ReturnType<typeof fixture>, db: Db,
-  process: ReturnType<ReturnType<typeof fixture>['dispatch']>['process'], input: ReturnType<typeof turn>) {
+async function failBarrier(
+  f: ReturnType<typeof fixture>,
+  db: Db,
+  process: ReturnType<ReturnType<typeof fixture>['dispatch']>['process'],
+  input: ReturnType<typeof turn>
+) {
   const admin = db.admin();
-  await admin.command({ configureFailPoint: 'failCommand', mode: { times: 1 }, data: {
-    appName: 'redemeine-greenfield-owner', failCommands: ['find'], errorCode: 2
-  } });
+  await admin.command({
+    configureFailPoint: 'failCommand',
+    mode: { times: 1 },
+    data: {
+      appName: 'redemeine-greenfield-owner',
+      failCommands: ['find'],
+      errorCode: 2
+    }
+  });
   try {
     assert.equal((await process(input)).status, 'retryable');
     requireTrace(f.commands, ['find:engine'], 'a failed epoch must not read decision data or write');

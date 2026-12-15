@@ -1,9 +1,4 @@
-import {
-  freezeJoinSeedProvenance,
-  isJoinSeedDataRecord,
-  isJoinSeedProvenance,
-  type JoinSeedDeployment
-} from '@redemeine/projection-runtime-core';
+import { freezeJoinSeedProvenance, isJoinSeedDataRecord, isJoinSeedProvenance, type JoinSeedDeployment } from '@redemeine/projection-runtime-core';
 import type { JoinSeedRead, JoinSeedReader } from './joinSeedReaders';
 import { JoinSeedStateValidationError, snapshotJoinSeedState } from './joinSeedState';
 
