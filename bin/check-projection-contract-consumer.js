@@ -124,6 +124,11 @@ try {
   );
 
   writeFileSync(join(temporaryDirectory, 'package.json'), JSON.stringify({ type: 'module' }));
+  const workerDeclarations = readFileSync(join(temporaryDirectory, 'node_modules/@redemeine/projection-worker-core/dist/index.d.ts'), 'utf8');
+  assert.doesNotMatch(
+    workerDeclarations,
+    /\b(?:createProjectionWorker\w+|ProjectionWorker\w+|ProjectionDefinitionLike|ProjectionRouteDecision|ProjectionRouteTarget|ProjectionRouterEnvelope)\b/
+  );
   copyFileSync(join(repoRoot, 'bin/fixtures/projection-join-initializer.ts'), join(temporaryDirectory, 'join-initializer.mts'));
   copyFileSync(join(repoRoot, 'bin/fixtures/projection-join-initializer.cts'), join(temporaryDirectory, 'join-initializer.cts'));
   writeFileSync(
@@ -354,6 +359,11 @@ import { createProjection } from '@redemeine/projection';
 import { validateProjectionQueueRegistryManifest } from '@redemeine/projection-runtime-core';
 import { createGreenfieldProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+
+const worker = await import('@redemeine/projection-worker-core');
+assert.equal(typeof worker.createProjectionCommitCoordinator, 'function');
+assert.ok(!('createProjectionWorkerCore' in worker));
+assert.ok(!('createProjectionWorkerReplayPollingAdapter' in worker));
 
 const name = '@redemeine/projection';
 const require = createRequire(import.meta.url);

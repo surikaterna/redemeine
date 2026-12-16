@@ -8,7 +8,6 @@
       "@redemeine/mirage": ["../mirage/src/index.ts"],
       "@redemeine/projection": ["../projection/src/index.ts"],
       "@redemeine/projection-worker-core": ["../projection-worker-core/src/index.ts"],
-      "@redemeine/projection-router-core": ["../projection-router-core/src/index.ts"],
       "@redemeine/projection-runtime-core": ["../projection-runtime-core/src/index.ts"],
       "@redemeine/projection-runtime-store-inmemory": ["../projection-runtime-store-inmemory/src/index.ts"],
       "@redemeine/saga": ["../saga/src/index.ts"]

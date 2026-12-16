@@ -4,7 +4,6 @@
     "noEmit": true,
     "paths": {
       "@redemeine/projection-runtime-core": ["../projection-runtime-core/src/index.ts"],
-      "@redemeine/projection-router-core": ["../projection-router-core/src/index.ts"],
       "@redemeine/projection": ["../projection/src/index.ts"]
     }
   },

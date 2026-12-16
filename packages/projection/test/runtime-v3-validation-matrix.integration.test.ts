@@ -1,15 +1,8 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createProjectionRouter, type ProjectionDefinitionLike, type ProjectionRouterEnvelope } from '../../projection-router-core/src';
-import type { IProjectionStore } from '../../projection-runtime-core/src';
 import { InMemoryGreenfieldProjectionStore, InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
 import { createLiveMatrixFixture, createMongoRuntimeCoreStore } from '../../projection-runtime-store-mongodb/test/runtimeCoreStoreHarness';
-import {
-  createGreenfieldProjectionCommitCoordinator,
-  createProjectionWorkerCore,
-  type GreenfieldProjectionCommitCoordinatorOptions,
-  type ProjectionWorkerCommit,
-  type ProjectionWorkerDecision
-} from '../../projection-worker-core/src';
+import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitCoordinatorOptions } from '../../projection-worker-core/src';
 import { orderBinding, scope, turn } from '../../projection-worker-core/test/greenfieldFixture';
 import { createProjection } from '../src';
 
@@ -177,10 +170,6 @@ describe('RT3-13 unified authored fanout, replay and ordered commits', () => {
   });
 });
 
-type ProjectionState = {
-  events: string[];
-};
-
 const projectionName = 'rt3-13-matrix';
 
 const storeAdapters = [
@@ -230,21 +219,6 @@ function toEnvelope(sourceStream: string, sourceId: string, eventName: string, s
   };
 }
 
-function toCommit(
-  envelope: ProjectionRouterEnvelope,
-  routeDecision: Awaited<ReturnType<ReturnType<typeof createProjectionRouter>['route']>>
-): ProjectionWorkerCommit {
-  return {
-    definition: {
-      projectionName: envelope.projectionName
-    },
-    message: {
-      envelope,
-      routeDecision
-    }
-  };
-}
-
 function watermarkWrite(name: string, total: number, sequence: number) {
   const checkpoint = { sequence, timestamp: `2026-04-09T00:00:${String(sequence).padStart(2, '0')}.000Z` };
   return {
@@ -254,68 +228,19 @@ function watermarkWrite(name: string, total: number, sequence: number) {
   };
 }
 
-function appendWorker(store: IProjectionStore<ProjectionState>) {
-  return createProjectionWorkerCore({
-    stateLoader: async ({ targetId }) => store.load(targetId),
-    processor: async (context): Promise<ProjectionWorkerDecision> => {
-      const payload = context.commit.message.envelope.payload as { sequence?: number };
-      const sequence = payload.sequence ?? 0;
-      const { eventName, sourceStream } = context.commit.message.envelope;
+test('RT3-13 router merges stored links and reverse rules in lane order without duplicates', async () => {
+  const router = createProjectionRouter();
 
-      for (const target of context.commit.message.routeDecision.targets) {
-        const current = (await context.getProjectionState(target.targetId)) as ProjectionState | null;
-        const nextState: ProjectionState = {
-          events: [...(current?.events ?? []), sourceStream === 'invoice' ? eventName : `${eventName}:${sequence}`]
-        };
+  await router.route(routerDefinition, toEnvelope('customer', 'customer-1', 'linked', 1));
 
-        context.setProjectionState(target.targetId, nextState);
-        await store.save(target.targetId, nextState, {
-          sequence,
-          timestamp: `2026-04-09T00:00:${String(sequence).padStart(2, '0')}.000Z`
-        });
-      }
+  const update = toEnvelope('customer', 'customer-1', 'updated', 2);
+  const routed = await router.route(routerDefinition, update);
 
-      return { status: 'ack' };
-    }
-  });
-}
-
-describe('RT3-13 validation matrix: router + worker + stores', () => {
-  for (const { name, createStore } of storeAdapters) {
-    test(`router fanout (reverse + persisted links) with worker-core on ${name}`, async () => {
-      const store: IProjectionStore<ProjectionState> = createStore<ProjectionState>();
-      const router = createProjectionRouter();
-
-      await router.route(routerDefinition, toEnvelope('customer', 'customer-1', 'linked', 1));
-
-      const update = toEnvelope('customer', 'customer-1', 'updated', 2);
-      const routed = await router.route(routerDefinition, update);
-
-      expect(routed.targets).toEqual([
-        { targetId: 'doc-link', laneKey: `${projectionName}:doc-link` },
-        { targetId: 'doc-fanout-shared', laneKey: `${projectionName}:doc-fanout-shared` },
-        { targetId: 'doc-rule', laneKey: `${projectionName}:doc-rule` }
-      ]);
-
-      await appendWorker(store).push(toCommit(update, routed));
-
-      expect(await store.load('doc-link')).toEqual({ events: ['updated:2'] });
-      expect(await store.load('doc-fanout-shared')).toEqual({ events: ['updated:2'] });
-      expect(await store.load('doc-rule')).toEqual({ events: ['updated:2'] });
-    });
-
-    test(`worker-core persists same-lane order on ${name}`, async () => {
-      const store = createStore<ProjectionState>();
-      const router = createProjectionRouter();
-      const commits: ProjectionWorkerCommit[] = [];
-      for (const [index, event] of ['first', 'second', 'third'].entries()) {
-        const envelope = toEnvelope('invoice', 'doc-lane', event, index + 1);
-        commits.push(toCommit(envelope, await router.route(routerDefinition, envelope)));
-      }
-      await appendWorker(store).pushMany(commits);
-      expect(await store.load('doc-lane')).toEqual({ events: ['first', 'second', 'third'] });
-    });
-  }
+  expect(routed.targets).toEqual([
+    { targetId: 'doc-link', laneKey: `${projectionName}:doc-link` },
+    { targetId: 'doc-fanout-shared', laneKey: `${projectionName}:doc-fanout-shared` },
+    { targetId: 'doc-rule', laneKey: `${projectionName}:doc-rule` }
+  ]);
 });
 
 describe('RT3-13 validation matrix: watermark semantics', () => {

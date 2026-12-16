@@ -1671,51 +1671,6 @@ describe('source ordering and scheduling', () => {
     expect(events).toEqual(['start:AB', 'run:C', 'end:AB', 'run:B']);
   });
 
-  test('legacy worker also excludes overlapping multi-target turns', async () => {
-    const { createProjectionWorkerCore } = await import('../src');
-    const events: string[] = [];
-    let release!: () => void;
-    let started!: () => void;
-    const blocked = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const didStart = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const worker = createProjectionWorkerCore(async ({ commit: item }) => {
-      const event = item.message.envelope.eventName;
-      events.push(`start:${event}`);
-      if (event === 'AB') {
-        started();
-        await blocked;
-      }
-      events.push(`end:${event}`);
-      return { status: 'ack' };
-    });
-    const ab = {
-      definition: { projectionName: 'legacy' },
-      message: {
-        envelope: { projectionName: 'legacy', sourceStream: 'Order', sourceId: SOURCE_A, eventName: 'AB', payload: {} },
-        routeDecision: {
-          projectionName: 'legacy',
-          targets: [
-            { targetId: 'A', laneKey: 'legacy:A' },
-            { targetId: 'B', laneKey: 'legacy:B' }
-          ]
-        }
-      }
-    };
-    const b = structuredClone(ab);
-    b.message.envelope.eventName = 'B';
-    b.message.routeDecision.targets = [{ targetId: 'B', laneKey: 'legacy:B' }];
-    const runs = worker.pushMany([ab, b]);
-    await didStart;
-    expect(events).toEqual(['start:AB']);
-    release();
-    await runs;
-    expect(events).toEqual(['start:AB', 'end:AB', 'start:B', 'end:B']);
-  });
-
   test('returns retryable ambiguous outcomes and allows none to reexecute', async () => {
     const store = new MemoryCommitStore();
     const baseCommit = store.commitProjectionSourceCommit.bind(store);

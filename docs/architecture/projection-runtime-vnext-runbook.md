@@ -46,10 +46,8 @@ This runbook operationalizes the following B7Y contracts/tests and keeps guidanc
 - B7Y-05: hydration modes and `_projection.status` metadata contract
 - B7Y-06: shadow rebuild generation lifecycle and cutover/rollback contract
 - B7Y-07: store OCC semantics and deterministic failure taxonomy
-- B7Y-08: cache eviction + requeue on retryable failures; default TTL behavior
-- B7Y-09: `microBatch=all` global cross-document commit semantics
 - B7Y-10: conformance test coverage for B7Y-01..04
-- B7Y-11: conformance test coverage for B7Y-05..09
+- B7Y-11: conformance test coverage for B7Y-05..07
 - B7Y-12: this runbook + crash/chaos matrix publication
 
 ## Durable vs in-memory boundaries
@@ -63,8 +61,7 @@ The following boundaries are mandatory for incident triage and recovery:
 | Shard ownership/checkpoint | Lease owner token/epoch and shard checkpoint progress in durable store | Active lease heartbeats and local scheduling queues | Lease churn or process death is recovered by takeover from persisted lease/checkpoint |
 | Dedupe | Dedupe keys/retention markers in projection store | Hot dedupe cache/lookups | On restart, suppress reapplication for keys covered by retained durable markers |
 | Hydration/rebuild status | `_projection.status` metadata (`hydrating`, `ready`, `rebuilding`, `failed`) and generation references | In-progress hydration buffers and local rebuild executors | Status must remain externally observable across crashes and resumes |
-| OCC + cache policy | OCC preconditions and failure category (`conflict`/`transient`/`terminal`) persisted in write outcomes | Worker state cache entries and queue-local retry bookkeeping | Retryable failures evict affected cache and requeue; terminal failures do not loop |
-| Global micro-batch (`all`) | Atomic/bulk commit outcome and watermark progression | Batch assembly window and local grouping queue | Crash before commit may replay whole window; crash after commit must not double-apply |
+| OCC | OCC preconditions and failure category (`conflict`/`transient`/`terminal`) in write outcomes | Queue-local retry bookkeeping | Retry from fresh state only for known retryable outcomes; terminal failures do not loop |
 | Commit-native projection changes | Opt-in `projection_changes` records | Event-level patch planning during reduction | Receipts commit with the same document, link, and progress writes |
 
 ### Recording projection changes
@@ -157,13 +154,13 @@ For the v3 adapter playbooks below, capture evidence for the affected contracts:
 4. Resume normal scaling only after shard takeover behavior is deterministic.
 5. Validate with conformance evidence for shard lease/checkpoint scenarios (B7Y-03, B7Y-10).
 
-### Playbook D: OCC conflict/transient failures and cache correctness
+### Playbook D: OCC conflict/transient failures
 
 1. Partition failures by category (`conflict`, `transient`, `terminal`).
-2. Verify retryable categories trigger cache eviction and retryable nack/requeue.
+2. Verify retries use fresh state. Do not retry an unresolved write.
 3. Verify terminal categories do not spin in infinite retry loops.
-4. Confirm state converges after retries and no stale cache entries persist.
-5. Validate with worker + contract tests for OCC/cache semantics (B7Y-07, B7Y-08, B7Y-11).
+4. Confirm state converges after retries.
+5. Validate with store conformance tests for OCC semantics (B7Y-07, B7Y-11).
 
 ### Playbook E: Hydration/rebuild interrupted near cutover
 
@@ -172,14 +169,6 @@ For the v3 adapter playbooks below, capture evidence for the affected contracts:
 3. Resume rebuild/hydration; do not force cutover without readiness criteria.
 4. If cutover failed, execute rollback-safe switch path and preserve evidence.
 5. Confirm status transitions remain valid (`hydrating` -> `ready` -> `rebuilding`/`failed`) and test-matched (B7Y-05, B7Y-06, B7Y-11).
-
-### Playbook F: Global micro-batch (`all`) interruption
-
-1. Determine if interruption happened pre-commit or post-commit.
-2. Pre-commit: allow replay of full batch window.
-3. Post-commit: verify atomic result + watermark and dedupe prevent double apply.
-4. Validate that behavior is projection-global (not lane-local) for all-mode operations.
-5. Reconfirm with runtime-v3 matrix integration tests if behavior diverges (B7Y-09, B7Y-11).
 
 ## Rollback and recovery expectations
 
@@ -219,9 +208,9 @@ Run these focused suites to validate cross-package integration behavior before f
 | Matrix area | Command | Expected evidence |
 |---|---|---|
 | Router fanout (reverse + persisted links) | `pnpm --dir packages/projection-router-core run test` | Router tests pass for reverse rules + persisted link union, relink remove+add, and warn-and-skip semantics |
-| Lane ordering + batching modes | `pnpm --dir packages/projection-worker-core run test` | Worker-core tests pass for per-lane ordering, cross-lane parallelism, and micro-batching modes (`none`/`single`/`all`) |
+| Lane ordering | `pnpm --dir packages/projection-worker-core run test` | Overlapping target lanes serialize while independent lanes can proceed |
 | Watermark semantics | `pnpm --dir packages/projection-runtime-store-inmemory run test` and `pnpm --dir packages/projection-runtime-store-mongodb run test` | Conformance tests pass for `commitAtomicMany`, `highestWatermark`, `byLaneWatermark`, and rejection semantics |
-| Cross-package router+worker+store integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` | Matrix integration suite passes for router fanout + worker-core execution against both in-memory and mongodb-backed stores |
+| Cross-package integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` and `pnpm run test:projection-mongo-real` | Authored fanout, replay and ordered commits in memory and on live MongoDB; separate router link union and store watermark checks |
 | Hosted replay and restart | `pnpm exec jest --runInBand greenfieldRestart` and `pnpm run test:projection-greenfield` | In-memory retry and replay across coordinator restarts; separate Rabbit/Mongo delivery and recovery checks. Progress is target-local, not a polling cutover checkpoint. |
 
 ## Worker-lite limitations (intentional, non-blocking)
