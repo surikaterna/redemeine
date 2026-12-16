@@ -82,18 +82,31 @@ function checkStandalone(tsc, projectionTarball) {
   );
 }
 
+const retiredRuntimeTypes = [
+  'ProjectionIngress',
+  'ProjectionIngressAckBarrierStage',
+  'ProjectionIngressReceivedLifecycleStep',
+  'ProjectionIngressPublishedDurableLifecycleStep',
+  'ProjectionIngressAckableLifecycleStep',
+  'ProjectionIngressNackLifecycleStep',
+  'ProjectionIngressAckLifecycle',
+  'ProjectionIngressNackLifecycle',
+  'ProjectionIngressNackCause',
+  'ProjectionIngressAckDecision',
+  'ProjectionIngressNackDecision',
+  'ProjectionIngressDecision',
+  'ProjectionIngressResultItem',
+  'ProjectionIngressPushResult',
+  'ProjectionIngressPushManyResult',
+  'ProjectionCatchupPollingAdapter'
+];
+
 try {
   const projectionDirectory = join(repoRoot, 'packages/projection');
   const runtimeDirectory = join(repoRoot, 'packages/projection-runtime-core');
   pack(projectionDirectory);
   pack(runtimeDirectory);
-  for (const name of [
-    'projection-router-core',
-    'projection-worker-core',
-    'projection-runtime-store-inmemory',
-    'projection-runtime-store-mongodb',
-    'projection-transport'
-  ]) {
+  for (const name of ['projection-worker-core', 'projection-runtime-store-inmemory', 'projection-runtime-store-mongodb', 'projection-transport']) {
     pack(join(repoRoot, 'packages', name));
   }
 
@@ -147,6 +160,11 @@ import {
 } from '@redemeine/projection';
 import {
   projectionUuidToBase64Url22,
+  type ProjectionIngressEnvelope,
+  type ProjectionIngressPriority,
+  type IEventSubscription,
+  type EventStoreCatchUpReader,
+  EventStoreCatchUpSubscription,
   type ProjectionGreenfieldCommitStore,
   validateProjectionQueueRegistryManifest,
   type ProjectionNoCommitProgress,
@@ -157,6 +175,7 @@ import {
   type ProjectionSourceCommit,
   type ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
+${retiredRuntimeTypes.map((name) => `// @ts-expect-error Retired runtime type\nimport type { ${name} } from '@redemeine/projection-runtime-core';`).join('\n')}
 import {
   createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome,
   type ProjectionCommitCoordinatorOutcome, type ProjectionDefinitionCommitOutcome

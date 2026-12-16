@@ -1,20 +1,9 @@
 import { describe, expect, test } from '@jest/globals';
-import {
-  evaluateCutoverReadiness,
-  transitionToCutover,
-  transitionToRollback
-} from '../src';
+import { evaluateCutoverReadiness, transitionToCutover, transitionToRollback } from '../src';
 import type {
   Checkpoint,
   ProjectionEnvelopeValidationCandidate,
   ProjectionEnvelopeValidationResult,
-  ProjectionIngress,
-  ProjectionIngressAckDecision,
-  ProjectionIngressDecision,
-  ProjectionIngressEnvelope,
-  ProjectionIngressNackDecision,
-  ProjectionIngressPushManyResult,
-  ProjectionIngressPushResult,
   ProjectionPoisonClassificationModel,
   ProjectionPoisonClassifier,
   ProjectionEnvelopeValidator,
@@ -53,44 +42,6 @@ import {
   encodeProjectionDedupeKey,
   evaluateProjectionDedupeRetention
 } from '../src';
-
-function createAckDecision(): ProjectionIngressAckDecision {
-  return {
-    status: 'ack',
-    lifecycle: [
-      { stage: 'received' },
-      { stage: 'published_durable' },
-      { stage: 'ackable' }
-    ]
-  };
-}
-
-function createNackDecision(
-  cause: ProjectionIngressNackDecision['cause'],
-  retryable: boolean,
-  reason: string
-): ProjectionIngressNackDecision {
-  return {
-    status: 'nack',
-    retryable,
-    reason,
-    cause,
-    lifecycle: cause === 'timeout'
-      ? [
-        { stage: 'received' },
-        { stage: 'nack', cause }
-      ]
-      : [
-        { stage: 'received' },
-        { stage: 'published_durable' },
-        { stage: 'nack', cause }
-      ]
-  };
-}
-
-function isAck(decision: ProjectionIngressDecision): boolean {
-  return decision.status === 'ack';
-}
 
 function ownerKey(owner: ProjectionShardOwnerIdentity): string {
   return `${owner.workerId}:${owner.workerEpoch ?? ''}`;
@@ -133,11 +84,7 @@ function createInMemoryLeaseContract(initialState: ProjectionShardCheckpointLeas
         return { status: 'rejected', state, reason: 'not-expired' };
       }
 
-      if (
-        typeof request.expectedPreviousLeaseVersion === 'number'
-        && activeLease
-        && request.expectedPreviousLeaseVersion !== activeLease.leaseVersion
-      ) {
+      if (typeof request.expectedPreviousLeaseVersion === 'number' && activeLease && request.expectedPreviousLeaseVersion !== activeLease.leaseVersion) {
         return { status: 'rejected', state, reason: 'stale-observation' };
       }
 
@@ -177,9 +124,7 @@ function createInMemoryLeaseContract(initialState: ProjectionShardCheckpointLeas
 
       state = {
         ...state,
-        timeline: state.timeline
-          ? { ...state.timeline, renewBy: request.at }
-          : undefined,
+        timeline: state.timeline ? { ...state.timeline, renewBy: request.at } : undefined,
         updatedAt: request.at
       };
 
@@ -220,111 +165,6 @@ function createInMemoryLeaseContract(initialState: ProjectionShardCheckpointLeas
 }
 
 describe('projection-runtime-core contract types', () => {
-  test('push and pushMany contracts return per-item decisions', async () => {
-    const ingress: ProjectionIngress = {
-      async push(envelope: ProjectionIngressEnvelope): Promise<ProjectionIngressPushResult> {
-        return {
-          item: {
-            messageId: envelope.metadata.messageId,
-            decision: createAckDecision()
-          }
-        };
-      },
-      async pushMany(envelopes: readonly ProjectionIngressEnvelope[]): Promise<ProjectionIngressPushManyResult> {
-        return {
-          items: envelopes.map((envelope) => ({
-            messageId: envelope.metadata.messageId,
-            decision: envelope.metadata.retryCount > 1
-              ? createNackDecision('timeout', true, 'publish-confirm-timeout')
-              : envelope.metadata.retryCount > 0
-                ? createNackDecision('failure', true, 'retry-once')
-                : createAckDecision()
-          }))
-        };
-      }
-    };
-
-    const envelope: ProjectionIngressEnvelope = {
-      event: {
-        aggregateType: 'invoice',
-        aggregateId: 'invoice-1',
-        type: 'created',
-        payload: { amount: 42 },
-        sequence: 10,
-        timestamp: '2026-04-09T18:00:00.000Z'
-      },
-      metadata: {
-        messageId: 'msg-1',
-        priority: 'high',
-        retryCount: 0,
-        resume: { token: 'r-1' }
-      }
-    };
-
-    const single = await ingress.push(envelope);
-    expect(single.item.messageId).toBe('msg-1');
-    expect(isAck(single.item.decision)).toBe(true);
-    if (single.item.decision.status === 'ack') {
-      expect(single.item.decision.lifecycle).toEqual([
-        { stage: 'received' },
-        { stage: 'published_durable' },
-        { stage: 'ackable' }
-      ]);
-    }
-
-    const many = await ingress.pushMany([
-      envelope,
-      {
-        ...envelope,
-        metadata: {
-          ...envelope.metadata,
-          messageId: 'msg-2',
-          retryCount: 1
-        }
-      },
-      {
-        ...envelope,
-        metadata: {
-          ...envelope.metadata,
-          messageId: 'msg-3',
-          retryCount: 2
-        }
-      }
-    ]);
-
-    expect(many.items).toHaveLength(3);
-    expect(many.items[0].decision.status).toBe('ack');
-    expect(many.items[1].decision).toEqual({
-      status: 'nack',
-      retryable: true,
-      reason: 'retry-once',
-      cause: 'failure',
-      lifecycle: [
-        { stage: 'received' },
-        { stage: 'published_durable' },
-        { stage: 'nack', cause: 'failure' }
-      ]
-    });
-    expect(many.items[2].decision).toEqual({
-      status: 'nack',
-      retryable: true,
-      reason: 'publish-confirm-timeout',
-      cause: 'timeout',
-      lifecycle: [
-        { stage: 'received' },
-        { stage: 'nack', cause: 'timeout' }
-      ]
-    });
-
-    if (many.items[0].decision.status === 'ack') {
-      expect(many.items[0].decision.lifecycle).toEqual([
-        { stage: 'received' },
-        { stage: 'published_durable' },
-        { stage: 'ackable' }
-      ]);
-    }
-  });
-
   test('router fanout and atomicMany contracts include locked fields', () => {
     const fanout: ProjectionRouterFanoutEnvelope = {
       routingKey: {
@@ -502,15 +342,17 @@ describe('projection-runtime-core contract types', () => {
             }
           ],
           dedupe: {
-            upserts: [{
-              key: encodeProjectionDedupeKey({
-                projectionName: 'invoice-summary',
-                aggregateType: 'invoice',
-                aggregateId: '1',
-                sequence: 21
-              }),
-              checkpoint: { sequence: 21 }
-            }]
+            upserts: [
+              {
+                key: encodeProjectionDedupeKey({
+                  projectionName: 'invoice-summary',
+                  aggregateType: 'invoice',
+                  aggregateId: '1',
+                  sequence: 21
+                }),
+                checkpoint: { sequence: 21 }
+              }
+            ]
           }
         }
       ]
@@ -774,7 +616,6 @@ describe('projection-runtime-core contract types', () => {
       now
     });
     expect(atTtl).toBe('eligible_for_cleanup');
-
   });
 
   test('hydration mode/status contracts and _projection metadata stay minimal', () => {
@@ -841,12 +682,7 @@ describe('projection-runtime-core contract types', () => {
       }
     ];
 
-    expect(lifecycle.map((entry) => entry.status)).toEqual([
-      'hydrating',
-      'ready',
-      'rebuilding',
-      'failed'
-    ]);
+    expect(lifecycle.map((entry) => entry.status)).toEqual(['hydrating', 'ready', 'rebuilding', 'failed']);
     expect(lifecycle.every((entry) => !Object.prototype.hasOwnProperty.call(entry, 'projectionName'))).toBe(true);
   });
 
@@ -972,17 +808,21 @@ describe('projection-runtime-core contract types', () => {
       writesQuiesced: true
     } as const;
 
-    expect(transitionToCutover({
-      state: failedState,
-      checkpoint: { sequence: 11 },
-      readiness
-    })).toEqual(failedState);
+    expect(
+      transitionToCutover({
+        state: failedState,
+        checkpoint: { sequence: 11 },
+        readiness
+      })
+    ).toEqual(failedState);
 
-    expect(transitionToCutover({
-      state: rebuildingState,
-      checkpoint: { sequence: 11 },
-      readiness
-    })).toEqual(rebuildingState);
+    expect(
+      transitionToCutover({
+        state: rebuildingState,
+        checkpoint: { sequence: 11 },
+        readiness
+      })
+    ).toEqual(rebuildingState);
   });
 
   test('store failure taxonomy keeps deterministic retryability', () => {
@@ -1012,9 +852,7 @@ describe('projection-runtime-core contract types', () => {
     expect(terminal.retryable).toBe(false);
 
     const failures: ProjectionStoreWriteFailure[] = [conflict, transient, terminal];
-    const retryabilityByCategory = Object.fromEntries(
-      failures.map((failure) => [failure.category, failure.retryable])
-    );
+    const retryabilityByCategory = Object.fromEntries(failures.map((failure) => [failure.category, failure.retryable]));
 
     expect(retryabilityByCategory).toEqual({
       conflict: true,
