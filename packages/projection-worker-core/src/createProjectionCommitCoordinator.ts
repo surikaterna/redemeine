@@ -15,9 +15,9 @@ import type {
   ProjectionCommitCoordinator,
   ProjectionCommitCoordinatorInput,
   ProjectionCommitCoordinatorOutcome,
-  ProjectionCommitRegistryInput,
   ProjectionDefinitionCommitResult
 } from './commitCoordinatorContracts';
+import type { ProjectionCommitRegistryInput } from './commitRegistrationContracts';
 import { executeProjectionDefinition } from './projectionDefinitionExecutor';
 import { createProjectionLaneScheduler, type ProjectionLaneScheduler } from './targetLaneScheduler';
 import { resolveCoordinatorStores } from './commitCoordinatorStores';

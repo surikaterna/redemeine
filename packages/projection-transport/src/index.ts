@@ -24,11 +24,9 @@ export {
   type ProjectionRabbitChannel,
   type ProjectionRabbitRetryReceipt,
   ProjectionRabbitWorker,
-  type ProjectionRabbitWorkerOptions,
-  type RabbitDelivery,
-  type RabbitSettlementEvent,
-  type RabbitSettlementKind
+  type ProjectionRabbitWorkerOptions
 } from './rabbitWorker';
+export type { RabbitDelivery, RabbitSettlementEvent, RabbitSettlementKind } from './rabbitContracts';
 export {
   type LeanProjectionDispatch,
   type LeanProjectionDispatchOutcome,

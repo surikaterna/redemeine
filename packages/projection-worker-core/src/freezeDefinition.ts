@@ -1,5 +1,5 @@
 import type { JoinStreamDefinition } from '@redemeine/projection';
-import type { ProjectionCommitDefinitionInput } from './commitCoordinatorContracts';
+import type { ProjectionCommitDefinitionInput } from './commitRegistrationContracts';
 import { snapshotCallbacks } from './snapshotCallbacks';
 
 export function freezeDefinition<TState>(definition: ProjectionCommitDefinitionInput<TState>): ProjectionCommitDefinitionInput<TState> {

@@ -1,6 +1,6 @@
 import { TextDecoder } from 'node:util';
 import type { LeanProjectionRabbitWorkerOptions } from './leanRabbitContracts';
-import type { RabbitDelivery } from './rabbitWorker';
+import type { RabbitDelivery } from './rabbitContracts';
 import { type DecodeTapewormCommitResult, decodeOwnedTapewormProjectionCommit } from './tapewormDecoder';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });

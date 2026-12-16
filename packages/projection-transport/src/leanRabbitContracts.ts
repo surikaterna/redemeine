@@ -1,5 +1,5 @@
 import type { ProjectionCompleteCommitRangeReader, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
-import type { ProjectionRabbitChannel, RabbitDelivery, RabbitSettlementEvent } from './rabbitWorker';
+import type { RabbitChannelCore, RabbitDelivery, RabbitSettlementEvent } from './rabbitContracts';
 
 /** Structural seam with the lean coordinator. Only completed authorizes ACK. */
 export type LeanProjectionDispatchOutcome =
@@ -12,7 +12,7 @@ export interface LeanProjectionDispatch {
 }
 
 /** The worker owns this dedicated channel; close it (not cancel) to requeue unadmitted deliveries. */
-export interface LeanProjectionRabbitChannel extends Omit<ProjectionRabbitChannel, 'checkQueue' | 'cancel' | 'assertQueue' | 'consume'> {
+export interface LeanProjectionRabbitChannel extends RabbitChannelCore {
   assertQueue(
     queue: string,
     options: {
