@@ -1,16 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
-import {
-  createProjectionWorkerCore,
-  type ProjectionWorkerCommit,
-  type ProjectionWorkerDecision,
-  type ProjectionWorkerProcessingContext
-} from '../src';
+import { createProjectionWorkerCore, type ProjectionWorkerCommit, type ProjectionWorkerDecision, type ProjectionWorkerProcessingContext } from '../src';
 
-function createCommit(
-  eventName: string,
-  targetId: string,
-  metadata?: ProjectionWorkerCommit['metadata']
-): ProjectionWorkerCommit {
+function createCommit(eventName: string, targetId: string, metadata?: ProjectionWorkerCommit['metadata']): ProjectionWorkerCommit {
   return {
     definition: {
       projectionName: 'invoice-summary'
@@ -65,14 +56,9 @@ describe('projection-worker-core', () => {
       failed: { status: 'nack', retryable: true, reason: 'transient-store-failure' }
     };
 
-    const worker = createProjectionWorkerCore((context) =>
-      decisionsByEvent[context.commit.message.envelope.eventName]
-    );
+    const worker = createProjectionWorkerCore((context) => decisionsByEvent[context.commit.message.envelope.eventName]);
 
-    const many = await worker.pushMany([
-      createCommit('created', 'invoice-1'),
-      createCommit('failed', 'invoice-1')
-    ]);
+    const many = await worker.pushMany([createCommit('created', 'invoice-1'), createCommit('failed', 'invoice-1')]);
 
     expect(many.items).toHaveLength(2);
     expect(many.items[0]?.decision).toEqual({ status: 'ack' });
@@ -122,21 +108,10 @@ describe('projection-worker-core', () => {
       return { status: 'ack' };
     });
 
-    const many = await worker.pushMany([
-      createCommit('first', 'invoice-1'),
-      createCommit('second', 'invoice-1'),
-      createCommit('third', 'invoice-1')
-    ]);
+    const many = await worker.pushMany([createCommit('first', 'invoice-1'), createCommit('second', 'invoice-1'), createCommit('third', 'invoice-1')]);
 
     expect(many.items).toHaveLength(3);
-    expect(events).toEqual([
-      'start:first',
-      'end:first',
-      'start:second',
-      'end:second',
-      'start:third',
-      'end:third'
-    ]);
+    expect(events).toEqual(['start:first', 'end:first', 'start:second', 'end:second', 'start:third', 'end:third']);
   });
 
   test('preserves parallelism across distinct lanes', async () => {
@@ -149,10 +124,7 @@ describe('projection-worker-core', () => {
       return { status: 'ack' };
     });
 
-    const many = await worker.pushMany([
-      createCommit('created', 'invoice-1'),
-      createCommit('created', 'invoice-2')
-    ]);
+    const many = await worker.pushMany([createCommit('created', 'invoice-1'), createCommit('created', 'invoice-2')]);
 
     expect(many.items).toHaveLength(2);
     expect(events.filter((entry) => entry.startsWith('start:'))).toHaveLength(2);
@@ -178,13 +150,10 @@ describe('projection-worker-core', () => {
       getProjectionConfig: () => ({ microBatching: 'single' })
     });
 
-    const many = await worker.pushMany([
-      createCommit('a', 'invoice-1'),
-      createCommit('b', 'invoice-1')
-    ]);
+    const many = await worker.pushMany([createCommit('a', 'invoice-1'), createCommit('b', 'invoice-1'), createCommit('c', 'invoice-1')]);
 
-    expect(many.items).toHaveLength(2);
-    expect(batchSizes).toEqual([1, 1]);
+    expect(many.items).toHaveLength(3);
+    expect(batchSizes).toEqual([1, 1, 1]);
   });
 
   test('micro-batching mode all batches globally across documents', async () => {
@@ -197,19 +166,13 @@ describe('projection-worker-core', () => {
       batchProcessor: (context) => {
         batchSizes.push(context.commits.length);
         batchEventNames.push(context.commits.map((commit) => commit.message.envelope.eventName));
-        batchTargetIds.push(
-          context.commits.map((commit) => commit.message.routeDecision.targets[0]?.targetId ?? 'missing-target')
-        );
+        batchTargetIds.push(context.commits.map((commit) => commit.message.routeDecision.targets[0]?.targetId ?? 'missing-target'));
         return context.commits.map(() => ({ status: 'ack' as const }));
       },
       getProjectionConfig: () => ({ microBatching: 'all' })
     });
 
-    const many = await worker.pushMany([
-      createCommit('a', 'invoice-1'),
-      createCommit('b', 'invoice-2'),
-      createCommit('c', 'invoice-1')
-    ]);
+    const many = await worker.pushMany([createCommit('a', 'invoice-1'), createCommit('b', 'invoice-2'), createCommit('c', 'invoice-1')]);
 
     expect(many.items).toHaveLength(3);
     expect(batchSizes).toEqual([3]);
@@ -285,13 +248,7 @@ describe('projection-worker-core', () => {
     await worker.push(createCommit('e', 'invoice-3'));
     await worker.push(createCommit('f', 'invoice-1'));
 
-    expect(loads).toEqual([
-      'invoice-1',
-      'invoice-1',
-      'invoice-2',
-      'invoice-3',
-      'invoice-1'
-    ]);
+    expect(loads).toEqual(['invoice-1', 'invoice-1', 'invoice-2', 'invoice-3', 'invoice-1']);
   });
 
   test('state cache default TTL is 10 minutes when ttlMs is unset', async () => {
@@ -446,15 +403,9 @@ describe('projection-worker-core', () => {
       }
     });
 
-    const many = await worker.pushMany([
-      createCommit('a', 'invoice-1'),
-      createCommit('b', 'invoice-2')
-    ]);
+    const many = await worker.pushMany([createCommit('a', 'invoice-1'), createCommit('b', 'invoice-2')]);
 
-    const after = await worker.pushMany([
-      createCommit('after-a', 'invoice-1'),
-      createCommit('after-b', 'invoice-2')
-    ]);
+    const after = await worker.pushMany([createCommit('after-a', 'invoice-1'), createCommit('after-b', 'invoice-2')]);
 
     expect(many.items).toHaveLength(2);
     expect(many.items[0]?.decision).toEqual({
