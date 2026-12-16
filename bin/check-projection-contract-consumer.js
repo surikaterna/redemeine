@@ -424,13 +424,14 @@ if (!issues.includes('definitions[0].sourceSelectors[0].normalized')
   checkTypes(tsc, 'join-initializer.cts', 'index.d.cts');
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd: temporaryDirectory });
   run(process.execPath, [join(temporaryDirectory, 'join-initializer.cjs')]);
-  const joinedStore = 'projection-joined-store-consumer.mts';
-  copyFileSync(join(repoRoot, 'bin/fixtures', joinedStore), join(temporaryDirectory, joinedStore));
-  checkTypes(tsc, joinedStore, 'index.d.ts');
-  const authored = 'projection-authored-consumer.mts';
-  copyFileSync(join(repoRoot, 'bin/fixtures', authored), join(temporaryDirectory, authored));
-  checkTypes(tsc, authored, 'index.d.ts');
-  run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false', '--outDir', 'compiled'], { cwd: temporaryDirectory });
+  const indexed = 'projection-indexed-store-consumer.mts';
+  copyFileSync(join(repoRoot, 'bin/fixtures', indexed), join(temporaryDirectory, indexed));
+  checkTypes(tsc, indexed, 'index.d.ts');
+  for (const fixture of ['projection-joined-store-consumer.mts', 'projection-authored-consumer.mts']) {
+    copyFileSync(join(repoRoot, 'bin/fixtures', fixture), join(temporaryDirectory, fixture));
+    checkTypes(tsc, fixture, 'index.d.ts');
+    run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false', '--outDir', 'compiled'], { cwd: temporaryDirectory });
+  }
   run(
     process.execPath,
     [
@@ -440,30 +441,37 @@ if (!issues.includes('definitions[0].sourceSelectors[0].normalized')
 import assert from 'node:assert/strict';
 import { createInMemoryJoinedSourceCommitStore } from '@redemeine/projection-runtime-store-inmemory';
 import { MongoClient } from 'mongodb';
-import { createMongoJoinedSourceCommitStore, MongoGreenfieldProjectionStore, MongoProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
+import { createMongoJoinedSourceCommitStore, MongoProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
 import * as transport from '@redemeine/projection-transport';
 import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
 import { verifyAuthoredDispatch } from './compiled/projection-authored-consumer.mjs';
+import { verifyJoinedStores } from './compiled/projection-joined-store-consumer.mjs';
 await verifyAuthoredDispatch();
-const scope = { projectionName: 'boards', projectionGeneration: 'v1' };
-const { store: memory } = createInMemoryJoinedSourceCommitStore(scope);
-const client = new MongoClient('mongodb://127.0.0.1:1');
-const db = client.db('packed_joined');
-const obsolete = { collection: db.collection('views'), joinMembershipCollection: db.collection('members'),
-  linkCollection: db.collection('scalar'), dedupeCollection: db.collection('progress'), mongoClient: client };
-assert.throws(() => new MongoProjectionStore(obsolete), /createMongoJoinedSourceCommitStore/);
-const { store: mongo } = createMongoJoinedSourceCommitStore({ scope, ...obsolete });
-for (const store of [memory, mongo]) {
-  for (const method of ['save', 'delete', 'commitAtomic', 'commitAtomicMany', 'getCheckpoint', 'getDedupeCheckpoint',
-    'initializeProjectionSourceCommitStore', 'options', 'collection', 'mongoClient', 'session', 'resolveTarget']) {
-    assert(!(method in store), method);
-  }
-}
-assert(!('joinedMembershipSeedRow' in transport));
-const greenfield = new MongoGreenfieldProjectionStore({ client, database: 'packed_greenfield', projections: [] });
-await greenfield.close();
 assert.equal(typeof openGreenfieldProjectionService, 'function');
-await client.close();
+const client = new MongoClient('mongodb://127.0.0.1:1');
+try {
+  await verifyJoinedStores(client);
+  verifyIndexedStores(client);
+} finally {
+  await client.close();
+}
+
+function verifyIndexedStores(client) {
+  const scope = { projectionName: 'boards', projectionGeneration: 'v1' };
+  const { store: memory } = createInMemoryJoinedSourceCommitStore(scope);
+  const db = client.db('packed_joined');
+  const obsolete = { collection: db.collection('views'), joinMembershipCollection: db.collection('members'),
+    linkCollection: db.collection('scalar'), dedupeCollection: db.collection('progress'), mongoClient: client };
+  assert.throws(() => new MongoProjectionStore(obsolete), /createMongoJoinedSourceCommitStore/);
+  const { store: mongo } = createMongoJoinedSourceCommitStore({ scope, ...obsolete });
+  for (const store of [memory, mongo]) {
+    for (const method of ['save', 'delete', 'commitAtomic', 'commitAtomicMany', 'getCheckpoint', 'getDedupeCheckpoint',
+      'initializeProjectionSourceCommitStore', 'options', 'collection', 'mongoClient', 'session', 'resolveTarget']) {
+      assert(!(method in store), method);
+    }
+  }
+  assert(!('joinedMembershipSeedRow' in transport));
+}
 `
     ],
     { cwd: temporaryDirectory }
