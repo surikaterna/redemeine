@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll } from '@jest/globals';
 import { MongoClient } from 'mongodb';
+import { fixture } from '../integration/greenfield/fixture';
 import { MongoProjectionStore, type ProjectionDedupeRecord, type ProjectionDocumentRecord, type ProjectionLinkRecord } from '../src';
 import { createFakeMongoClient, createProjectionDedupeCollection, createProjectionDocumentCollection, createProjectionLinkCollection } from './mocks';
 
@@ -26,4 +27,9 @@ export function createMongoRuntimeCoreStore<TState>() {
     mongoClient: client ?? createFakeMongoClient()
   });
   return { store };
+}
+
+export function createLiveMatrixFixture() {
+  if (!client || !db) throw new Error('REDEMEINE_MATRIX_MONGO_URI required');
+  return fixture(client, db, 'own_record', false, false);
 }
