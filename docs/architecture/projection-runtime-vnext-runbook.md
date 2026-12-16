@@ -1,6 +1,6 @@
 # Projection Runtime v3: Operational Runbook and Release Gates
 
-This runbook is the operational source of truth for Projection Runtime v3 rollout, verification, and incident response.
+For hosted Rabbit/Mongo, follow the [single-owner ADR](projection-runtime-simplicity.md) and [hosted recovery procedure](#hosted-recovery-and-incident-evidence). The v3 adapter controls below preserve historical qualification and incident guidance, not requirements to restore retired capabilities.
 
 Related references:
 
@@ -35,7 +35,7 @@ Automatic EventStore polling and handoff to live MQ have been retired. `EventSto
 - **Hosted replay:** Recompute recipients and check progress for each target and source within its projection generation, whether stored inline or separately. Covered targets skip the commit, but a newly eligible uncovered recipient can apply it. No delivery-wide marker or history receipt suppresses the entire replay.
 - **Indexed and v3 adapter controls:** Use the configured store's atomic write and dedupe contracts. The B7Y controls below apply to adapters implementing them, not to the hosted owner's recovery protocol. Indexed recording and receipt rules do not apply to hosted history.
 
-## B7Y contract map (implemented + verified)
+## B7Y contract map (historical adapter evidence)
 
 This runbook operationalizes the following B7Y contracts/tests and keeps guidance transport-agnostic (no broker-specific implementation details):
 
@@ -114,6 +114,8 @@ Fresh recorded turns use a unique conditional receipt insert rather than a recei
 
 Follow the [owner lifecycle and proof procedure](greenfield-projection-service.md#owner-lifecycle-and-proof) and [explicit recovery contract](greenfield-projection-contract.md#rabbit-failure-and-explicit-recovery). Record the owner and pause reason, source and commit identity, affected definition and targets, durable progress, write outcome and Rabbit settlement or dead-letter evidence.
 
+**Hosted poison handling is fixed.** Malformed, over-`maxMessageBytes` or wrong-partition input never reaches the engine. Attempt one individual non-requeue NACK and check the configured DLX route. A terminal failure on a **valid** commit pauses processing before the same NACK attempt; preserve the notification for recovery. Retry exhaustion and unresolved mutations pause without settlement. If settlement throws, record uncertainty and never settle that delivery again.
+
 1. **Uncertain mutation:** Stop admission. Do not ACK, restart, replay or release ownership while the original operation could still publish or its effect is unknown. Preserve the session and follow the [unknown outcome procedure](greenfield-projection-service.md#unknown-outcome-or-lost-identity). Broker redelivery and marker reads are not proof. Stay offline if proof is unavailable.
 2. **Safe retry:** Once the outcome is definitive and retry is permitted, start at the first definition with fresh snapshots. Do not undo earlier commits or let later deliveries overtake the failed one. Record which targets applied or skipped the replay.
 3. **Known gap or terminal processing failure:** Keep admission paused. Investigate the cause and establish the source and missing interval independently of target markers. Use `recover` to drain and validate the bounded complete interval before offline application. Recovery does not ACK notifications. A failed interval leaves the owner paused. Never lower markers to repair an overtaken gap; if continuity cannot be proven, rebuild a fresh generation from ordered complete history.
@@ -139,6 +141,8 @@ For the v3 adapter playbooks below, capture evidence for the affected contracts:
 5. Confirm ack/nack decisions remain consistent with barrier contract (B7Y-01, B7Y-04).
 
 ### Playbook B: Poison/invalid payload spike
+
+The class-based policy below is historical adapter guidance only. For hosted deliveries use [fixed rejection and recovery](#hosted-recovery-and-incident-evidence).
 
 1. Sample recent nack decisions and classify by poison class.
 2. Verify policy action for each class (retry/dead-letter/drop) is deterministic.

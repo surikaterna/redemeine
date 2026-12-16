@@ -16,7 +16,7 @@ For each failure mode:
 3. execute playbook,
 4. confirm the referenced conformance/integration tests stay green.
 
-The B7Y rows apply to adapters implementing those contracts. They do not describe an automatic polling handoff. Shadow generation cutover remains a separate control.
+The B7Y rows preserve historical evidence for adapters implementing those contracts. They do not describe an automatic polling handoff. Shadow generation cutover remains a separate control. The class-based poison policy below does not apply to the [hosted owner](projection-runtime-simplicity.md): invalid input is rejected before dispatch, while terminal failure on a valid commit pauses admission for recovery.
 
 For hosted Rabbit/Mongo incidents use [hosted recovery and incident evidence](projection-runtime-vnext-runbook.md#hosted-recovery-and-incident-evidence). Keep admission closed for unresolved writes. On safe replay, current recipients with covered target-local progress skip; uncovered recipients may apply. An empty recipient set is valid, but a saved membership with no corresponding view is terminal, not an indexed router warning.
 
