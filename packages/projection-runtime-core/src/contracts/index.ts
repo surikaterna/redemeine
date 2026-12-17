@@ -20,23 +20,6 @@ export type {
   ProjectionPoisonClassifier
 } from './poison';
 export type {
-  ProjectionIngress,
-  ProjectionIngressAckBarrierStage,
-  ProjectionIngressReceivedLifecycleStep,
-  ProjectionIngressPublishedDurableLifecycleStep,
-  ProjectionIngressAckableLifecycleStep,
-  ProjectionIngressNackLifecycleStep,
-  ProjectionIngressAckLifecycle,
-  ProjectionIngressNackLifecycle,
-  ProjectionIngressNackCause,
-  ProjectionIngressAckDecision,
-  ProjectionIngressNackDecision,
-  ProjectionIngressDecision,
-  ProjectionIngressResultItem,
-  ProjectionIngressPushResult,
-  ProjectionIngressPushManyResult
-} from './ingress';
-export type {
   ProjectionDedupeKeyVersion,
   ProjectionDedupeKeyEncoded,
   ProjectionDedupeKey,
@@ -77,7 +60,6 @@ export type {
   ProjectionRouterFanoutEnvelope,
   ProjectionRouterDecision
 } from './router';
-export type { ProjectionCatchupPollingAdapter } from './catchup';
 export type {
   ProjectionShardLeaseTransitionReason,
   ProjectionShardOwnerIdentity,
@@ -160,7 +142,10 @@ export type {
   ProjectionCompleteCommitRangeValidation
 } from './sourceOrder';
 export {
-  isCompleteCommitRangeCapability, matchesProjectionChangeRecordingScope, ProjectionChangeRecordingPolicyMismatchError, validateCompleteCommitRange
+  isCompleteCommitRangeCapability,
+  matchesProjectionChangeRecordingScope,
+  ProjectionChangeRecordingPolicyMismatchError,
+  validateCompleteCommitRange
 } from './sourceOrder';
 export type {
   ProjectionSha256Digest,
@@ -208,19 +193,33 @@ export type {
   ProjectionChangesSourceIdentity
 } from './projectionChanges';
 export {
-  buildProjectionChangesReceipt, matchProjectionChangesReceipt, MISSING_PROJECTION_CHANGES_HISTORY,
-  projectionChangesHistoryFailure, projectionChangesIdentity, projectionChangesResumeToken, validateProjectionChangesState,
-  verifyProjectionSourceCommitStatePatches, checkProjectionSourceCommitState, matchNativeProjectionCaptures,
+  buildProjectionChangesReceipt,
+  matchProjectionChangesReceipt,
+  MISSING_PROJECTION_CHANGES_HISTORY,
+  projectionChangesHistoryFailure,
+  projectionChangesIdentity,
+  projectionChangesResumeToken,
+  validateProjectionChangesState,
+  verifyProjectionSourceCommitStatePatches,
+  checkProjectionSourceCommitState,
+  matchNativeProjectionCaptures,
   type VerifiedProjectionSourceCommitStatePatch
 } from './projectionChanges';
 export {
-  equalProjectionChangeJson, freezePortableProjectionChangeJson, isCertifiedProjectionSnapshotJson,
-  isFrozenPortableProjectionChangeJson, isPortableProjectionChangeJson
+  equalProjectionChangeJson,
+  freezePortableProjectionChangeJson,
+  isCertifiedProjectionSnapshotJson,
+  isFrozenPortableProjectionChangeJson,
+  isPortableProjectionChangeJson
 } from './projectionChangeJson';
 export { formatProjectionChangePointer, parseProjectionChangePointer, replayProjectionChangeTransition } from './projectionChangePatch';
 export {
-  captureProjectionSourceEvent, isNativeProjectionCaptureSnapshot, isOwnedProjectionState,
-  ownProjectionState, registerNativeProjectionCaptureSnapshot, sealProjectionCaptureRequest
+  captureProjectionSourceEvent,
+  isNativeProjectionCaptureSnapshot,
+  isOwnedProjectionState,
+  ownProjectionState,
+  registerNativeProjectionCaptureSnapshot,
+  sealProjectionCaptureRequest
 } from './projectionChangeCapture';
 export { validateProjectionChangeIdentityMetadata } from './projectionChangeMetadata';
 export {

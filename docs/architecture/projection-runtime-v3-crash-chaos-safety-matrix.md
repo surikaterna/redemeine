@@ -16,7 +16,7 @@ For each failure mode:
 3. execute playbook,
 4. confirm the referenced conformance/integration tests stay green.
 
-The B7Y rows apply to adapters implementing those contracts. They do not describe an automatic polling handoff. Shadow generation cutover remains a separate control.
+The B7Y rows preserve historical evidence for adapters implementing those contracts. They do not describe an automatic polling handoff. Shadow generation cutover remains a separate control. The class-based poison policy below does not apply to the [hosted owner](projection-runtime-simplicity.md): invalid input is rejected before dispatch, while terminal failure on a valid commit pauses admission for recovery.
 
 For hosted Rabbit/Mongo incidents use [hosted recovery and incident evidence](projection-runtime-vnext-runbook.md#hosted-recovery-and-incident-evidence). Keep admission closed for unresolved writes. On safe replay, current recipients with covered target-local progress skip; uncovered recipients may apply. An empty recipient set is valid, but a saved membership with no corresponding view is terminal, not an indexed router warning.
 
@@ -30,12 +30,9 @@ For hosted Rabbit/Mongo incidents use [hosted recovery and incident evidence](pr
 | Replay overlap during adapter restart | B7Y-04, B7Y-10 | Durable dedupe key/retention markers and checkpoint progression | Hot dedupe cache and in-flight fanout | Retained durable keys suppress covered duplicates | Runbook Playbook A |
 | Hydration interrupted mid-transition | B7Y-05, B7Y-11 | `_projection.status` persisted with hydration status fields | Temporary hydration buffers and local state assembly | Status remains externally visible; resume does not invent hidden transition states | Runbook Playbook E |
 | Shadow rebuild interrupted near cutover | B7Y-06, B7Y-11 | Generation id + readiness status + cutover/rollback state | Local rebuild executor and cutover coordination queue | Cutover only when readiness criteria met; rollback-safe path preserved | Runbook Playbook E |
-| OCC conflict storm (high write contention) | B7Y-07, B7Y-11 | Failure category (`conflict`) and write precondition evidence | Stale worker cache entry and retry queue pressure | Retryable conflict behavior deterministic; terminal vs retryable remains explicit | Runbook Playbook D |
-| Transient store instability | B7Y-07, B7Y-08, B7Y-11 | Failure category (`transient`) and retry outcome trail | Queue-local backoff state + cache locality artifacts | Retryable failures evict relevant cache and requeue; no stale-commit assumption | Runbook Playbook D |
-| Terminal write failures (invalid requests) | B7Y-07, B7Y-08, B7Y-11 | Failure category (`terminal`) in write outcomes | Message-local transient state | Terminal failures do not endlessly retry/requeue | Runbook Playbook D |
-| Crash between cache eviction and retry enqueue | B7Y-08, B7Y-11 | Retry decision and subsequent replay evidence in durable checkpoints | Eviction metadata and volatile retry bookkeeping | Recovery replay remains safe; stale cache entries are not relied upon for correctness | Runbook Playbook D |
-| Global `microBatch=all` interruption pre-commit | B7Y-09, B7Y-11 | No atomic commit result/watermark advance for batch window | Batch assembly queue/window | Full-window replay acceptable; commit remains all-or-nothing | Runbook Playbook F |
-| Global `microBatch=all` interruption post-commit | B7Y-09, B7Y-11 | Atomic commit result + watermark progression + dedupe markers | Local queue may still contain already-applied entries | Replayed inputs are suppressed by durable commit+dedupe semantics | Runbook Playbook F |
+| OCC conflict storm (high write contention) | B7Y-07, B7Y-11 | Failure category (`conflict`) and write precondition evidence | Stale snapshot and retry queue pressure | Retryable conflict behavior deterministic; terminal vs retryable remains explicit | Runbook Playbook D |
+| Transient store instability | B7Y-07, B7Y-11 | Failure category (`transient`) and retry outcome trail | Queue-local backoff state | Known retryable failures allow a fresh attempt; unresolved writes block admission | Runbook Playbook D |
+| Terminal write failures (invalid requests) | B7Y-07, B7Y-11 | Failure category (`terminal`) in write outcomes | Message-local transient state | Terminal failures do not endlessly retry/requeue | Runbook Playbook D |
 
 ## Observability checklist per incident
 

@@ -320,9 +320,6 @@ importers:
       '@redemeine/projection':
         specifier: workspace:*
         version: link:../projection
-      '@redemeine/projection-router-core':
-        specifier: workspace:*
-        version: link:../projection-router-core
       '@redemeine/projection-runtime-core':
         specifier: workspace:*
         version: link:../projection-runtime-core

@@ -82,18 +82,31 @@ function checkStandalone(tsc, projectionTarball) {
   );
 }
 
+const retiredRuntimeTypes = [
+  'ProjectionIngress',
+  'ProjectionIngressAckBarrierStage',
+  'ProjectionIngressReceivedLifecycleStep',
+  'ProjectionIngressPublishedDurableLifecycleStep',
+  'ProjectionIngressAckableLifecycleStep',
+  'ProjectionIngressNackLifecycleStep',
+  'ProjectionIngressAckLifecycle',
+  'ProjectionIngressNackLifecycle',
+  'ProjectionIngressNackCause',
+  'ProjectionIngressAckDecision',
+  'ProjectionIngressNackDecision',
+  'ProjectionIngressDecision',
+  'ProjectionIngressResultItem',
+  'ProjectionIngressPushResult',
+  'ProjectionIngressPushManyResult',
+  'ProjectionCatchupPollingAdapter'
+];
+
 try {
   const projectionDirectory = join(repoRoot, 'packages/projection');
   const runtimeDirectory = join(repoRoot, 'packages/projection-runtime-core');
   pack(projectionDirectory);
   pack(runtimeDirectory);
-  for (const name of [
-    'projection-router-core',
-    'projection-worker-core',
-    'projection-runtime-store-inmemory',
-    'projection-runtime-store-mongodb',
-    'projection-transport'
-  ]) {
+  for (const name of ['projection-worker-core', 'projection-runtime-store-inmemory', 'projection-runtime-store-mongodb', 'projection-transport']) {
     pack(join(repoRoot, 'packages', name));
   }
 
@@ -124,6 +137,11 @@ try {
   );
 
   writeFileSync(join(temporaryDirectory, 'package.json'), JSON.stringify({ type: 'module' }));
+  const workerDeclarations = readFileSync(join(temporaryDirectory, 'node_modules/@redemeine/projection-worker-core/dist/index.d.ts'), 'utf8');
+  assert.doesNotMatch(
+    workerDeclarations,
+    /\b(?:createProjectionWorker\w+|ProjectionWorker\w+|ProjectionDefinitionLike|ProjectionRouteDecision|ProjectionRouteTarget|ProjectionRouterEnvelope)\b/
+  );
   copyFileSync(join(repoRoot, 'bin/fixtures/projection-join-initializer.ts'), join(temporaryDirectory, 'join-initializer.mts'));
   copyFileSync(join(repoRoot, 'bin/fixtures/projection-join-initializer.cts'), join(temporaryDirectory, 'join-initializer.cts'));
   writeFileSync(
@@ -142,6 +160,11 @@ import {
 } from '@redemeine/projection';
 import {
   projectionUuidToBase64Url22,
+  type ProjectionIngressEnvelope,
+  type ProjectionIngressPriority,
+  type IEventSubscription,
+  type EventStoreCatchUpReader,
+  EventStoreCatchUpSubscription,
   type ProjectionGreenfieldCommitStore,
   validateProjectionQueueRegistryManifest,
   type ProjectionNoCommitProgress,
@@ -152,6 +175,7 @@ import {
   type ProjectionSourceCommit,
   type ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
+${retiredRuntimeTypes.map((name) => `// @ts-expect-error Retired runtime type\nimport type { ${name} } from '@redemeine/projection-runtime-core';`).join('\n')}
 import {
   createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome,
   type ProjectionCommitCoordinatorOutcome, type ProjectionDefinitionCommitOutcome
@@ -354,6 +378,11 @@ import { createProjection } from '@redemeine/projection';
 import { validateProjectionQueueRegistryManifest } from '@redemeine/projection-runtime-core';
 import { createGreenfieldProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+
+const worker = await import('@redemeine/projection-worker-core');
+assert.equal(typeof worker.createProjectionCommitCoordinator, 'function');
+assert.ok(!('createProjectionWorkerCore' in worker));
+assert.ok(!('createProjectionWorkerReplayPollingAdapter' in worker));
 
 const name = '@redemeine/projection';
 const require = createRequire(import.meta.url);

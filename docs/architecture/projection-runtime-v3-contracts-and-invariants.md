@@ -1,9 +1,8 @@
 # Projection Runtime v3 Contracts and Invariants (RT3-01)
 
-Status: **locked for v3 baseline**
+Status: **Historical v3 baseline — superseded for hosted projections**
 
-This document freezes the v3 contract decisions used by router/worker/store redesign work.
-These invariants are binding for downstream RT3 beads unless a new ADR explicitly supersedes them.
+The [single-owner ADR](projection-runtime-simplicity.md) supersedes these requirements for the hosted Rabbit/Mongo runtime. The original decisions below document legacy adapter behavior, not requirements for new hosted work.
 
 ## 1) Ingestion model: push-first live path
 
