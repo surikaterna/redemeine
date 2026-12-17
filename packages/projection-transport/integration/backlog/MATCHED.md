@@ -1,6 +1,6 @@
 # Matched projection backlog observations (redemeine-50t2.38)
 
-Harness `bbb1e369829da2dadf2601cb16c47650b800f0e9`, clean. See the [runbook](README.md#matched-trials-redemeine-50t238) for commands, case definitions and clocks. Use `mise exec node@24.21.0 -- bash` with pnpm 11.9.0. Rabbit 4.1.4 classic and three co-located Mongo members, primary wire proxy, Linux x86-64, Ryzen 7 9800X3D, 16 logical CPUs. No competing Docker stack at launch. This is a shared desktop, not a dedicated performance host.
+Harness `bbb1e369829da2dadf2601cb16c47650b800f0e9`, clean. See the [pinned runbook](../../../../docs/architecture/projection-historical-controls.md) for historical commands. The live 73-cell plan cannot replay this 88-cell order or its resume ordinals. Use `mise exec node@24.21.0 -- bash` with pnpm 11.9.0. Rabbit 4.1.4 classic and three co-located Mongo members, primary wire proxy, Linux x86-64, Ryzen 7 9800X3D, 16 logical CPUs. No competing Docker stack at launch. This is a shared desktop, not a dedicated performance host.
 
 ## Design and limits
 

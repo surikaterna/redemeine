@@ -13,7 +13,7 @@ export function quantiles(samples: number[]) {
 // Timed phase only. Correlate by target and definition, never by reply order.
 export class Execution {
   private readonly pending = new Map<string, number>();
-  private readonly writes = new Map<number, { key: string; id?: string }>();
+  private readonly writes = new Map<number, { key: string; id: string }>();
   private readonly spans = new Map<string, { first: number; last: number; count: number }>();
   private readonly before: number[] = [];
   private readonly running: number[] = [];
@@ -26,10 +26,7 @@ export class Execution {
   private updates = 0;
   private enabled = false;
 
-  constructor(
-    private readonly indexed: boolean,
-    private readonly definitions: number
-  ) {}
+  constructor(private readonly definitions: number) {}
 
   enable() {
     this.enabled = true;
@@ -68,14 +65,12 @@ export class Execution {
     assert(!this.writes.has(requestId));
     if (this.writes.size) this.overlappingUpdates++;
     const expected = ids.get(key)?.pop();
-    if (!this.indexed) {
-      assert(expected);
-      const { q, u } = statement;
-      assert.equal(q.revision, expected.ordinal);
-      assert.equal(u.$set[expected.marker], expected.sequence);
-      assert.equal(u.$set.state.amendments, expected.ordinal);
-    }
-    this.writes.set(requestId, expected ? { key, id: expected.id } : { key });
+    assert(expected);
+    const { q, u } = statement;
+    assert.equal(q.revision, expected.ordinal);
+    assert.equal(u.$set[expected.marker], expected.sequence);
+    assert.equal(u.$set.state.amendments, expected.ordinal);
+    this.writes.set(requestId, { key, id: expected.id });
     this.updates++;
     this.peakUpdates = Math.max(this.peakUpdates, this.writes.size);
   }
@@ -92,7 +87,7 @@ export class Execution {
     return {
       started: ({ command, requestId }) =>
         safe(() => {
-          if (!this.indexed && command.find?.startsWith('views')) this.begin(`${command.find}:${command.filter._id}`);
+          if (command.find?.startsWith('views')) this.begin(`${command.find}:${command.filter._id}`);
           if (!command.update?.startsWith('views')) return;
           this.update(`${command.update}:${command.updates[0].q._id}`, requestId, ids, command.updates[0]);
         }),
@@ -101,7 +96,6 @@ export class Execution {
           const write = this.writes.get(requestId);
           if (!write) return;
           this.writes.delete(requestId);
-          if (this.indexed) return;
           const { key, id } = write;
           assert(id);
           this.finish(key, id);
@@ -120,7 +114,7 @@ export class Execution {
     assert(this.updates >= count * this.definitions);
     return {
       execution: {
-        boundary: this.indexed ? 'coordinator.process' : 'first view find start through last view update success',
+        boundary: 'first view find start through last view update success',
         peakContexts: this.peakContexts,
         peakOutstandingViewUpdates: this.peakUpdates,
         overlappingUpdates: this.overlappingUpdates,

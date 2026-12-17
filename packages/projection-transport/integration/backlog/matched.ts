@@ -5,12 +5,11 @@ import type { GreenfieldProjectionRegistration } from '../../src/greenfield';
 import { openGreenfieldProjectionService } from '../../src/greenfield';
 import { type Fixture, type Mode, majority, type Row } from '../greenfield/fixture';
 import type { ExpectedUpdate } from './execution';
-import { indexedBacklog } from './indexed';
 import { ingress, type Meter, preload } from './measure';
 import { provePair } from './proof';
 import { type Direct, fold, initial, partition, workload } from './workload';
 
-export const variants = ['indexed', 'serial', 'window', 'pair', 'parallel', 'chain', 'history', 'separate', 'both'] as const;
+export const variants = ['serial', 'window', 'pair', 'parallel', 'chain', 'history', 'separate', 'both'] as const;
 export type Variant = (typeof variants)[number];
 export function settings(variant: Variant) {
   const mode: Mode = [variant === 'separate' || variant === 'both' ? 'own_record' : 'in_document', variant === 'history' || variant === 'both'];
@@ -141,9 +140,8 @@ async function green(f: Fixture, plan: Plan, meter: Meter, variant: Variant, pro
 
 export async function matched(f: Fixture, shape: Direct, variant: Variant, meter: Meter, proof: boolean) {
   assert(!proof || (shape === 'disjoint' && (variant === 'parallel' || variant === 'window')));
-  if (meter.indexed) await indexedBacklog(f, meter, shape === 'disjoint', shape);
   const plan = workload(shape, meter.count + meter.warmup);
-  if (!meter.indexed) await green(f, plan, meter, variant, proof);
+  await green(f, plan, meter, variant, proof);
   return {
     shape,
     bodySha256: plan.bodySha256,

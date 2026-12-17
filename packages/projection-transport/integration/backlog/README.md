@@ -10,7 +10,8 @@ BACKLOG_COUNT=1000 bash packages/projection-transport/integration/backlog/run.sh
 
 Use an output path outside the worktree for a clean revision stamp. `BACKLOG_COUNT`
 defaults to 500 measured messages (10–20000), plus 20 warmups. Optional arguments
-select cases in order, e.g. `indexed hot hot indexed`. `BACKLOG_PORT` starts four
+select cases in order, e.g. `shared hot hot shared`. Defaults are `hot disjoint shared sailing`.
+Pass `--list` first to inspect the plan without starting services. `BACKLOG_PORT` starts four
 loopback ports (default 37234); `REDEMEINE_MONGO_MAJOR` selects 8 or 6. Use the
 shell launcher, not `run.ts` against existing services. It creates a disposable
 network, three co-located Mongo members (256 MiB WiredTiger cache each), and
@@ -27,21 +28,17 @@ history off, 16 KiB message limit. These are separate settings, not a concurrenc
 | Case | Work and durable check |
 |---|---|
 | hot | One Order stream incrementing an existing target. |
-| indexed | Same logical direct increment under #182's indexed worker and real coordinator. Bootstrap first, install source before consume, periodic tail disabled as in `deliveryIoBenchmark`. Verify coverage, inline marker, state and untouched sentinel. |
 | disjoint | Round robin over 16 Order streams with distinct targets. |
 | shared | Same streams sharing one target. Both multi-stream cases require the next target-local ordinal in the handler. |
 | sailing | One Order stream alternating A,B → A,C → A,B. Update the old/new union, with 64 KiB synthetic string in each view including untouched D. |
 
 Greenfield compares majority-read states, revisions, all inline source positions,
 membership and absence of history against a serial fold including warmups.
-Indexed verifies direct durable outcomes with majority reads. The hot
-pair compares business work, not identical bytes or guarantees: envelope names,
-state schema, source validation and coverage differ. Do not extrapolate to joins.
 
 Each JSON line reports nearest-rank percentiles in ms. Throughput divides measured
 greenfield ACKs by wall time from the final warmup ACK call to the final measured ACK call
 (monotonic clock). Inter-ACK intervals include dispatch gaps. Receive-to-ACK
-starts at worker delivery entry (indexed: channel adapter callback), ends just
+starts at worker delivery entry, ends just
 before the local ACK call, and excludes queue residence and broker confirmation.
 Separately require fresh contiguous delivery tags and one ACK each, matching AMQP basic.ack frame count,
 zero ready/dead messages and no consumer after shutdown. Not an ACK durability proof.
@@ -70,8 +67,7 @@ per listed credit. The source-only symbol used here is
 not exported by either package entry point. Greenfield production stays at **1**. For greenfield, neither
 delivery nor definition execution width changes. `queueWaitMs` measures raw
 callback to head start; `turnMs` includes decode through the local settlement
-call. `ackToStartMs` includes telemetry. Indexed omits head-only metrics
-and uses callback entry. Session raw peaks include warmups; external and
+call. `ackToStartMs` includes telemetry. Session raw peaks include warmups; external and
 array-buffer samples overlap and must not be added together.
 
 The launcher sets and checks Rabbit `max_message_size=65536` **before** loading
@@ -94,58 +90,23 @@ redelivery flags and channel-local tags. This is scoped to the pinned, strictly
 declared nonpriority classic broker with one ordered producer and no other
 readers, expiry, overflow or queue recreation, not a general requeue guarantee.
 
-## Indexed prefetch sweep (redemeine-50t2.37)
+## Live matched trials
 
-```sh
-BACKLOG_CREDITS='1 2 10 25 50' BACKLOG_COUNT=500 \
-  bash packages/projection-transport/integration/backlog/run.sh indexed-disjoint indexed
-```
-
-`indexed-disjoint` rotates over 50 registered Order streams with 50 separate
-existing targets. `indexed` keeps one hot stream. Both run the #182 worker with
-indexed trust, real source range index, baseline per source, bootstrap and
-notification validation. Only periodic polling is off. The multi-source case
-uses a fresh transport collection and recomputed immutable manifest. Majority
-reads check all target states, revisions, inline markers, sentinel, coverage of
-every advanced source and absence of separate progress, memberships and history.
-The 20 warmups touch only the first 20 disjoint lanes; first advances of the
-others are measured. High hot credit may induce extra gap work or failures;
-any non-ACK fails the run. Do not infer one coordinator write per delivery.
-
-Unlike the serial greenfield controls, indexed preloads **two** batches on one
-channel. After warmup ACKs it cancels that consumer, inserts measured source
-rows and confirms a fresh backlog before consuming again. `ready` sums the two
-checked depths. Indexed elapsed time and the first inter-ACK sample start at
-first measured callback, excluding republish and consumer setup. Physical Mongo
-bytes are totals over this drained window, not assigned to individual messages:
-pending request IDs survive intervening ACKs; missing replies at drain fail.
-
-`queue.credit` is requested Rabbit prefetch. Indexed `queue.deliveryConcurrency`
-and `peakActiveDeliveries` report measured peak outstanding callbacks through
-local ACK, including source reads and waits, **not** simultaneous writes or CPU
-parallelism. `definitionConcurrency` is per delivery. `ackTagDescents` counts
-adjacent decreases in measured ACK tags. Every delivery must still be fresh,
-match its preloaded ID and tag, and be ACKed once. Session raw peaks include
-warmup. These local runs share host resources; compare repeated trials before
-drawing throughput or latency conclusions.
-
-## Matched trials (redemeine-50t2.38)
-
-See [matched observations](MATCHED.md) for measured rates, tails, physical I/O, memory and limitations.
+The [historical observations](MATCHED.md) include indexed controls. For the
+original prefetch sweep and matched order use the [pinned recipe](../../../../docs/architecture/projection-historical-controls.md),
+not the live launcher.
 
 ```sh
 B=packages/projection-transport/integration/backlog/run.sh
-REDEMEINE_MONGO_MAJOR=8 BACKLOG_PORT=38458 bash "$B" smoke > /tmp/opencode/smoke.jsonl
-REDEMEINE_MONGO_MAJOR=8 BACKLOG_PORT=38468 BACKLOG_COUNT=500 bash "$B" matrix > /tmp/opencode/m8.jsonl
-REDEMEINE_MONGO_MAJOR=6 BACKLOG_PORT=38478 BACKLOG_COUNT=500 bash "$B" matrix > /tmp/opencode/m6.jsonl
+bash "$B" --list smoke
+bash "$B" --list matrix
 ```
 
-Run sequentially on a quiet host. `matrix` runs 88 cells, then their exact reverse,
-one process per cell. `BACKLOG_FROM` resumes at a one-based ordinal on a new stack;
+Omit `--list` only for authorized trials. `smoke` has 10 cases including both
+proofs. `matrix` runs 73 cells, then their exact reverse, one process per cell.
+`BACKLOG_FROM` is matrix-only (1–146) and resumes on a new stack;
 record any interruption and retain failures. Never combine dirty or mixed-revision receipts.
-One definition: `indexed` (.37 genuine worker, real bootstrap, source range reader,
-accepted baseline, coverage and notification validation; no competing periodic poller),
-`serial` D1 A1 and `window` D2 A1. Separately, two definitions over two collections:
+One definition: `serial` D1 A1 and `window` D2 A1. Separately, two definitions over two collections:
 `pair` D1 A1, `parallel` D1 A2, `chain` D2 A1. Only compare within the same group,
 shape and P. P=1/2/10/25/50 except D2 needs P>=2. No D2 A2. D2 qualification is
 source-only: exclusive ownership, no DDL, pre-existing plain _id-only collections,
@@ -159,10 +120,9 @@ Hot: one source. Disjoint/shared: 50 round-robin stream IDs with 50/one target I
 Shared artificially maps distinct streams to the same Order ID; this is contention,
 not a claim about aggregate identity in production. Check majority-read business state,
 revision, per-source progress and untouched D against the serial count fold, plus
-indexed coverage or applicable cursors/patches. The increment commutes; indexed
-cross-source order is not guaranteed. Greenfield checks measured direct write order
+applicable cursors/patches. Greenfield checks measured direct write order
 by revision, source marker and value. Greenfield trusts delivery, has no source
-coverage or routine source I/O, and ACKs in order. Indexed can settle out of order.
+coverage or routine source I/O, and ACKs in order.
 
 50 warmups touch all streams; drain and stop/cancel, preload a separate confirmed
 batch, then time first measured callback through last ACK call. Greenfield opens a
@@ -171,12 +131,10 @@ aggregate matched OP_MSG pairs (including requests spanning earlier ACKs), not
 per-delivery wire attribution. Sampled process memory includes fixtures and observers.
 `queueWaitMs` is greenfield raw callback to decode; `turnMs` includes lane and
 settlement-frontier waits. `peakDecodeToAckSlots` includes completed followers.
-Indexed `peakActiveDeliveries` is callback occupancy, not execution width. Direct
-`execution` measures indexed coordinator entry/return (dispatch delay includes source
-resolution), or greenfield first view find start through last view update success
+Direct `execution` measures first view find start through last view update success
 (dispatch delay after decode start includes lane wait). `peakContexts` counts those
-coordinators or individual definition find-to-update spans; execution-to-ACK includes
-frontier wait. These subintervals are **not** identical semantics. Driver outstanding
+individual definition find-to-update spans; execution-to-ACK includes
+frontier wait. Driver outstanding
 view updates are distinct from simultaneous server work. Only `smoke` enables Mongo
 test commands: it holds the first two updates during untimed warmup and requires
 `currentOp` active on separate sessions at the expected targets for disjoint D2 and

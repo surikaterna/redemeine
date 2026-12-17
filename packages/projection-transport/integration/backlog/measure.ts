@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import type { RabbitDelivery } from '../../src';
 import type { LeanRabbitDeliveryTiming } from '../../src/greenfield';
 import { qualificationIngress } from '../../src/leanIngress';
 import { awaitEvidence, type Fixture } from '../greenfield/fixture';
@@ -25,12 +24,6 @@ export async function preload(f: Fixture, messages: readonly { id: string; body:
 }
 
 export class Meter {
-  private readonly active = new Map<RabbitDelivery, number>();
-  private receivedCount = 0;
-  private activeBytes = 0;
-  private peakActive = 0;
-  private previousTag = 0;
-  private ackTagDescents = 0;
   private readonly service: number[] = [];
   private readonly intervals: number[] = [];
   private readonly waitMs: number[] = [];
@@ -60,56 +53,12 @@ export class Meter {
     readonly warmup: number,
     readonly count: number,
     readonly credit = 1,
-    readonly indexed = false,
     readonly width: 1 | 2 = 1,
-    readonly matched = false,
     definitions = 1
   ) {
     assert([1, 2, 10, 25, 50].includes(credit));
-    assert(width <= credit && (!indexed || width === 1));
-    this.execution = new Execution(indexed, definitions);
-  }
-
-  receive(message: RabbitDelivery, expectedId: string | undefined, now = performance.now()) {
-    assert(this.indexed && expectedId && message.properties.messageId === expectedId);
-    assert.equal(message.fields.deliveryTag, ++this.receivedCount);
-    assert(!message.fields.redelivered && !this.active.has(message));
-    const measured = this.receivedCount > this.warmup;
-    if (this.receivedCount === this.warmup + 1) {
-      assert.equal(this.settled, this.warmup, 'Warmup still active');
-      this.recordWire(false);
-      if (this.matched) {
-        this.peakRawBytes = this.peakRawCount = 0;
-        this.execution.enable();
-      }
-      this.previous = this.start = now;
-    }
-    this.active.set(message, now);
-    this.activeBytes += message.content.length;
-    assert(this.active.size <= this.credit);
-    if (measured) this.peakActive = Math.max(this.peakActive, this.active.size);
-    this.peakRawCount = Math.max(this.peakRawCount, this.active.size);
-    this.peakRawBytes = Math.max(this.peakRawBytes, this.activeBytes);
-  }
-
-  acknowledge(message: RabbitDelivery, settlementCall = performance.now()) {
-    const received = this.active.get(message);
-    assert(received !== undefined, 'Duplicate or unknown ACK');
-    this.active.delete(message);
-    this.activeBytes -= message.content.length;
-    const { deliveryTag, redelivered } = message.fields;
-    if (deliveryTag > this.warmup && deliveryTag < this.previousTag) this.ackTagDescents++;
-    this.previousTag = deliveryTag;
-    this.observe({
-      received,
-      messageId: message.properties.messageId!,
-      settlementCall,
-      redelivered,
-      bodyBytes: message.content.length,
-      peakRawBytes: this.peakRawBytes,
-      peakRawCount: this.peakRawCount,
-      event: { kind: 'ack', deliveryTag }
-    });
+    assert(width <= credit);
+    this.execution = new Execution(definitions);
   }
 
   async waitWarmup() {
@@ -121,12 +70,11 @@ export class Meter {
       'warmup drain',
       480_000
     );
-    assert.equal(this.active.size, 0);
   }
 
   // A fresh greenfield Rabbit session restarts tags at one.
   beginBatch(direct = true) {
-    assert(!this.indexed && !this.phase && this.settled === this.warmup);
+    assert(!this.phase && this.settled === this.warmup);
     assert(!this.error, this.error?.message);
     this.recordWire(false);
     this.phase = true;
@@ -139,10 +87,7 @@ export class Meter {
     // Retain pending request objects for the proxy to attach their eventual replies.
     for (const [id, { request, reply }] of this.mongo.exchanges) {
       if (!reply) {
-        assert(
-          this.indexed ? this.active.size > 0 : this.width === 2 && this.settled !== this.warmup && this.settled < this.count + this.warmup,
-          'Incomplete Mongo exchange at drain'
-        );
+        assert(this.width === 2 && this.settled !== this.warmup && this.settled < this.count + this.warmup, 'Incomplete Mongo exchange at drain');
         continue;
       }
       this.mongo.exchanges.delete(id);
@@ -189,7 +134,7 @@ export class Meter {
       assert(!redelivered);
       this.settled++;
       assert(this.settled <= this.warmup + this.count);
-      if (!this.indexed) this.ordering(started, received, event.deliveryTag);
+      this.ordering(started, received, event.deliveryTag);
       assert(settlementCall >= this.previous && started >= received && settlementCall >= started);
       this.peakRawCount = peakRawCount ?? 1;
       this.peakRawBytes = peakRawBytes ?? Math.max(this.peakRawBytes, bodyBytes);
@@ -198,11 +143,9 @@ export class Meter {
       if (this.settled === this.warmup) this.start = settlementCall;
       if (this.settled > this.warmup) {
         this.execution.settle(timing.messageId ?? '', started, settlementCall);
-        if (!this.indexed) {
-          this.waitMs.push(started - received);
-          this.turnMs.push(settlementCall - started);
-          if (this.width === 1) this.gapMs.push(started - this.previous);
-        }
+        this.waitMs.push(started - received);
+        this.turnMs.push(settlementCall - started);
+        if (this.width === 1) this.gapMs.push(started - this.previous);
         this.service.push(settlementCall - received);
         this.intervals.push(settlementCall - this.previous);
         this.rabbitBodyBytes += bodyBytes;
@@ -229,7 +172,6 @@ export class Meter {
 
   report() {
     if (this.error) throw this.error;
-    assert.equal(this.active.size, 0);
     assert.equal(this.service.length, this.count);
     assert(this.commands.find && this.commands.update);
     const elapsedMs = this.previous - this.start;
@@ -241,14 +183,10 @@ export class Meter {
       settledPerSecond: (this.count * 1000) / elapsedMs,
       receiveToAckCallMs: quantiles(this.service),
       interAckCallMs: quantiles(this.intervals),
-      ...(this.indexed
-        ? { peakActiveDeliveries: this.peakActive, ackTagDescents: this.ackTagDescents }
-        : {
-            queueWaitMs: quantiles(this.waitMs),
-            turnMs: quantiles(this.turnMs),
-            peakDecodeToAckSlots: this.peakSlots,
-            ...(this.width === 1 && { ackToStartMs: quantiles(this.gapMs) })
-          }),
+      queueWaitMs: quantiles(this.waitMs),
+      turnMs: quantiles(this.turnMs),
+      peakDecodeToAckSlots: this.peakSlots,
+      ...(this.width === 1 && { ackToStartMs: quantiles(this.gapMs) }),
       peakRawCount: this.peakRawCount,
       peakRawBytes: this.peakRawBytes,
       sampledPeakBytes: { rss: this.peakRss, heapUsed: this.peakHeapUsed, external: this.peakExternal, arrayBuffers: this.peakArrayBuffers },

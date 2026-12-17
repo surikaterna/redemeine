@@ -3,7 +3,7 @@ import { Execution } from '../integration/backlog/execution';
 import { fold, workload } from '../integration/backlog/workload';
 
 test('two outstanding view updates, reversed completion, ordered settlement and exact tails', () => {
-  const execution = new Execution(false, 1);
+  const execution = new Execution(1);
   const ids = new Map(['a', 'b'].map((id) => [`views:${id}`, [{ id, marker: 'sourceProgress.s', sequence: 1, ordinal: 1 }]] as const));
   const fail = jest.fn();
   const tap = execution.observers(new Map([...ids].map(([key, rows]) => [key, [...rows]])), fail);
@@ -44,7 +44,7 @@ test('two outstanding view updates, reversed completion, ordered settlement and 
 });
 
 test('missing, overlapping and partial executions fail closed', () => {
-  const execution = new Execution(false, 2);
+  const execution = new Execution(2);
   execution.enable();
   execution.begin('a', 1);
   expect(() => execution.begin('a', 2)).toThrow();

@@ -6,27 +6,31 @@ import { MongoClient } from 'mongodb';
 import { fixture, required } from '../greenfield/fixture';
 import { mongoWire } from '../greenfield/mongoWire';
 import { rabbitAckProxy } from '../greenfield/rabbitAckProxy';
-import { current } from './current';
-import { indexedBacklog } from './indexed';
+import { current, type Shape } from './current';
 import { matched, settings, type Variant, variants } from './matched';
 import { Meter } from './measure';
 import { partition } from './workload';
 
+function parseShape(shape: string | undefined): Shape {
+  assert(shape === 'hot' || shape === 'disjoint' || shape === 'shared' || shape === 'sailing', 'Invalid backlog shape');
+  return shape;
+}
+
+const shape = parseShape(process.argv[2]);
 const variant = process.argv[4] as Variant | 'joined' | undefined;
-assert(!variant || variant === 'joined' || variants.includes(variant));
+assert(variant === undefined || variant === 'joined' || variants.includes(variant), 'Invalid backlog variant');
+assert(!variant || (variant === 'joined') === (shape === 'sailing'));
 const config = settings(!variant || variant === 'joined' ? 'serial' : variant);
 const requested = variant === 'joined' ? 2 : config.deliveryWidth;
 const proof = process.argv[5] === 'proof';
 
 async function run(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
-  const shape = process.argv[2];
-  assert(shape === 'indexed-disjoint' || shape === 'indexed' || shape === 'hot' || shape === 'disjoint' || shape === 'shared' || shape === 'sailing');
   if (variant === 'joined') return current(f, 'sailing', meter, true);
   if (variant) {
     assert(shape === 'hot' || shape === 'shared' || shape === 'disjoint');
     return matched(f, shape, variant, meter, proof);
   }
-  return shape === 'indexed' || shape === 'indexed-disjoint' ? await indexedBacklog(f, meter, shape === 'indexed-disjoint') : await current(f, shape, meter);
+  return current(f, shape, meter);
 }
 
 async function benchmark(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
@@ -50,13 +54,13 @@ async function benchmark(f: Awaited<ReturnType<typeof fixture>>, meter: Meter) {
     await f.db.dropDatabase();
   }
   return {
-    ...(variant && { variant, round: Number(process.env.BACKLOG_ROUND ?? 0), requestedDeliveryWidth: meter.indexed ? null : requested }),
-    runner: meter.indexed ? 'indexed' : 'greenfield',
+    ...(variant && { variant, round: Number(process.env.BACKLOG_ROUND ?? 0), requestedDeliveryWidth: requested }),
+    runner: 'greenfield',
     workload,
     queue: {
       type: 'classic',
       credit: meter.credit,
-      deliveryConcurrency: 'peakActiveDeliveries' in metrics ? metrics.peakActiveDeliveries : metrics.peakDecodeToAckSlots,
+      deliveryConcurrency: metrics.peakDecodeToAckSlots,
       definitions: config.definitions,
       definitionConcurrency: config.definitionWidth,
       ackFrames,
@@ -103,9 +107,8 @@ async function main() {
     const taps = { mongo: await mongoWire(hosts), rabbit: await rabbitAckProxy(url, false) };
     try {
       const f = await fixture(mongo.db(`backlog_${randomUUID()}`), await rabbit.createConfirmChannel(), taps);
-      const indexed = variant ? variant === 'indexed' : process.argv[2]?.startsWith('indexed');
       const width = config.fallback || variant === 'joined' ? 1 : requested;
-      const meter = new Meter(taps.mongo, variant ? 50 : 20, count, Number(process.argv[3] ?? 1), indexed, width, !!variant, config.definitions);
+      const meter = new Meter(taps.mongo, variant ? 50 : 20, count, Number(process.argv[3] ?? 1), width, config.definitions);
       const target = variant ? { ...f, queue: partition, options: { ...f.options, queue: partition } } : f;
       const result = await benchmark(target, meter);
       console.log(JSON.stringify({ environment, ...result }));
