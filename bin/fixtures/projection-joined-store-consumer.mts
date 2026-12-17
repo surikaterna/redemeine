@@ -4,6 +4,7 @@ import { createProjection } from '@redemeine/projection';
 import type { ProjectionGreenfieldCommitStore, ProjectionGreenfieldSnapshotRequest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
 import { MongoGreenfieldProjectionStore, type MongoGreenfieldProjectionRegistration } from '@redemeine/projection-runtime-store-mongodb';
+import type { ApprovedJoinedSetInventory } from '@redemeine/projection-transport';
 import { openGreenfieldProjectionService, type GreenfieldProjectionServiceOptions } from '@redemeine/projection-transport/greenfield';
 import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitRegistration } from '@redemeine/projection-worker-core';
 import type { MongoClient } from 'mongodb';
@@ -57,9 +58,28 @@ const request: ProjectionGreenfieldSnapshotRequest = {
   routedMemberships: []
 };
 
+const forbidden = [
+  'save',
+  'delete',
+  'commitAtomic',
+  'commitAtomicMany',
+  'getCheckpoint',
+  'getDedupeCheckpoint',
+  'getAll',
+  'initializeProjectionSourceCommitStore',
+  'options',
+  'collection',
+  'mongoClient',
+  'session',
+  'resolveTarget'
+] as const;
+type StoreKeys = keyof ProjectionGreenfieldCommitStore | keyof InMemoryGreenfieldProjectionStore | keyof MongoGreenfieldProjectionStore;
+type AssertAbsent<T extends never> = T;
+type NoRawAccess = AssertAbsent<Extract<StoreKeys, (typeof forbidden)[number] | 'client'>>;
+
 async function joinedDispatch(store: ProjectionGreenfieldCommitStore) {
   assert.equal(store.joinSeedCapability, 'atomic-v1');
-  for (const method of ['save', 'delete', 'commitAtomic', 'commitAtomicMany', 'getCheckpoint']) assert(!(method in store), method);
+  for (const method of forbidden) assert(!(method in store), method);
   // An empty snapshot exercises scope resolution and the callback without issuing Mongo reads.
   const sizes = await store.loadProjectionSourceCommitSnapshot(request, async ({ targets, memberships }) => [targets.size, memberships.size]);
   assert.deepEqual(sizes, [0, 0]);
@@ -71,11 +91,17 @@ async function joinedDispatch(store: ProjectionGreenfieldCommitStore) {
 export async function verifyJoinedStores(client: MongoClient) {
   const memory = new InMemoryGreenfieldProjectionStore();
   const dispatch = await joinedDispatch(memory);
-  assert.equal((await dispatch.process(input)).status, 'completed');
+  const first = await dispatch.process(input);
+  assert.equal(first.status, 'completed');
+  assert.deepEqual(first.definitions, [{ ...scope, outcome: { status: 'committed', attempts: 1 } }]);
+  const replay = await dispatch.process(input);
+  assert.equal(replay.status, 'completed');
+  assert.deepEqual(replay.definitions, [{ ...scope, outcome: { status: 'no_work', attempts: 1 } }]);
   const target = memory.inspectTarget(request, 'chosen');
   assert.deepEqual(target?.state, { count: 1 });
   assert.equal(target?.sequence, 0);
   assert.deepEqual(memory.inspectMembers(scope, { aggregateType: 'Order', aggregateId: 'one' }), ['chosen']);
+  await verifyUnresolved();
 
   const options = { client, database: 'packed_greenfield' };
   const mongo = new MongoGreenfieldProjectionStore({ ...options, projections: [projection] });
@@ -101,6 +127,24 @@ export async function verifyJoinedStores(client: MongoClient) {
   }
 }
 
+async function verifyUnresolved() {
+  const memory = new InMemoryGreenfieldProjectionStore();
+  const reason = 'Write outcome unknown.';
+  const dispatch = await joinedDispatch({
+    joinSeedCapability: 'atomic-v1',
+    loadProjectionSourceCommitSnapshot: memory.loadProjectionSourceCommitSnapshot.bind(memory),
+    async commitProjectionSourceCommit() {
+      throw new Error(reason);
+    }
+  });
+  assert.deepEqual(await dispatch.process(input), {
+    status: 'unresolved',
+    reason,
+    processedSequences: [],
+    definitions: [{ ...scope, outcome: { status: 'unresolved', retryable: false, reason, attempts: 1 } }]
+  });
+}
+
 // Compile only: the hosted owner opens real connections.
 function checkContracts(options: Omit<ServiceOptions, 'definitions'>, store: ProjectionGreenfieldCommitStore) {
   void openGreenfieldProjectionService({ ...options, definitions: [hosted] });
@@ -118,6 +162,8 @@ function checkContracts(options: Omit<ServiceOptions, 'definitions'>, store: Pro
   void store.loadProjectionSourceCommitSnapshot(request);
   // @ts-expect-error No blind upsert on the shared port.
   store.save;
-  void incomplete;
+  // @ts-expect-error No set-v1 inventory import.
+  const imported: ApprovedJoinedSetInventory['expectedSets'] = [{ aggregateType: 'Order', aggregateId: 'live', targetDocumentIds: ['A'] }];
+  void [incomplete, imported];
 }
 void checkContracts;
