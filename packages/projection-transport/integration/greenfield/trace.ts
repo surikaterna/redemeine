@@ -7,6 +7,7 @@ import type { MongoWire } from './mongoWire';
 type Capture = {
   start: CommandStartedEvent;
   at: number;
+  finishedAt?: number;
   end?: CommandSucceededEvent | CommandFailedEvent;
 };
 
@@ -135,7 +136,10 @@ export class Trace {
 
   private finish(end: CommandSucceededEvent | CommandFailedEvent) {
     const record = this.commands.get(commandId(end));
-    if (record) record.end = end;
+    if (record) {
+      record.finishedAt = performance.now();
+      record.end = end;
+    }
   }
 
   drain() {
