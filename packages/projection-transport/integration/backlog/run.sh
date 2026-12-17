@@ -2,6 +2,34 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source ../../scripts/projection-mongo-version.sh
+list=false
+if [[ ${1:-} == --list ]]; then list=true; shift; fi
+if (( $# == 0 )); then set -- hot disjoint shared sailing; fi
+if [[ -v BACKLOG_FROM && $1 != matrix ]]; then exit 2; fi
+cases=()
+from=1
+if [[ $1 == matrix || $1 == smoke ]]; then
+  (( $# == 1 )) || exit 2
+  source integration/backlog/matrix.sh
+else
+  credits=${BACKLOG_CREDITS:-1}
+  [[ $credits =~ ^[0-9[:blank:]]+$ ]] || exit 2
+  read -ra sweep <<< "$credits"
+  (( ${#sweep[@]} )) || exit 2
+  for shape in "$@"; do
+    case "$shape" in
+      credit) cases+=(credit); continue ;;
+      hot|disjoint|shared|sailing) ;;
+      *) echo "Invalid backlog shape: $shape" >&2; exit 2 ;;
+    esac
+    for credit in "${sweep[@]}"; do
+      [[ $credit =~ ^(1|2|10|25|50)$ ]] || exit 2
+      cases+=("$shape $credit")
+    done
+  done
+fi
+if $list; then printf '%s\n' "${cases[@]:from-1}"; exit 0; fi
+
 work=$(mktemp -d)
 mongo=''
 rabbit=''
@@ -49,18 +77,15 @@ export REDEMEINE_MONGO_URI="mongodb://127.0.0.1:$port,127.0.0.1:$((port+1)),127.
 export REDEMEINE_RABBIT_URI="amqp://guest:guest@127.0.0.1:$((port+3))"
 export REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION" GREENFIELD_TEST_DIRECTORY="$work"
 export GREENFIELD_REVISION="$(git rev-parse HEAD)" GREENFIELD_DIRTY="$(if [[ -n "$(git status --porcelain)" ]]; then echo true; else echo false; fi)"
-if [[ ${1:-} == matrix || ${1:-} == smoke ]]; then
-  exec_mode=$1
-  source integration/backlog/matrix.sh
-  exit 0
-fi
-if (( $# == 0 )); then set -- hot indexed disjoint shared sailing; fi
-for shape in "$@"; do
-  if [[ "$shape" == credit ]]; then
-    timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/credit/run.ts
-    continue
+for ((i=from-1; i<${#cases[@]}; i++)); do
+  if [[ $1 == matrix ]]; then
+    export BACKLOG_ROUND=$((1 + i / round_size))
+    echo "$(date -u +%FT%TZ) $((i+1)) ${cases[i]}" >&2
   fi
-  for credit in ${BACKLOG_CREDITS:-1}; do
-    timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/backlog/run.ts "$shape" "$credit"
-  done
+  if [[ ${cases[i]} == credit ]]; then
+    timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/credit/run.ts
+  else
+    read -ra args <<< "${cases[i]}"
+    timeout 600 pnpm exec tsx --tsconfig tsconfig.integration.json integration/backlog/run.ts "${args[@]}"
+  fi
 done

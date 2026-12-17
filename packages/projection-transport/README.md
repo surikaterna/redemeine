@@ -83,6 +83,7 @@ RABBIT_URL=amqp://guest:guest@127.0.0.1:5672 \
 
 This package does not implement shard queues, fanout, an inbox, a saga, or distributed ownership.
 
-See the [real-stack receive-to-ACK-call benchmark](integration/delivery-io.md)
-for the synthetic direct and joined delivery baselines. The historical indexed baseline was
-captured before the default changed; reproduce those counts at `ae8ac13`, not at current HEAD.
+See the [historical delivery results](integration/delivery-io.md) and
+[pinned replay instructions](../../docs/architecture/projection-historical-controls.md)
+for the synthetic direct and joined controls. The live [backlog profiles](integration/backlog/README.md)
+do not reproduce the indexed measurements.

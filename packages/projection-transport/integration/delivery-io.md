@@ -2,7 +2,11 @@
 
 PR #182 · integrated qualification `redemeine-uczt.4` · historical baseline `redemeine-uczt.1`
 
-From the root of a clean checkout containing the harness, with Docker running:
+**Historical only.** The delivery and joined field-write launchers are not in
+the current tree. Use the [pinned recipe](../../../docs/architecture/projection-historical-controls.md)
+to select the original harness and runtime for each report. The eight-profile
+setup and gates below describe the integrated run, not the four-profile
+baseline. Run historical commands only from the corresponding isolated tree.
 
 ```sh
 mise trust && mise install
@@ -87,11 +91,12 @@ a verified `[A,B]` predecessor.
 This is the healthy contiguous-delivery gate only. It does not replace the
 separate gap, OCC, and redelivery qualification.
 
-For the joined field-write control, run `integration/joinedFieldWriteBenchmark.ts`
+For the historical joined field-write control, run `integration/joinedFieldWriteBenchmark.ts`
 from this package with `tsx --tsconfig tsconfig.integration.json` and a dedicated
 Mongo replica-set URI (`REDEMEINE_FIELD_MONGO_URI`). Point
 `REDEMEINE_FIELD_RUNTIME_ROOT` and `REDEMEINE_FIELD_SHA` at a built baseline or
-candidate checkout; the default is 100 samples after ten warmup turns per case.
+candidate checkout; the head tsconfig aliases runtime-core to head source
+even for base artifacts. The default is 100 samples after ten warmup turns per case.
 This coordinator-to-commit control compares small leaf and array changes against
 64 KiB and 1 MiB unrelated siblings, with and without history. It verifies
 command order, one revision/write-ID CAS update per target and field-local
@@ -115,8 +120,9 @@ and RabbitMQ `4.1.4`. Image manifest digests:
 - Mongo: `sha256:6eaaf8b194dc2c78a61deae63f1c163c2e55769c2157d6406f517d902694c792`
 - RabbitMQ: `sha256:b736d649308e1b3e1a116c3f36986b605ee3d03e88f10166be2900083d2e63f2`
 
-All four variants passed the command and durable-state gates with 10 warmups and
-100 measured deliveries each. Each histogram had just one bucket (shown below).
+The baseline checked delivery freshness and allowed commands, not the integrated
+ACK identity, exact multiset and probe assertions. Each variant used 10 warmups and
+100 measured deliveries. Each histogram had just one bucket (shown below).
 Byte columns are totals over the 100 measured deliveries, not per delivery.
 
 | Projection | Recording | Commands → samples | p50 / p95 / p99 (ms) | Rabbit body B | Mongo request BSON B | Mongo reply BSON B |
