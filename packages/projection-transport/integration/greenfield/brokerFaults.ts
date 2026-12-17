@@ -4,6 +4,7 @@ import type { ChannelModel } from 'amqplib';
 import type { MongoClient } from 'mongodb';
 import { adaptLeanRabbitChannel, LeanProjectionRabbitWorker } from '../../src';
 import type { GreenfieldProjectionService } from '../../src/greenfield';
+import { waitForSettlement } from '../settlementWait';
 import { awaitEvidence, count, definition, type Fixture, marker, type Mode, ORDER, viewRows, wire } from './fixture';
 import { gates, receive } from './gates';
 import { rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
@@ -32,8 +33,10 @@ export async function throwingAck(f: Fixture, rabbit: ChannelModel) {
   await f.publish(original);
   const failed = await awaitEvidence(() => f.trace.settled.shift(), 'throwing ACK');
   assert.equal(failed.event.kind, 'ack_uncertain');
-  const closed = once(channel, 'close', { signal: AbortSignal.timeout(5000) });
-  await Promise.all([first.stop(), closed]);
+  const listener = new AbortController();
+  const closed = once(channel, 'close', { signal: listener.signal });
+  const stopped = Promise.all([closed, first.stop()]).then(() => undefined);
+  await waitForSettlement(stopped, 5000).finally(() => listener.abort());
   assert.equal(first.paused?.kind, 'settlement_uncertain');
   assert.deepEqual(dispatched, [original.id]);
 
@@ -43,7 +46,7 @@ export async function throwingAck(f: Fixture, rabbit: ChannelModel) {
   await successor.resume(async () => true);
   await successor.start(next);
   const replay = await awaitEvidence(() => f.trace.settled.shift(), 'successor after throwing ACK');
-  await successor.stop();
+  await waitForSettlement(successor.stop(), 5000);
   assert.equal(replay.event.kind, 'ack');
   assert.equal(replay.timing.redelivered, true);
   assert.deepEqual(dispatched, [original.id, original.id]);
