@@ -2,15 +2,15 @@ import {
   createProjection,
   joinInitializer,
   type JoinSeed,
+  type JoinSeedProvenance,
   type ProjectionCommitDefinition as PublicCommitDefinition,
   type ProjectionContext as PublicContext
 } from '@redemeine/projection';
 import type { Draft } from 'immer';
 import {
   bindJoinSeedReader,
-  createProjectionCommitCoordinator,
-  type ProjectionCommitCoordinatorInput,
-  type ProjectionCommitCoordinatorOptions
+  createGreenfieldProjectionCommitCoordinator,
+  type GreenfieldProjectionCommitCoordinatorOptions
 } from '@redemeine/projection-worker-core';
 
 const Order = { aggregateType: 'Order' as const, initialState: { inventory: { counts: [1] } }, pure: { eventProjectors: { changed: () => {} } } };
@@ -74,23 +74,34 @@ const publicProjection: PublicCommitDefinition<Booking> = createProjection('publ
   .deduplication({ strategy: 'own_record' })
   .build();
 
-declare const priorOptions: ProjectionCommitCoordinatorOptions<Booking>;
-const registry: ProjectionCommitCoordinatorInput<Booking>['definitions'] = [
-  { generation: 'view', definition: publicProjection, joinSeedReaders: [
-    bindJoinSeedReader(publicView, {
-      seedGeneration: 'view-v1', policy: 'proven', async readOne() { return null; }
-    })
-  ] },
-  { generation: 'snapshot', definition: publicAggregate }
+type Options = GreenfieldProjectionCommitCoordinatorOptions<[Booking, Booking]>;
+const registry: Options['definitions'] = [
+  {
+    generation: 'view',
+    definition: publicProjection,
+    joinSeedReaders: [bindJoinSeedReader(publicView, { seedGeneration: 'view-v1', policy: 'proven', readOne: async () => null })]
+  },
+  {
+    generation: 'snapshot',
+    definition: publicAggregate,
+    joinSeedReaders: [bindJoinSeedReader(publicSnapshot, { seedGeneration: 'snapshot-v1', policy: 'proven', readOne: async () => null })]
+  }
 ];
-const initializeCoordinator = () => createProjectionCommitCoordinator({ ...priorOptions, definitions: registry });
+const initializeCoordinator = (store: Options['store']) => createGreenfieldProjectionCommitCoordinator({ store, definitions: registry });
+declare const provenance: JoinSeedProvenance;
 bindJoinSeedReader(publicSnapshot, {
   seedGeneration: 'snapshot-v1',
   policy: 'proven',
   // @ts-expect-error A projection-shaped value cannot be returned from a snapshot reader.
   async readOne() {
-    return { state: { summary: { totals: [1] } }, provenance: {} };
+    return { state: { summary: { totals: [1] } }, provenance };
   }
+});
+bindJoinSeedReader(publicSnapshot, {
+  seedGeneration: 'snapshot-v1',
+  policy: 'proven',
+  // @ts-expect-error Correct snapshot state still requires complete provenance.
+  readOne: async () => ({ state: Order.initialState, provenance: {} })
 });
 
 // @ts-expect-error A join initializer cannot return a promise.

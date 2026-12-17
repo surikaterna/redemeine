@@ -302,9 +302,6 @@ importers:
         specifier: 3.1.0
         version: 3.1.0
     devDependencies:
-      '@types/amqplib':
-        specifier: 0.10.8
-        version: 0.10.8
       tsup:
         specifier: 8.4.0
         version: 8.4.0(jiti@1.21.7)(postcss@8.5.28)(tsx@4.21.0)(typescript@5.8.3)(yaml@2.9.0)
@@ -2985,9 +2982,6 @@ packages:
     resolution: {integrity: sha512-6REIwRpmmnJdHYL+fIv2BGBC9PYd+8Ta+J53nmcHjqi46v/z+hS1sirYU5fg7Cg1r9/99dpRtSXHKTgvcLYSpg==}
     cpu: [arm64]
     os: [win32]
-
-  '@types/amqplib@0.10.8':
-    resolution: {integrity: sha512-vtDp8Pk1wsE/AuQ8/Rgtm6KUZYqcnTgNvEHwzCkX8rL7AGsC6zqAfKAAJhUZXFhM/Pp++tbnUHiam/8vVpPztA==}
 
   '@types/babel__core@7.20.5':
     resolution: {integrity: sha512-qoQprZvz5wQFJwMDqeseRXWv3rqMvhgpbXFfVyWhbx9X47POIA6i/+dXefEmZKoAgOaTdaIgNSMqMIU61yRyzA==}
@@ -11167,10 +11161,6 @@ snapshots:
 
   '@turbo/windows-arm64@2.10.1':
     optional: true
-
-  '@types/amqplib@0.10.8':
-    dependencies:
-      '@types/node': 24.13.2
 
   '@types/babel__core@7.20.5':
     dependencies:

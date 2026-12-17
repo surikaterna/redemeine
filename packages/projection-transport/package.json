@@ -45,7 +45,6 @@
     "tapeworm_persistence_store_mongodb": "3.1.0"
   },
   "devDependencies": {
-    "@types/amqplib": "0.10.8",
     "tsup": "8.4.0",
     "tsx": "4.21.0",
     "typescript": "5.8.3"

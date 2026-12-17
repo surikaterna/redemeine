@@ -127,6 +127,20 @@ const retiredRuntimeTypes = [
   'ProjectionCatchupPollingAdapter'
 ];
 
+const retiredAdapterTypes = {
+  '@redemeine/projection-transport': [
+    'ProjectionRabbitWorkerOptions',
+    'ProjectionDeploymentDefinition',
+    'AcceptedBaselineReadiness',
+    'ProjectionTransportBaselineDocument',
+    'ProjectionTransportBindingDocument',
+    'ProjectionTransportCoverageDocument',
+    'ApprovedJoinedInventory',
+    'JoinedLinkTuple'
+  ],
+  '@redemeine/projection-runtime-store-mongodb': ['MongoJoinedSourceCommitBootstrap', 'MongoProjectionDedupeWarning', 'MongoSourceCommitReconciliation']
+};
+
 try {
   const projectionDirectory = join(repoRoot, 'packages/projection');
   const runtimeDirectory = join(repoRoot, 'packages/projection-runtime-core');
@@ -194,19 +208,16 @@ import {
   type EventStoreCatchUpReader,
   EventStoreCatchUpSubscription,
   type ProjectionGreenfieldCommitStore,
-  validateProjectionQueueRegistryManifest,
-  type ProjectionNoCommitProgress,
   type ProjectionCommitDefinition as RuntimeCommitDefinition,
   type ProjectionCompleteCommitRangeRequest,
+  type ProjectionNoCommitProgress,
   type ProjectionQueueRegistryManifest,
   type ProjectionSourceCheckpoint,
-  type ProjectionSourceCommit,
-  type ProjectionSourceCommitStorePort
+  type ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
 ${retiredRuntimeTypes.map((name) => `// @ts-expect-error Retired runtime type\nimport type { ${name} } from '@redemeine/projection-runtime-core';`).join('\n')}
 import {
-  createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome,
-  type ProjectionCommitCoordinatorOutcome, type ProjectionDefinitionCommitOutcome
+  createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome
 } from '@redemeine/projection-worker-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
 
@@ -246,23 +257,17 @@ const greenfieldStore: ProjectionGreenfieldCommitStore = new InMemoryGreenfieldP
 const greenfieldDispatch: ProjectionCommitDispatch = createGreenfieldProjectionCommitCoordinator({
   store: greenfieldStore, definitions: [{ generation: 'v1', definition }, { generation: 'v1', definition: greenfieldDefinition }]
 });
-void greenfieldDispatch;
-// Keep the legacy exhaustive status contract additive. The lean Rabbit seam needs only status and reason.
-type OldCoordinatorStatus = 'completed' | 'retryable' | 'terminal';
-type OldDefinitionStatus = 'committed' | 'deduplicated' | 'conflict' | 'transient' | 'ambiguous' | 'terminal';
-declare const oldCoordinator: ProjectionCommitCoordinatorOutcome;
-declare const oldDefinition: ProjectionDefinitionCommitOutcome;
-const oldCoordinatorStatus: OldCoordinatorStatus = oldCoordinator.status;
-const oldDefinitionStatus: OldDefinitionStatus = oldDefinition.status;
-declare const oldStatuses: [OldCoordinatorStatus, OldDefinitionStatus];
-const statuses: [ProjectionCommitCoordinatorOutcome['status'], ProjectionDefinitionCommitOutcome['status']] =
-  oldStatuses;
 type RabbitOutcome = { status: 'completed' } | { status: 'retryable' | 'terminal' | 'unresolved'; reason: string };
 const leanRabbitDispatch: { process(commit: ProjectionSourceCommit): Promise<RabbitOutcome> } = greenfieldDispatch;
-const unresolved: ProjectionCommitDispatchOutcome = {
-  status: 'unresolved', reason: 'Write outcome unknown.', processedSequences: [], definitions: []
+const scope = { projectionName: 'greenfield', projectionGeneration: 'v1' };
+const noWork: ProjectionCommitDispatchOutcome = {
+  status: 'completed', processedSequences: [0], definitions: [{ ...scope, outcome: { status: 'no_work', attempts: 1 } }]
 };
-void [oldCoordinatorStatus, oldDefinitionStatus, statuses, leanRabbitDispatch, unresolved];
+const unresolved: ProjectionCommitDispatchOutcome = {
+  status: 'unresolved', reason: 'Write outcome unknown.', processedSequences: [],
+  definitions: [{ ...scope, outcome: { status: 'unresolved', reason: 'Write outcome unknown.', retryable: false, attempts: 1 } }]
+};
+void [leanRabbitDispatch, noWork, unresolved];
 // @ts-expect-error A public build without explicit deduplication is not commit-native.
 const legacyPublic: PublicCommitDefinition<{}> = createProjection('legacy', () => ({})).from(aggregate, {}).build();
 // @ts-expect-error The runtime builder has the same distinction.
@@ -310,7 +315,6 @@ const commitMirrorAlias = commitMirrorBuilder.buildCommitDefinition() satisfies 
 const publicAsBuilder: PublicBuilder<MirrorState> = commitMirrorBuilder;
 const checkpoint: ProjectionSourceCheckpoint | null = { sequence: 0 };
 const sourceKey = projectionUuidToBase64Url22('00112233-4455-6677-8899-aabbccddeeff');
-const digest = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as const;
 const rangeRequest: ProjectionCompleteCommitRangeRequest = {
   sourceId: '00112233-4455-6677-8899-aabbccddeeff',
   afterSequence: null,
@@ -318,24 +322,8 @@ const rangeRequest: ProjectionCompleteCommitRangeRequest = {
   maxCommits: 10,
   maxBytes: 1_048_576
 };
-const manifest: ProjectionQueueRegistryManifest = {
-  version: 1,
-  manifestId: digest,
-  queueId: 'projection-v1',
-  registryGeneration: 'v1',
-  identity: {
-    version: 1,
-    normalizedDefinitionRegistryDigest: digest,
-    normalizedRuntimeConfigurationDigest: digest,
-    executableCodeArtifactDigest: digest
-  },
-  definitions: [],
-  sourceStartAnchors: {}
-};
-validateProjectionQueueRegistryManifest(manifest);
-declare const store: ProjectionSourceCommitStorePort;
 void [definition, runtimeDefinition, alias, legacyPublic, legacyRuntime, commitMirror, commitMirrorAlias, publicAsBuilder,
-  defaultExtended, stateExtended, supertypeStateExtended, unparameterizedMirror, mirrored, checkpoint, sourceKey, rangeRequest, manifest, store];
+  defaultExtended, stateExtended, supertypeStateExtended, unparameterizedMirror, mirrored, checkpoint, sourceKey, rangeRequest];
 
 declare const context: ProjectionContext;
 declare const defaultOnly: InheritExtended;
@@ -366,21 +354,20 @@ createProjection('bad-handler', () => ({ count: 0 })).from(mirrorSource, { chang
 createProjection('unsafe', () => ({})).deduplication({ strategy: 'none', reason: 'unsafe' });
 // @ts-expect-error commit identity belongs to the envelope, not projection checkpoints
 const invalidCheckpoint: ProjectionSourceCheckpoint = { sequence: 0, commitId: 'not-allowed' };
-// @ts-expect-error none carries no projection dedupe checkpoint payload
-const invalidNone = { strategy: 'none', source: { finalSequence: 0 } } satisfies ProjectionNoCommitProgress;
 // @ts-expect-error bounded complete-range reads require an explicit byte limit
 const unboundedRange: ProjectionCompleteCommitRangeRequest = {
   sourceId: '00112233-4455-6677-8899-aabbccddeeff', afterSequence: null, throughSequence: 0, maxCommits: 10
 };
-// @ts-expect-error immutable manifests require normalized config and executable artifact identity
-const unboundManifest: ProjectionQueueRegistryManifest = {
-  version: 1, manifestId: digest, queueId: 'q', registryGeneration: 'v1', definitions: [], sourceStartAnchors: {}
-};
-// @ts-expect-error selectors remain a normalized string array
-const invalidSelectors: ProjectionQueueRegistryManifest = { ...manifest, definitions: [{ projectionName: 'p', generation: 'v1', definitionHash: digest, sourceSelectors: null }] };
-// @ts-expect-error source anchors remain a UUID-to-sequence record
-const invalidAnchors: ProjectionQueueRegistryManifest = { ...manifest, sourceStartAnchors: [] };
-void [wrongPartialState, unsafePartialNarrowState, wrongExtended, wrongExplicitEvent, unsafeWideEventSource, unsafeNarrowStateSource, invalidCheckpoint, invalidNone, unboundedRange, unboundManifest, invalidSelectors, invalidAnchors];
+// The runtime validator tests cannot detect widened declarations.
+// @ts-expect-error none carries no projection checkpoint
+const invalidNone = { strategy: 'none', source: { finalSequence: 0 } } satisfies ProjectionNoCommitProgress;
+// @ts-expect-error manifest identity is mandatory
+const missingIdentity: Pick<ProjectionQueueRegistryManifest, 'identity'> = {};
+// @ts-expect-error selectors cannot be null
+const invalidSelectors: ProjectionQueueRegistryManifest['definitions'][number]['sourceSelectors'] = null;
+// @ts-expect-error anchors are a UUID-to-sequence record
+const invalidAnchors: ProjectionQueueRegistryManifest['sourceStartAnchors'] = [];
+void [wrongPartialState, unsafePartialNarrowState, wrongExtended, wrongExplicitEvent, unsafeWideEventSource, unsafeNarrowStateSource, invalidCheckpoint, unboundedRange];
 `
   );
 
@@ -403,17 +390,20 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createProjection } from '@redemeine/projection';
-import { validateProjectionQueueRegistryManifest } from '@redemeine/projection-runtime-core';
 import { createGreenfieldProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
 
 const runtime = await import('@redemeine/projection-runtime-core');
+for (const [pkg, names] of Object.entries(${JSON.stringify(retiredAdapterTypes)})) {
+  const adapter = await import(pkg);
+  for (const name of names) assert.ok(!(name in adapter), name);
+}
 for (const name of ${JSON.stringify(retiredRuntimeValues)}) assert.ok(!(name in runtime), name);
 assert.equal(typeof runtime.EventStoreCatchUpSubscription, 'function');
 assert.equal(typeof runtime.selectJoinTargets, 'function');
 
 const worker = await import('@redemeine/projection-worker-core');
-assert.equal(typeof worker.createProjectionCommitCoordinator, 'function');
+assert.equal(typeof worker.createGreenfieldProjectionCommitCoordinator, 'function');
 assert.ok(!('createProjectionWorkerCore' in worker));
 assert.ok(!('createProjectionWorkerReplayPollingAdapter' in worker));
 
@@ -456,39 +446,21 @@ const view = greenfieldStore.inspectTarget({
   projectionName: 'greenfield-packed', projectionGeneration: 'v1', sourceId, progressPlacement: 'own_record'
 }, 'A');
 assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistory().length], [1, 0, 1]);
-
-const digest = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-const issues = validateProjectionQueueRegistryManifest({
-  version: 1,
-  manifestId: digest,
-  queueId: 'q',
-  registryGeneration: 'v1',
-  identity: {
-    version: 1,
-    normalizedDefinitionRegistryDigest: digest,
-    normalizedRuntimeConfigurationDigest: digest,
-    executableCodeArtifactDigest: digest
-  },
-  definitions: [{
-    projectionName: 'p', generation: 'v1', definitionHash: digest, sourceSelectors: [' invoice ', 'invoice']
-  }],
-  sourceStartAnchors: []
-});
-if (!issues.includes('definitions[0].sourceSelectors[0].normalized')
-  || !issues.includes('definitions[0].sourceSelectors[1].duplicate')
-  || !issues.includes('sourceStartAnchors')) process.exit(1);
 `
   );
 
   checkTypes(tsc, 'consumer.mts', 'index.d.ts');
   checkTypes(tsc, 'consumer.cts', 'index.d.cts');
+  // Only adapter declarations require Node globals; keep the authoring checks independent.
+  const adapterChecks = Object.entries(retiredAdapterTypes).flatMap(([pkg, names]) =>
+    names.map((name) => `// @ts-expect-error Retired root export\nimport type { ${name} } from '${pkg}';`)
+  );
+  writeFileSync(join(temporaryDirectory, 'adapters.mts'), ['/// <reference types="node" />', ...adapterChecks].join('\n'));
+  checkTypes(tsc, 'adapters.mts', 'index.d.ts');
   checkTypes(tsc, 'join-initializer.mts', 'index.d.ts');
   checkTypes(tsc, 'join-initializer.cts', 'index.d.cts');
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd: temporaryDirectory });
   run(process.execPath, [join(temporaryDirectory, 'join-initializer.cjs')]);
-  const indexed = 'projection-indexed-store-consumer.mts';
-  copyFileSync(join(repoRoot, 'bin/fixtures', indexed), join(temporaryDirectory, indexed));
-  checkTypes(tsc, indexed, 'index.d.ts');
   for (const fixture of ['projection-joined-store-consumer.mts', 'projection-authored-consumer.mts']) {
     copyFileSync(join(repoRoot, 'bin/fixtures', fixture), join(temporaryDirectory, fixture));
     checkTypes(tsc, fixture, 'index.d.ts');
@@ -501,38 +473,19 @@ if (!issues.includes('definitions[0].sourceSelectors[0].normalized')
       '--eval',
       `
 import assert from 'node:assert/strict';
-import { createInMemoryJoinedSourceCommitStore } from '@redemeine/projection-runtime-store-inmemory';
 import { MongoClient } from 'mongodb';
-import { createMongoJoinedSourceCommitStore, MongoProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
 import * as transport from '@redemeine/projection-transport';
 import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
 import { verifyAuthoredDispatch } from './compiled/projection-authored-consumer.mjs';
 import { verifyJoinedStores } from './compiled/projection-joined-store-consumer.mjs';
 await verifyAuthoredDispatch();
 assert.equal(typeof openGreenfieldProjectionService, 'function');
+assert(!('joinedMembershipSeedRow' in transport));
 const client = new MongoClient('mongodb://127.0.0.1:1');
 try {
   await verifyJoinedStores(client);
-  verifyIndexedStores(client);
 } finally {
   await client.close();
-}
-
-function verifyIndexedStores(client) {
-  const scope = { projectionName: 'boards', projectionGeneration: 'v1' };
-  const { store: memory } = createInMemoryJoinedSourceCommitStore(scope);
-  const db = client.db('packed_joined');
-  const obsolete = { collection: db.collection('views'), joinMembershipCollection: db.collection('members'),
-    linkCollection: db.collection('scalar'), dedupeCollection: db.collection('progress'), mongoClient: client };
-  assert.throws(() => new MongoProjectionStore(obsolete), /createMongoJoinedSourceCommitStore/);
-  const { store: mongo } = createMongoJoinedSourceCommitStore({ scope, ...obsolete });
-  for (const store of [memory, mongo]) {
-    for (const method of ['save', 'delete', 'commitAtomic', 'commitAtomicMany', 'getCheckpoint', 'getDedupeCheckpoint',
-      'initializeProjectionSourceCommitStore', 'options', 'collection', 'mongoClient', 'session', 'resolveTarget']) {
-      assert(!(method in store), method);
-    }
-  }
-  assert(!('joinedMembershipSeedRow' in transport));
 }
 `
     ],
