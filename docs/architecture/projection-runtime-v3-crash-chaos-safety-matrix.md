@@ -1,6 +1,6 @@
 # Projection Runtime v3 Crash/Chaos Safety Matrix (B7Y-12)
 
-This matrix defines failure-mode guarantees, durable boundaries, and operator recovery expectations for Projection Runtime v3 safety hardening.
+This historical matrix records v3 safety targets, not current guarantees. Shard leases, hydration status, generation switches and configurable poison classification are retired. For hosted Rabbit/Mongo, follow the [single-owner ADR](projection-runtime-simplicity.md) and [hosted recovery procedure](projection-runtime-vnext-runbook.md#hosted-recovery-and-incident-evidence).
 
 Related references:
 

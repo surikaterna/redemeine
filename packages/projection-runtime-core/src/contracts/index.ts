@@ -1,38 +1,7 @@
 export type {
-  ProjectionIngressPriority,
-  ProjectionResumeToken,
-  ProjectionEnvelopeMetadata,
-  ProjectionIngressEnvelope
-} from './envelope';
-export {
-  DEFAULT_PROJECTION_POISON_CLASSIFICATION_MODEL,
-  classifyProjectionEnvelopeCandidate
-} from './poison';
-export type {
-  ProjectionPoisonClass,
-  ProjectionPoisonHandlingAction,
-  ProjectionPoisonClassificationModel,
-  ProjectionEnvelopeValidationCandidate,
-  ProjectionEnvelopeValidValidationResult,
-  ProjectionEnvelopePoisonValidationResult,
-  ProjectionEnvelopeValidationResult,
-  ProjectionEnvelopeValidator,
-  ProjectionPoisonClassifier
-} from './poison';
-export type {
-  ProjectionDedupeKeyVersion,
   ProjectionDedupeKeyEncoded,
-  ProjectionDedupeKey,
   ProjectionDedupeRetentionCleanupPolicy,
-  ProjectionDedupeRetentionPolicy,
-  ProjectionDedupeRetentionDisposition,
-  ProjectionDedupeRetentionEvaluationInput
-} from './dedupe';
-export {
-  PROJECTION_DEDUPE_KEY_VERSION,
-  encodeProjectionDedupeKey,
-  decodeProjectionDedupeKey,
-  evaluateProjectionDedupeRetention
+  ProjectionDedupeRetentionPolicy
 } from './dedupe';
 export type {
   ProjectionStoreAtomicManyCommittedResult,
@@ -55,53 +24,6 @@ export type {
   ProjectionStoreDedupeRetentionContract,
   ProjectionStoreWriteWatermark
 } from './store';
-export type {
-  ProjectionRoutingKey,
-  ProjectionRouterFanoutEnvelope,
-  ProjectionRouterDecision
-} from './router';
-export type {
-  ProjectionShardLeaseTransitionReason,
-  ProjectionShardOwnerIdentity,
-  ProjectionShardLeaseIdentity,
-  ProjectionShardLeaseStatus,
-  ProjectionShardLeaseTimeline,
-  ProjectionShardCheckpointLeaseState,
-  ProjectionShardLeaseClaimRequest,
-  ProjectionShardLeaseClaimed,
-  ProjectionShardLeaseClaimRejected,
-  ProjectionShardLeaseClaimResult,
-  ProjectionShardLeaseRenewRequest,
-  ProjectionShardLeaseRenewed,
-  ProjectionShardLeaseRenewRejected,
-  ProjectionShardLeaseRenewResult,
-  ProjectionShardCheckpointCommitRequest,
-  ProjectionShardCheckpointCommitted,
-  ProjectionShardCheckpointCommitRejected,
-  ProjectionShardCheckpointCommitResult,
-  ProjectionShardLeaseAssignment,
-  ProjectionShardLeaseRebalancePlan,
-  ProjectionShardCheckpointLeaseContract
-} from './checkpointLeasing';
-export type {
-  ProjectionHydrationMode,
-  ProjectionHydrationStatus,
-  ProjectionHydrationFailure,
-  ProjectionMetadataEnvelope,
-  ProjectionHydrationHint
-} from './hydration';
-export type {
-  ProjectionRebuildGenerationId,
-  ProjectionRebuildLifecycleStatus,
-  ProjectionCutoverReadinessCriteria,
-  ProjectionCutoverReadiness,
-  ProjectionRebuildLifecycleState,
-  ProjectionCutoverRequest,
-  ProjectionRollbackRequest,
-  ProjectionGenerationCutoverContract,
-  ProjectionGenerationRollbackContract,
-  ProjectionGenerationSwitchContract
-} from './rebuild';
 export type {
   ProjectionJsonPrimitive,
   ProjectionJsonValue,
@@ -222,11 +144,6 @@ export {
   sealProjectionCaptureRequest
 } from './projectionChangeCapture';
 export { validateProjectionChangeIdentityMetadata } from './projectionChangeMetadata';
-export {
-  evaluateCutoverReadiness,
-  transitionToCutover,
-  transitionToRollback
-} from './rebuild';
 export * from './dispatchBinding';
 export * from './greenfieldCommitStore';
 export { validateProjectionGreenfieldSourceCommit } from './greenfieldSourceCommit';
