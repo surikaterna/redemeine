@@ -13,6 +13,7 @@ import { hostIo } from './hostIo';
 import { indexedRecovery } from './indexedRecovery';
 import { epochFailure, joinedElectionAndHandoff, readFailure } from './joinedCausality';
 import { joinedContexts } from './joinedContexts';
+import { joinedRedelivery, requireJoinedRedeliveryEvidence } from './joinedRedelivery';
 import { joinedLatePublication, joinedProcessDeath, latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
 import { runnerDeliveryAndDrain, runnerOwnedAdmission, runnerPause, runnerPeerLoss, runnerRejectsInvalidDatabase } from './productionRunner';
@@ -123,6 +124,7 @@ async function main() {
     }
     await run('partial', (f) => partialDefinitions(f, mongo));
     const retry = requireRetryEvidence(await run('retry_before_settlement', (f) => retryBeforeSettlement(f, mongo)));
+    const joined = requireJoinedRedeliveryEvidence(await run('joined_redelivery', joinedRedelivery));
     for (const [index, mode] of modes.entries()) await run(`partial_overlap_${index}`, (f) => partialOverlap(f, mongo, mode));
     await run('cold_shared_engine', coldSharedEngine);
     await run('uncertain_pair', (f) => uncertainPair(f, mongo));
@@ -149,6 +151,7 @@ async function main() {
           benchmarks,
           host,
           retryBeforeSettlement: retry,
+          joinedRedelivery: joined,
           realSemantics: [
             ...deliveryCases.map((scenario) => `delivery:${scenario}`),
             ...routing.map(({ label }) => `delivery:${label}`),
@@ -178,6 +181,7 @@ async function main() {
             'seededRollback',
             'partialDefinitions',
             'retryBeforeSettlement',
+            'joinedRedelivery',
             'partialOverlap',
             'coldSharedEngine',
             'uncertainPair',

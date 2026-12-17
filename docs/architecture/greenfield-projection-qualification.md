@@ -64,6 +64,12 @@ The unconditional `retryBeforeSettlement` smoke case publishes one confirmed per
 
 This does not qualify indexed confirmed delayed-retry topology, source authority, unknown-source handling or poison disposition, and authorizes no retirement of those or other assurances. The indexed gates remain required.
 
+## Hosted joined redelivery (PR #200)
+
+`joinedRedelivery` carries the partial completion case from `integration/realMultiDefinitionRabbit.ts` to default serial, single-attempt hosted delivery. A confirmed persistent assignment commits P before Q's proven projection seed reader returns null (seed unavailable, **not** a throwing initializer). With no settlement, clean shutdown leaves a pause and one queued message. A successor must resolve the pause explicitly. With the seed available, Rabbit redelivers the original ID without republication. P is reread without another handler call or write; Q initializes A to 30 through sequence zero. Only then does a fresh assignment advance totals to 2 and 35 with guarded field edits, unchanged membership and proof, and no new initialization.
+
+The receipt checks both own-record cursors, history identities and seed provenance, successful majority+journal transaction completions before local ACK calls, two outgoing `60.80` methods and empty queues after shutdown. The tap does not establish wire tags or broker confirmation. This is not equivalence to indexed coverage, approvals or retry protocols; the indexed tests remain required.
+
 ## Historical PR #183 results (before unified sets for plain joins)
 
 Measured the implementation revision `6c59ebbd0ce840bf2c1c55a6a261635a68f95c7a` on Node 24.21.0 / pnpm 11.9.0 with RabbitMQ 4.1.4. The full runs measure 100 turns after 10 warmups in each of 32 cells; the MongoDB 8.0.14 smoke passed with 6 measured + 10 warmups per cell. The host trace found only configured Rabbit and the three Mongo endpoints; 3 opens, 3 fsyncs and 1 unlink for the epoch, and no warm-delivery file calls. The Linux gate accounts separately for at most one runtime clock-calibration file probe before the first ACK. No application Mongo command or connection occurred on startup.
