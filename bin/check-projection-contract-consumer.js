@@ -127,6 +127,20 @@ const retiredRuntimeTypes = [
   'ProjectionCatchupPollingAdapter'
 ];
 
+const retiredAdapterTypes = {
+  '@redemeine/projection-transport': [
+    'ProjectionRabbitWorkerOptions',
+    'ProjectionDeploymentDefinition',
+    'AcceptedBaselineReadiness',
+    'ProjectionTransportBaselineDocument',
+    'ProjectionTransportBindingDocument',
+    'ProjectionTransportCoverageDocument',
+    'ApprovedJoinedInventory',
+    'JoinedLinkTuple'
+  ],
+  '@redemeine/projection-runtime-store-mongodb': ['MongoJoinedSourceCommitBootstrap', 'MongoProjectionDedupeWarning', 'MongoSourceCommitReconciliation']
+};
+
 try {
   const projectionDirectory = join(repoRoot, 'packages/projection');
   const runtimeDirectory = join(repoRoot, 'packages/projection-runtime-core');
@@ -201,7 +215,9 @@ import {
   type ProjectionSourceCheckpoint,
   type ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
-${retiredRuntimeTypes.map((name) => `// @ts-expect-error Retired runtime type\nimport type { ${name} } from '@redemeine/projection-runtime-core';`).join('\n')}
+${Object.entries({ '@redemeine/projection-runtime-core': retiredRuntimeTypes, ...retiredAdapterTypes })
+  .flatMap(([pkg, names]) => names.map((name) => `// @ts-expect-error Retired root export\nimport type { ${name} } from '${pkg}';`))
+  .join('\n')}
 import {
   createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome
 } from '@redemeine/projection-worker-core';
@@ -380,6 +396,10 @@ import { createGreenfieldProjectionCommitCoordinator } from '@redemeine/projecti
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
 
 const runtime = await import('@redemeine/projection-runtime-core');
+for (const [pkg, names] of Object.entries(${JSON.stringify(retiredAdapterTypes)})) {
+  const adapter = await import(pkg);
+  for (const name of names) assert.ok(!(name in adapter), name);
+}
 for (const name of ${JSON.stringify(retiredRuntimeValues)}) assert.ok(!(name in runtime), name);
 assert.equal(typeof runtime.EventStoreCatchUpSubscription, 'function');
 assert.equal(typeof runtime.selectJoinTargets, 'function');

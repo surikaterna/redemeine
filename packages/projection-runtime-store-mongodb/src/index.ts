@@ -27,8 +27,6 @@ export type {
   MongoSourceCommitPatchPlanEvent,
   MongoPatchPlanMode,
   MongoProjectionLinkStoreOptions,
-  MongoProjectionDedupeWarning,
-  MongoSourceCommitReconciliation,
   MongoProjectionChangesRecord,
   ProjectionDocumentRecord,
   ProjectionDedupeRecord,
@@ -42,7 +40,7 @@ export { decodeMongoProjectionChangesReceipt } from './store/sourceCommitReceipt
 export { MongoProjectionStore } from './MongoProjectionStore';
 export { MongoGreenfieldProjectionStore, type MongoGreenfieldCommitResolution } from './MongoGreenfieldProjectionStore';
 export type { MongoGreenfieldProjectionRegistration, MongoGreenfieldProjectionStoreOptions } from './greenfield/namespaces';
-export { createMongoJoinedSourceCommitStore, type MongoJoinedSourceCommitBootstrap } from './createMongoJoinedSourceCommitStore';
+export { createMongoJoinedSourceCommitStore } from './createMongoJoinedSourceCommitStore';
 export { MongoProjectionLinkStore, toLinkId } from './MongoProjectionLinkStore';
 export { patch6902ToMongoUpdatePlan } from './patch6902ToMongoUpdatePlan';
 export { createPatchPlanTelemetryReport } from './patchPlanTelemetryReport';
