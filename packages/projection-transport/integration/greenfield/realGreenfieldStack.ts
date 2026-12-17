@@ -83,7 +83,17 @@ async function main() {
       await run(`queue_${name}`, (f) => refusesQueue(f, topology));
       console.log(`Unsupported queue rejected: ${name}`);
     }
-    await run('startup', pristineStartup);
+    const deadLetter = await run('startup', async (f) => {
+      const evidence = await pristineStartup(f);
+      const limit = f.options.maxMessageBytes;
+      assert.deepEqual(evidence, {
+        malformed: 'Rabbit message is not valid UTF-8 JSON.',
+        wrongPartition: 'Commit partitionId does not match the queue partition.',
+        oversized: { kind: 'permanent', bytes: limit + 1, reason: 'Rabbit message exceeds maxMessageBytes.' },
+        atLimit: { kind: 'ack', bytes: limit }
+      });
+      return evidence;
+    });
     await run('overflow_direct', (f) => storedOverflow(f, 'direct', false));
     await run('overflow_single', (f) => storedOverflow(f, 'plain', false));
     await run('overflow_transaction', (f) => storedOverflow(f, 'direct', true));
@@ -150,6 +160,7 @@ async function main() {
           measured,
           benchmarks,
           host,
+          deadLetter,
           retryBeforeSettlement: retry,
           joinedRedelivery: joined,
           realSemantics: [
