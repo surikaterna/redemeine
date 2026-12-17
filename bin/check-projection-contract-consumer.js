@@ -82,7 +82,33 @@ function checkStandalone(tsc, projectionTarball) {
   );
 }
 
+const retiredRuntimeValues = [
+  'DEFAULT_PROJECTION_POISON_CLASSIFICATION_MODEL',
+  'classifyProjectionEnvelopeCandidate',
+  'evaluateCutoverReadiness',
+  'transitionToCutover',
+  'transitionToRollback',
+  'PROJECTION_DEDUPE_KEY_VERSION',
+  'encodeProjectionDedupeKey',
+  'decodeProjectionDedupeKey',
+  'evaluateProjectionDedupeRetention'
+];
+
 const retiredRuntimeTypes = [
+  ...retiredRuntimeValues,
+  ...`IngressPriority ResumeToken EnvelopeMetadata IngressEnvelope RoutingKey RouterFanoutEnvelope RouterDecision
+    PoisonClass PoisonHandlingAction PoisonClassificationModel PoisonClassifier EnvelopeValidationCandidate
+    EnvelopeValidValidationResult EnvelopePoisonValidationResult EnvelopeValidationResult EnvelopeValidator
+    ShardLeaseTransitionReason ShardOwnerIdentity ShardLeaseIdentity ShardLeaseStatus ShardLeaseTimeline
+    ShardCheckpointLeaseState ShardLeaseClaimRequest ShardLeaseClaimed ShardLeaseClaimRejected ShardLeaseClaimResult
+    ShardLeaseRenewRequest ShardLeaseRenewed ShardLeaseRenewRejected ShardLeaseRenewResult ShardCheckpointCommitRequest
+    ShardCheckpointCommitted ShardCheckpointCommitRejected ShardCheckpointCommitResult ShardLeaseAssignment
+    ShardLeaseRebalancePlan ShardCheckpointLeaseContract HydrationMode HydrationStatus HydrationFailure MetadataEnvelope HydrationHint
+    RebuildGenerationId RebuildLifecycleStatus CutoverReadinessCriteria CutoverReadiness RebuildLifecycleState
+    CutoverRequest RollbackRequest GenerationCutoverContract GenerationRollbackContract GenerationSwitchContract
+    DedupeKeyVersion DedupeKey DedupeRetentionDisposition DedupeRetentionEvaluationInput`
+    .split(/\s+/)
+    .map((suffix) => `Projection${suffix}`),
   'ProjectionIngress',
   'ProjectionIngressAckBarrierStage',
   'ProjectionIngressReceivedLifecycleStep',
@@ -160,8 +186,10 @@ import {
 } from '@redemeine/projection';
 import {
   projectionUuidToBase64Url22,
-  type ProjectionIngressEnvelope,
-  type ProjectionIngressPriority,
+  type ProjectionDedupeKeyEncoded,
+  type ProjectionDedupeRetentionCleanupPolicy,
+  type ProjectionDedupeRetentionPolicy,
+  type ProjectionStoreDurableDedupeContract,
   type IEventSubscription,
   type EventStoreCatchUpReader,
   EventStoreCatchUpSubscription,
@@ -378,6 +406,11 @@ import { createProjection } from '@redemeine/projection';
 import { validateProjectionQueueRegistryManifest } from '@redemeine/projection-runtime-core';
 import { createGreenfieldProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+
+const runtime = await import('@redemeine/projection-runtime-core');
+for (const name of ${JSON.stringify(retiredRuntimeValues)}) assert.ok(!(name in runtime), name);
+assert.equal(typeof runtime.EventStoreCatchUpSubscription, 'function');
+assert.equal(typeof runtime.selectJoinTargets, 'function');
 
 const worker = await import('@redemeine/projection-worker-core');
 assert.equal(typeof worker.createProjectionCommitCoordinator, 'function');
