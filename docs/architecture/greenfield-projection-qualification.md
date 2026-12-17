@@ -56,6 +56,14 @@ REDEMEINE_MONGO_MAJOR=6 pnpm --filter @redemeine/projection-runtime-store-mongod
 REDEMEINE_MONGO_MAJOR=8 pnpm --filter @redemeine/projection-runtime-store-mongodb run test:greenfield-mongo
 ```
 
+## Hosted retry before settlement (PR #199)
+
+The indexed predecessor (`packages/projection-transport/integration/realStack.ts:199–264` and `realStackChild.ts`) checks poison, a missing indexed commit and an unknown source. The hosted equivalent for a **definitive transient failure** retries inside one admitted delivery, not through the indexed delayed queue.
+
+The unconditional `retryBeforeSettlement` smoke case publishes one confirmed persistent sequence-zero bump. With default serial dispatch, inline progress, two attempts and positive backoff, P commits before a single scoped Mongo error 2 on Q's read. The second attempt rereads P without rewriting it, then reads and commits Q. The receipt requires that command sequence, majority+journal writes, one non-redelivered ACK and no pause. Driver completions must precede the local ACK call for the original message ID. A consumer-side tap sees one outgoing `60.80`, no retry publication or NACK; this is **not** broker confirmation. After shutdown both majority reads show count one and marker zero, both queues are empty and no owner or pause file remains. `partialDefinitions` separately retains exhaustion, paused handoff and explicit broker redelivery.
+
+This does not qualify indexed confirmed delayed-retry topology, source authority, unknown-source handling or poison disposition, and authorizes no retirement of those or other assurances. The indexed gates remain required.
+
 ## Historical PR #183 results (before unified sets for plain joins)
 
 Measured the implementation revision `6c59ebbd0ce840bf2c1c55a6a261635a68f95c7a` on Node 24.21.0 / pnpm 11.9.0 with RabbitMQ 4.1.4. The full runs measure 100 turns after 10 warmups in each of 32 cells; the MongoDB 8.0.14 smoke passed with 6 measured + 10 warmups per cell. The host trace found only configured Rabbit and the three Mongo endpoints; 3 opens, 3 fsyncs and 1 unlink for the epoch, and no warm-delivery file calls. The Linux gate accounts separately for at most one runtime clock-calibration file probe before the first ACK. No application Mongo command or connection occurred on startup.

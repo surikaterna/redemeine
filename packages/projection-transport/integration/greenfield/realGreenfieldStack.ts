@@ -19,6 +19,7 @@ import { runnerDeliveryAndDrain, runnerOwnedAdmission, runnerPause, runnerPeerLo
 import { refusesQueue, unsupportedQueues } from './queueTopology';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
+import { requireRetryEvidence, retryBeforeSettlement } from './retryBeforeSettlement';
 import { unsupportedRegistrations } from './registration';
 import { seededReattach, seededRollback, seededTurns } from './seeded';
 import { mixedTargetRoutes, p2AndOwnerRollback } from './targetMembership';
@@ -121,6 +122,7 @@ async function main() {
       console.log(`Command, lost ACK, recovery and late publication gates passed: ${mode.join('/')}`);
     }
     await run('partial', (f) => partialDefinitions(f, mongo));
+    const retry = requireRetryEvidence(await run('retry_before_settlement', (f) => retryBeforeSettlement(f, mongo)));
     for (const [index, mode] of modes.entries()) await run(`partial_overlap_${index}`, (f) => partialOverlap(f, mongo, mode));
     await run('cold_shared_engine', coldSharedEngine);
     await run('uncertain_pair', (f) => uncertainPair(f, mongo));
@@ -146,6 +148,7 @@ async function main() {
           measured,
           benchmarks,
           host,
+          retryBeforeSettlement: retry,
           realSemantics: [
             ...deliveryCases.map((scenario) => `delivery:${scenario}`),
             ...routing.map(({ label }) => `delivery:${label}`),
@@ -174,6 +177,7 @@ async function main() {
             'seededReattach',
             'seededRollback',
             'partialDefinitions',
+            'retryBeforeSettlement',
             'partialOverlap',
             'coldSharedEngine',
             'uncertainPair',
