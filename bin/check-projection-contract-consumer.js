@@ -215,9 +215,7 @@ import {
   type ProjectionSourceCheckpoint,
   type ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
-${Object.entries({ '@redemeine/projection-runtime-core': retiredRuntimeTypes, ...retiredAdapterTypes })
-  .flatMap(([pkg, names]) => names.map((name) => `// @ts-expect-error Retired root export\nimport type { ${name} } from '${pkg}';`))
-  .join('\n')}
+${retiredRuntimeTypes.map((name) => `// @ts-expect-error Retired runtime type\nimport type { ${name} } from '@redemeine/projection-runtime-core';`).join('\n')}
 import {
   createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome
 } from '@redemeine/projection-worker-core';
@@ -453,6 +451,12 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
 
   checkTypes(tsc, 'consumer.mts', 'index.d.ts');
   checkTypes(tsc, 'consumer.cts', 'index.d.cts');
+  // Only adapter declarations require Node globals; keep the authoring checks independent.
+  const adapterChecks = Object.entries(retiredAdapterTypes).flatMap(([pkg, names]) =>
+    names.map((name) => `// @ts-expect-error Retired root export\nimport type { ${name} } from '${pkg}';`)
+  );
+  writeFileSync(join(temporaryDirectory, 'adapters.mts'), ['/// <reference types="node" />', ...adapterChecks].join('\n'));
+  checkTypes(tsc, 'adapters.mts', 'index.d.ts');
   checkTypes(tsc, 'join-initializer.mts', 'index.d.ts');
   checkTypes(tsc, 'join-initializer.cts', 'index.d.cts');
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd: temporaryDirectory });
