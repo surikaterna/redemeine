@@ -4,7 +4,7 @@ import { connect } from 'amqplib';
 import { MongoClient } from 'mongodb';
 import { benchmarkDirect, benchmarkPlain, benchmarkSailing, benchmarkSingleRoute } from './benchmark';
 import { overflowWithConcern, storedOverflow } from './storedOverflow';
-import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './brokerFaults';
+import { drainOwnership, lostAck, partialDefinitions, pristineStartup, throwingAck } from './brokerFaults';
 import { coldSharedEngine, partialOverlap, uncertainPair } from './definitionOverlap';
 import { directCases, directOverlap, routingCases, routingFailure } from './deliveryOverlap';
 import { asymmetricLoss } from './exclusiveAdmission';
@@ -132,6 +132,8 @@ async function main() {
       await run(`seed_rollback_${index}`, (f) => seededRollback(f, mode, mongo));
       console.log(`Command, lost ACK, recovery and late publication gates passed: ${mode.join('/')}`);
     }
+    await run('throwing_ack', (f) => throwingAck(f, rabbit));
+    console.log('Standalone throwing ACK, channel close and successor redelivery passed.');
     await run('partial', (f) => partialDefinitions(f, mongo));
     const retry = requireRetryEvidence(await run('retry_before_settlement', (f) => retryBeforeSettlement(f, mongo)));
     const joined = requireJoinedRedeliveryEvidence(await run('joined_redelivery', joinedRedelivery));

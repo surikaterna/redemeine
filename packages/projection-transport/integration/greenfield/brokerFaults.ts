@@ -1,10 +1,55 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import type { ChannelModel } from 'amqplib';
 import type { MongoClient } from 'mongodb';
+import { adaptLeanRabbitChannel, LeanProjectionRabbitWorker } from '../../src';
 import type { GreenfieldProjectionService } from '../../src/greenfield';
 import { awaitEvidence, count, definition, type Fixture, marker, type Mode, ORDER, viewRows, wire } from './fixture';
 import { gates, receive } from './gates';
 import { rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
 import { requireCommands } from './trace';
+
+export async function throwingAck(f: Fixture, rabbit: ChannelModel) {
+  const original = wire(0, 'bump');
+  const dispatched: string[] = [];
+  const owner = () =>
+    new LeanProjectionRabbitWorker({
+      ...f.options,
+      coordinator: {
+        async process({ commitId }) {
+          dispatched.push(commitId);
+          return { status: 'completed' };
+        }
+      }
+    });
+  const first = owner();
+  await first.resume(async () => true);
+  const channel = await rabbit.createChannel();
+  channel.ack = () => {
+    throw new Error('injected loss before ACK reached broker');
+  };
+  await first.start(adaptLeanRabbitChannel(channel));
+  await f.publish(original);
+  const failed = await awaitEvidence(() => f.trace.settled.shift(), 'throwing ACK');
+  assert.equal(failed.event.kind, 'ack_uncertain');
+  const closed = once(channel, 'close', { signal: AbortSignal.timeout(5000) });
+  await Promise.all([first.stop(), closed]);
+  assert.equal(first.paused?.kind, 'settlement_uncertain');
+  assert.deepEqual(dispatched, [original.id]);
+
+  const successor = owner();
+  const next = adaptLeanRabbitChannel(await rabbit.createChannel());
+  await assert.rejects(successor.start(next), /ownership_unconfirmed/);
+  await successor.resume(async () => true);
+  await successor.start(next);
+  const replay = await awaitEvidence(() => f.trace.settled.shift(), 'successor after throwing ACK');
+  await successor.stop();
+  assert.equal(replay.event.kind, 'ack');
+  assert.equal(replay.timing.redelivered, true);
+  assert.deepEqual(dispatched, [original.id, original.id]);
+  assert.deepEqual(f.trace.settled, []);
+  assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 0);
+}
 
 export async function lostAck(f: Fixture, mode: Mode) {
   const registration = definition(mode, 'direct');
