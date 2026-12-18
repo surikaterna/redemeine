@@ -11,17 +11,15 @@ const packageDirs = {
   projection: path.join(repoRoot, 'packages', 'projection'),
   routerCore: path.join(repoRoot, 'packages', 'projection-router-core'),
   workerCore: path.join(repoRoot, 'packages', 'projection-worker-core'),
-  workerLite: path.join(repoRoot, 'packages', 'projection-worker-lite'),
   core: path.join(repoRoot, 'packages', 'projection-runtime-core'),
   inmemory: path.join(repoRoot, 'packages', 'projection-runtime-store-inmemory'),
   mongodb: path.join(repoRoot, 'packages', 'projection-runtime-store-mongodb')
 };
 
-const retiredRuntimeName = '@redemeine/projection-runtime';
-const retiredRuntimeDir = path.join(repoRoot, 'packages', 'projection-runtime');
+const retiredRuntimes = ['projection-runtime', 'projection-worker-lite'];
 
 const runtimePackageNames = new Set([
-  retiredRuntimeName,
+  '@redemeine/projection-runtime',
   '@redemeine/projection-runtime-core',
   '@redemeine/projection-runtime-store-inmemory',
   '@redemeine/projection-runtime-store-mongodb',
@@ -34,7 +32,7 @@ const concreteStoreImportPattern = /from\s+['"]@redemeine\/projection-runtime-st
 
 const concreteStoreDynamicImportPattern = /import\s*\(\s*['"]@redemeine\/projection-runtime-store-(inmemory|mongodb)(?:\/[^'"]*)?['"]\s*\)/;
 const retiredRuntimeImportPattern =
-  /\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"`](?:@redemeine\/|(?:\.\.?\/)+(?:packages\/)?)projection-runtime(?:\/[^'"`]*)?['"`]/;
+  /\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"`](?:@redemeine\/|(?:\.\.?\/)+(?:packages\/)?)(projection-runtime|projection-worker-lite)(?:\/[^'"`]*)?['"`]/;
 
 const errors = [];
 
@@ -134,25 +132,30 @@ function assertNoRetiredRuntimeManifest(workspaceDir) {
   const { packageName, deps } = readPackageDeps(manifest);
   const relativePath = path.relative(repoRoot, manifest).replace(/\\/g, '/');
 
-  if (workspaceDir === retiredRuntimeDir || packageName === retiredRuntimeName) {
-    fail(`Workspace boundary violation: ${relativePath} reintroduces retired package ${retiredRuntimeName}.`);
-  }
-  if (
-    retiredRuntimeName in deps ||
-    Object.values(deps).some((specifier) => specifier === `npm:${retiredRuntimeName}` || specifier.startsWith(`npm:${retiredRuntimeName}@`))
-  ) {
-    fail(`Dependency boundary violation: ${relativePath} must not depend on retired package ${retiredRuntimeName}.`);
+  for (const dir of retiredRuntimes) {
+    const retiredRuntimeName = `@redemeine/${dir}`;
+    const retiredRuntimeDir = path.join(repoRoot, 'packages', dir);
+    if (workspaceDir === retiredRuntimeDir || packageName === retiredRuntimeName) {
+      fail(`Workspace boundary violation: ${relativePath} reintroduces retired package ${retiredRuntimeName}.`);
+    }
+    if (
+      retiredRuntimeName in deps ||
+      Object.values(deps).some((specifier) => specifier === `npm:${retiredRuntimeName}` || specifier.startsWith(`npm:${retiredRuntimeName}@`))
+    ) {
+      fail(`Dependency boundary violation: ${relativePath} must not depend on retired package ${retiredRuntimeName}.`);
+    }
   }
 }
 
 function assertNoRetiredRuntimeImports(workspaceDir) {
-  const sourceRoots = ['src', 'test', 'tests'].map((dir) => path.join(workspaceDir, dir)).filter((dir) => fs.existsSync(dir));
+  const sourceRoots = ['src', 'test', 'tests', 'integration'].map((dir) => path.join(workspaceDir, dir)).filter((dir) => fs.existsSync(dir));
   const sourceFiles = sourceRoots.flatMap((dir) => getAllTsFiles(dir, /\.(?:[cm]?[jt]s|[jt]sx)$/));
   for (const filePath of sourceFiles) {
     const source = fs.readFileSync(filePath, 'utf8');
-    if (retiredRuntimeImportPattern.test(source)) {
+    const retired = source.match(retiredRuntimeImportPattern);
+    if (retired) {
       const relativePath = path.relative(repoRoot, filePath).replace(/\\/g, '/');
-      fail(`Import boundary violation: ${relativePath} references retired package ${retiredRuntimeName}.`);
+      fail(`Import boundary violation: ${relativePath} references retired package @redemeine/${retired[1]}.`);
     }
   }
 }
@@ -163,7 +166,6 @@ function assertDependencyDirection() {
   const mongodbPackage = readJson(path.join(packageDirs.mongodb, 'package.json'));
   const routerPackage = readJson(path.join(packageDirs.routerCore, 'package.json'));
   const workerCorePackage = readJson(path.join(packageDirs.workerCore, 'package.json'));
-  const workerLitePackage = readJson(path.join(packageDirs.workerLite, 'package.json'));
 
   const coreDeps = {
     ...(corePackage.dependencies || {}),
@@ -197,10 +199,6 @@ function assertDependencyDirection() {
     {
       pkg: workerCorePackage,
       forbidden: ['@redemeine/projection-runtime-store-inmemory', '@redemeine/projection-runtime-store-mongodb', '@redemeine/projection-worker-lite']
-    },
-    {
-      pkg: workerLitePackage,
-      forbidden: ['@redemeine/projection-runtime-store-inmemory', '@redemeine/projection-runtime-store-mongodb', '@redemeine/projection-worker-core']
     }
   ];
 
@@ -236,8 +234,7 @@ function assertCoreImportBoundaries() {
 function assertRouterWorkerImportBoundaries() {
   const packageSources = [
     { name: '@redemeine/projection-router-core', src: path.join(packageDirs.routerCore, 'src') },
-    { name: '@redemeine/projection-worker-core', src: path.join(packageDirs.workerCore, 'src') },
-    { name: '@redemeine/projection-worker-lite', src: path.join(packageDirs.workerLite, 'src') }
+    { name: '@redemeine/projection-worker-core', src: path.join(packageDirs.workerCore, 'src') }
   ];
 
   for (const packageSource of packageSources) {

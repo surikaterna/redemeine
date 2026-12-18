@@ -4,7 +4,6 @@
 '@redemeine/projection-runtime-core': patch
 '@redemeine/projection-router-core': patch
 '@redemeine/projection-worker-core': patch
-'@redemeine/projection-worker-lite': patch
 '@redemeine/saga-runtime': patch
 '@redemeine/projection': patch
 '@redemeine/aggregate': patch

@@ -118,4 +118,4 @@ const next = produce(state, (draft) => {
 
 ## 8) Projection runtime v3 operations and release gates
 
-Use the [operational runbook and release gates](/docs/architecture/projection-runtime-vnext-runbook) for the mandatory checklist, integration matrix and worker-lite limitations. For a known hosted gap, follow the [explicit offline recovery procedure](../architecture/greenfield-projection-service.md#owner-lifecycle-and-proof). Never infer a missing interval from a target marker.
+Use the [operational runbook and release gates](/docs/architecture/projection-runtime-vnext-runbook) for the mandatory checklist and integration matrix. For a known hosted gap, follow the [explicit offline recovery procedure](../architecture/greenfield-projection-service.md#owner-lifecycle-and-proof). Never infer a missing interval from a target marker.

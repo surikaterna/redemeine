@@ -32,7 +32,6 @@ Redemeine is a composable toolkit for building event-sourced systems in TypeScri
 | `@redemeine/projection-runtime-store-mongodb` | MongoDB storage adapter for projection runtime |
 | `@redemeine/projection-router-core` | Event routing for projection dispatch |
 | `@redemeine/projection-worker-core` | Worker orchestration for projection processing |
-| `@redemeine/projection-worker-lite` | Lightweight standalone projection worker |
 
 ## Quick Start
 
