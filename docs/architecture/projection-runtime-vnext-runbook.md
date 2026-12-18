@@ -188,7 +188,6 @@ For hosted deployments, changing binaries cannot resolve an uncertain write or c
 - Production/runtime consumers must import v3 package entrypoints directly:
   - `@redemeine/projection-router-core`
   - `@redemeine/projection-worker-core`
-  - `@redemeine/projection-worker-lite`
   - `@redemeine/projection-runtime-core`
   - `@redemeine/projection-runtime-store-inmemory`
   - `@redemeine/projection-runtime-store-mongodb`
@@ -216,16 +215,6 @@ Run these focused suites to validate cross-package integration behavior before f
 | Watermark semantics | `pnpm --dir packages/projection-runtime-store-inmemory run test` and `pnpm --dir packages/projection-runtime-store-mongodb run test` | Conformance tests pass for `commitAtomicMany`, `highestWatermark`, `byLaneWatermark`, and rejection semantics |
 | Cross-package integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` and `pnpm run test:projection-mongo-real` | Authored fanout, replay and ordered commits in memory and on live MongoDB; separate router link union and store watermark checks |
 | Hosted replay and restart | `pnpm exec jest --runInBand greenfieldRestart` and `pnpm run test:projection-greenfield` | In-memory retry and replay across coordinator restarts; separate Rabbit/Mongo delivery and recovery checks. Progress is target-local, not a polling cutover checkpoint. |
-
-## Worker-lite limitations (intentional, non-blocking)
-
-`@redemeine/projection-worker-lite` is intentionally best-effort and is **not** a release gate for durable runtime guarantees.
-
-- No durable dedupe guarantees
-- No transactional/atomic persistence guarantees
-- No strong ordering guarantees across process boundaries
-
-Use `@redemeine/projection-worker-core` + runtime stores for production durability semantics.
 
 ## Release gate checklist (commands + evidence)
 

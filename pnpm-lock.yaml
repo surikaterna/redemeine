@@ -331,15 +331,6 @@ importers:
         specifier: ^5.8.3
         version: 5.9.3
 
-  packages/projection-worker-lite:
-    devDependencies:
-      tsup:
-        specifier: ^8.4.0
-        version: 8.5.1(jiti@1.21.7)(postcss@8.5.28)(tsx@4.22.4)(typescript@5.9.3)(yaml@2.9.1)
-      typescript:
-        specifier: ^5.8.3
-        version: 5.9.3
-
   packages/saga:
     dependencies:
       '@redemeine/aggregate':

@@ -35,8 +35,3 @@ export {
   type TapewormMongoRangeReader,
   type TapewormMongoRangeReaderOptions
 } from './tapewormMongoRangeReader';
-export {
-  createTapewormCompleteCommitRangeReader,
-  type TapewormIndexedCommit,
-  type TapewormIndexedCommitRangeCapability
-} from './tapewormRangeReader';
