@@ -37,10 +37,23 @@ class FakeCursor {
 
   constructor(private readonly rows: readonly ICommit[]) {}
 
-  sort(value: unknown): this { this.calls.push(['sort', value]); return this; }
-  hint(value: unknown): this { this.calls.push(['hint', value]); return this; }
-  limit(value: number): this { this.calls.push(['limit', value]); this.maximum = value; return this; }
-  batchSize(value: number): this { this.calls.push(['batchSize', value]); return this; }
+  sort(value: unknown): this {
+    this.calls.push(['sort', value]);
+    return this;
+  }
+  hint(value: unknown): this {
+    this.calls.push(['hint', value]);
+    return this;
+  }
+  limit(value: number): this {
+    this.calls.push(['limit', value]);
+    this.maximum = value;
+    return this;
+  }
+  batchSize(value: number): this {
+    this.calls.push(['batchSize', value]);
+    return this;
+  }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<ICommit> {
     for (const row of this.rows.slice(0, this.maximum)) yield row;
@@ -70,10 +83,17 @@ describe('Tapeworm Mongo complete range reader', () => {
     const rows = b < 0 ? [] : [commit(b)];
     const findOne = jest.fn(async () => rows[0] ?? null);
     const next = jest.fn(async () => rows[0] ?? null);
-    const sort = jest.fn(() => ({ hint: (name: string) => {
-      expect(name).toBe(validIndex.name);
-      return { limit: (count: number) => { expect(count).toBe(1); return { next }; } };
-    } }));
+    const sort = jest.fn(() => ({
+      hint: (name: string) => {
+        expect(name).toBe(validIndex.name);
+        return {
+          limit: (count: number) => {
+            expect(count).toBe(1);
+            return { next };
+          }
+        };
+      }
+    }));
     const find = jest.fn(() => ({ sort }));
     const mongo = { findOne, find, listIndexes: () => ({ toArray: async () => [validIndex] }) } as unknown as Collection<ICommit>;
     const reader = createTapewormMongoCompleteCommitRangeReader({ collection: mongo, partitionId: PARTITION });
@@ -95,7 +115,8 @@ describe('Tapeworm Mongo complete range reader', () => {
     const reader = createTapewormMongoCompleteCommitRangeReader({ collection: source.value, partitionId: PARTITION });
     const result = await reader.readCompleteRange(request);
     expect(source.find).toHaveBeenCalledWith({
-      streamId: STREAM, commitSequence: { $gt: -1, $lte: 2 }
+      streamId: STREAM,
+      commitSequence: { $gt: -1, $lte: 2 }
     });
     expect(source.cursor.calls).toEqual([
       ['sort', { commitSequence: 1 }],
@@ -139,7 +160,9 @@ describe('Tapeworm Mongo complete range reader', () => {
     const source = collection(rows);
     const reader = createTapewormMongoCompleteCommitRangeReader({ collection: source.value, partitionId: PARTITION });
     await expect(reader.readCompleteRange({ ...request, throughSequence: 0 })).resolves.toMatchObject({
-      status: 'incomplete', reason: 'history_unavailable', continuationAfterSequence: null
+      status: 'incomplete',
+      reason: 'history_unavailable',
+      continuationAfterSequence: null
     });
   });
 
