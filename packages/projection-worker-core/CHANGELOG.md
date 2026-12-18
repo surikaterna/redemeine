@@ -1,5 +1,85 @@
 # @redemeine/projection-worker-core
 
+## 1.0.0-pre.6
+
+### Major Changes
+
+- [#182](https://github.com/surikaterna/redemeine/pull/182) [`d794867`](https://github.com/surikaterna/redemeine/commit/d79486779a3ce0ce9a344fa68eb129aaefe72460) Thanks [@spralle](https://github.com/spralle)! - Load joined memberships and their candidate projection documents in one MongoDB snapshot on uncontended turns. Keep projection callbacks outside the read transaction and reload under ordered target lanes on contention. A separate transactional presence fence serializes omitted-candidate absence checks with creations without writing anything synthetic to views or membership. Provision the reserved `_redemeine_join_document_fences` collection. Custom adapters must explicitly attest atomic absence support on snapshots before receiving absent-candidate fences.
+
+  Initialize joined Mongo stores before consumption to verify sidecar write access without rotating the fence. Joined fallback commits preserve the original write identity of each target; a concurrent turn triggers a reload instead of a stale write.
+
+  This changes the core and worker set-v1 adapter contract. Adapters must advertise `joinedCommitEvidenceCapability: 'read-bound-original-v2'`, support `atomic-all-joined-witnessed`, and forward the original same-store snapshot unchanged. Missing commit evidence or negotiation is rejected rather than treated as a raw `atomic-all` write.
+
+  Witnessed plans carry the exact read's opaque ID. A different genuine read of the same turn cannot substitute for the read used to reduce the plan.
+
+  MongoDB startup requires provisioning the sidecar with worker update and upsert grants. Both stock joined stores accept only witnessed set-v1 turns. Wrappers must honor the new forwarding contract.
+
+- [#195](https://github.com/surikaterna/redemeine/pull/195) [`e64eb72`](https://github.com/surikaterna/redemeine/commit/e64eb72378659b6b1efbc80f4755239142187ffe) Thanks [@spralle](https://github.com/spralle)! - Remove `createProjectionWorkerCore`, `createProjectionWorkerReplayPollingAdapter` and their push, batching, state-cache, replay and routing contracts. Use `createGreenfieldProjectionCommitCoordinator` for authored source commits and import router types from `@redemeine/projection-router-core`. There is no push or polling compatibility layer. The indexed commit coordinator and hosted recovery remain available.
+
+- [#182](https://github.com/surikaterna/redemeine/pull/182) [`5e6dada`](https://github.com/surikaterna/redemeine/commit/5e6dada1e7361761a92ee643112c1a94bd3c6972) Thanks [@spralle](https://github.com/spralle)! - Use the dedicated Mongo and in-memory joined store factories for set-v1. The coordinator receives a scoped snapshot-and-witnessed-turn port; readiness stays with the host. The old Mongo constructor rejects joined options and the old in-memory adapter no longer handles set-v1. Direct, scalar, and legacy batch APIs remain available on separate resources.
+
+  Approve an empty joined namespace and build it through complete source turns. The stopped inventory import API and revision-zero seed rows are no longer supported. Typed first-attach initialization still reads aggregate snapshots or named projections and writes the result in the admitted turn. Mongo retains the joined presence fence, its read-only catalog preflight and its separate transactional startup probe.
+
+  Use `storeBindings` for every definition in a multi-definition queue that includes set-v1. The coordinator resolves and validates the bindings at registration, before dispatch. Single-definition and non-set shared-store registrations still use `store`. Coverage advances only once all definitions finish.
+
+### Minor Changes
+
+- [#178](https://github.com/surikaterna/redemeine/pull/178) [`10b582a`](https://github.com/surikaterna/redemeine/commit/10b582a40cdbc95b8875a459f20dd0b5b2629ed8) Thanks [@spralle](https://github.com/spralle)! - Initialize an explicitly attached native projection join from either a typed aggregate snapshot or a named projection document. Keep live aggregate events, ordinary forward-only subscriptions, and membership controls unchanged. Deployment-bound readers choose exact inclusive source-commit proof or explicit unknown coverage; both native stores persist initialized membership provenance atomically with the target, progress, and configured change history.
+
+  Prepared native turns reuse a fenced read set across seed waits, and recorded turns recover exact durable receipts after a seed provider failure. New Mongo receipts with seed provenance intern repeated descriptors on disk without changing public ordered transitions. Upgrade raw readers before using the new encoding; forward-only cutover and seed reads do not bridge pre-activation events.
+
+  An initialized attach resolves unknown membership after the handler returns, before `afterEach` or the next event can observe an uninitialized draft. Membership discovery can batch keys from sibling handlers on the same event without applying their edits, initializers, or hooks.
+
+  Growing the validated required membership set no longer consumes the ordinary replan allowance. This lets retained fanout with non-portable state complete even when sibling probing cannot batch it; snapshot counts are not reduced.
+
+  Reject inherited or accessor seed write metadata without invoking it. A reader must return `null` to request a retry for an unavailable seed; `undefined` is malformed. Do not mutate in-flight source-commit inputs; the coordinator path does not add a full-target copy.
+
+  Validate optional write-envelope fields even on raw requests without a seed version. Transparent outer proxies can still forward ordinary unversioned requests.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`d2c5268`](https://github.com/surikaterna/redemeine/commit/d2c526822896bd921be145d23e80ce64e8d4f010) Thanks [@spralle](https://github.com/spralle)! - Opt into `definitionWidth: 2` to overlap adjacent independent definitions within one greenfield delivery. The default remains serial. An independent sibling may commit before a failure; replay uses target-local progress. Uncertain mutations hold the whole owner until every original operation is resolved.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`feb0d97`](https://github.com/surikaterna/redemeine/commit/feb0d972f3aad70da2f90e6851eb96d4e3d1da10) Thanks [@spralle](https://github.com/spralle)! - Expose synchronous direct routing preparation and an existing-collection check for a second owner-fenced Mongo context. The source-only Rabbit qualification path reserves every destination through retry and settles individually in arrival order. Public delivery and credit defaults remain one.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`91a8bc8`](https://github.com/surikaterna/redemeine/commit/91a8bc88d565cbdb9de11eae1c12363284717cc1) Thanks [@spralle](https://github.com/spralle)! - Support typed aggregate snapshot and named view initialization on effective first attach in the single-owner projection service. Bind one reader to each declared seed and use either target-local progress placement. The service commits membership provenance, state, progress and optional history together. Indexed deployments still require `own_record` for initialization.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`efad34d`](https://github.com/surikaterna/redemeine/commit/efad34dc5b3202908b6e788fb1c422d92b91d739) Thanks [@spralle](https://github.com/spralle)! - Add a greenfield commit path with target-local replay for both marker placements, binding-local join cardinality over one membership record shape, and optional per-application JSON Patch history. Expose a transport-independent dispatch port and an atomic persistence contract with an in-memory reference implementation.
+
+  Greenfield admission rejects ambiguous mixes of explicit set bindings and plain sibling joins. The indexed coordinator remains available separately.
+
+- [#177](https://github.com/surikaterna/redemeine/pull/177) [`b3bd3b9`](https://github.com/surikaterna/redemeine/commit/b3bd3b92462cfffd7fd835ae065e4ef660750fa6) Thanks [@spralle](https://github.com/spralle)! - Add opt-in native projection join membership sets. `.joinRight()` selects candidate targets from typed events; joined handlers receive the deduplicated union with saved members and explicitly attach or detach their current target. Registration rejects selector maps without set-mode opt-in. Native stores fence even empty membership observations atomically with document writes, source progress and change receipts. Existing singleton generations stay unchanged; set generations require an explicit forward cutover and dedicated Mongo collections.
+
+  After explicit `.deduplication(...)`, `.build()` infers a commit-native definition through subsequent fluent calls; `.buildCommitDefinition()` remains available. MongoDB confirms an unknown set-turn outcome only from its durable receipt or an attempt-specific progress witness with matching document and membership writes.
+
+  Source-order ports now require an authoritative, versioned dispatch binding proof before admitting coverage. Set-mode writes reject malformed Unicode identifiers, and deterministic persisted membership validation failures are terminal.
+
+  Matching durable receipts take precedence over capacity errors from a stale membership snapshot. Final staged sets are validated at event boundaries; idempotent edge operations do not rebuild the set. Scalar manifest field order is preserved on disk for compatibility with older binders.
+
+  Public authored join definitions register with the native coordinator without a cast. Raw selector output is bounded before deduplication. After native admission, workers check durable approval identity without reading the view or membership collections.
+
+  Native set startup verifies empty document and membership collections with simple collation. Aggregate final membership fence budgets match the snapshot read budgets in both stores.
+
+  Native workers replan from the original event keys and candidates after a write conflict. They also retry an over-capacity discovery once from the original keys when accumulated discovery keys may be stale, even with change recording disabled. A stored JSON `null` is not reinitialized as a missing document.
+
+  Native workers reject promise-returning handlers before hooks or persistence. Legacy projection executors and the single-document testing fixture reject raw candidate-selector fields, even empty maps without set-mode opt-in.
+
+### Patch Changes
+
+- [#189](https://github.com/surikaterna/redemeine/pull/189) [`e20aa47`](https://github.com/surikaterna/redemeine/commit/e20aa471b4491c43532fee3b6c1682262a810567) Thanks [@spralle](https://github.com/spralle)! - Keep finalized greenfield projection state between handlers and in storage, including equal-content replacements that change object key order. Record unchanged primitive visits as no-ops and preserve distinct equal-array replacements. History replays JSON values, including array order, without requiring object key order or materializing content-noop join candidates.
+
+- [#189](https://github.com/surikaterna/redemeine/pull/189) [`511ec39`](https://github.com/surikaterna/redemeine/commit/511ec396eb0f00323aed80629c74c2314a5ea36c) Thanks [@spralle](https://github.com/spralle)! - Use revision- and incarnation-fenced Mongo field updates for controlled greenfield projection turns. Preserve finalized BSON member order without changing JSON-value history, keep no-op writes metadata-only, and retain full writes for commands that cannot be lowered safely.
+
+  Lower ordered field additions and removals from copied objects and tail edits from copied arrays without resending retained payloads. Reuse snapshot validation for unchanged primitive operands.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`6f04f44`](https://github.com/surikaterna/redemeine/commit/6f04f4419584eb23800852be6fddc47cab84fde5) Thanks [@spralle](https://github.com/spralle)! - Reuse immutable event data for greenfield first attach and offline recovery without duplicating payloads. A lean recovery reader now transfers the complete result graph (including aliases) to the worker before replay; dispatch receives deeply frozen commits. Indexed coordinators configured with join initializers likewise take ownership of their dispatched commits and gap results, and invoke selectors without a receiver. Providers must return plain JSON with dense built-in arrays, not subclass instances or host objects, and must not mutate transferred data after handing it off. Projection drafts and seed-state provider contracts are unchanged.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`28d4f42`](https://github.com/surikaterna/redemeine/commit/28d4f4250f5ba7e82a2525afb9f11b73ca6a1eaf) Thanks [@spralle](https://github.com/spralle)! - Preserve non-enumerable own event handlers and candidate selectors when registering indexed and greenfield projections, so matching deliveries no longer silently skip their effects.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`0de61ce`](https://github.com/surikaterna/redemeine/commit/0de61ce0d21d75bc3a5a22e119c70c7e78bc9aa6) Thanks [@spralle](https://github.com/spralle)! - Reserve direct targets before reading state and joined projection generations before discovering membership. Keep hosted processing serial and stop queued deliveries when an earlier turn fails or its write outcome is unknown.
+
+- Updated dependencies [[`10b582a`](https://github.com/surikaterna/redemeine/commit/10b582a40cdbc95b8875a459f20dd0b5b2629ed8), [`7c687e6`](https://github.com/surikaterna/redemeine/commit/7c687e6072f1f7586a978987674399850bd9d9e8), [`e20aa47`](https://github.com/surikaterna/redemeine/commit/e20aa471b4491c43532fee3b6c1682262a810567), [`91a8bc8`](https://github.com/surikaterna/redemeine/commit/91a8bc88d565cbdb9de11eae1c12363284717cc1), [`511ec39`](https://github.com/surikaterna/redemeine/commit/511ec396eb0f00323aed80629c74c2314a5ea36c), [`efad34d`](https://github.com/surikaterna/redemeine/commit/efad34dc5b3202908b6e788fb1c422d92b91d739), [`6f04f44`](https://github.com/surikaterna/redemeine/commit/6f04f4419584eb23800852be6fddc47cab84fde5), [`d794867`](https://github.com/surikaterna/redemeine/commit/d79486779a3ce0ce9a344fa68eb129aaefe72460), [`b3bd3b9`](https://github.com/surikaterna/redemeine/commit/b3bd3b92462cfffd7fd835ae065e4ef660750fa6), [`f5e5a59`](https://github.com/surikaterna/redemeine/commit/f5e5a598c97a1b940f309faeab59084f6e81cee4), [`36e476e`](https://github.com/surikaterna/redemeine/commit/36e476e5d2246e7cb3a4891cbfb36b1a98da51c5), [`25d1d29`](https://github.com/surikaterna/redemeine/commit/25d1d290fbc5662dc1eb1e101d4518c3ba9335b1), [`5e6dada`](https://github.com/surikaterna/redemeine/commit/5e6dada1e7361761a92ee643112c1a94bd3c6972)]:
+  - @redemeine/projection@0.2.0-pre.6
+  - @redemeine/projection-runtime-core@1.0.0-pre.2
+
 ## 1.0.0-pre.5
 
 ### Minor Changes
