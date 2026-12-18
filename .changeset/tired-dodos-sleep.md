@@ -2,7 +2,6 @@
 '@redemeine/projection-runtime-store-inmemory': patch
 '@redemeine/projection-runtime-store-mongodb': patch
 '@redemeine/projection-runtime-core': patch
-'@redemeine/projection-router-core': patch
 '@redemeine/projection-worker-core': patch
 '@redemeine/saga-runtime': patch
 '@redemeine/projection': patch

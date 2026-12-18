@@ -9,14 +9,13 @@ const projectionSrcDir = path.join(repoRoot, 'packages', 'projection', 'src');
 
 const packageDirs = {
   projection: path.join(repoRoot, 'packages', 'projection'),
-  routerCore: path.join(repoRoot, 'packages', 'projection-router-core'),
   workerCore: path.join(repoRoot, 'packages', 'projection-worker-core'),
   core: path.join(repoRoot, 'packages', 'projection-runtime-core'),
   inmemory: path.join(repoRoot, 'packages', 'projection-runtime-store-inmemory'),
   mongodb: path.join(repoRoot, 'packages', 'projection-runtime-store-mongodb')
 };
 
-const retiredRuntimes = ['projection-runtime', 'projection-worker-lite'];
+const retiredRuntimes = ['projection-runtime', 'projection-worker-lite', 'projection-router-core'];
 
 const runtimePackageNames = new Set([
   '@redemeine/projection-runtime',
@@ -32,7 +31,7 @@ const concreteStoreImportPattern = /from\s+['"]@redemeine\/projection-runtime-st
 
 const concreteStoreDynamicImportPattern = /import\s*\(\s*['"]@redemeine\/projection-runtime-store-(inmemory|mongodb)(?:\/[^'"]*)?['"]\s*\)/;
 const retiredRuntimeImportPattern =
-  /\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"`](?:@redemeine\/|(?:\.\.?\/)+(?:packages\/)?)(projection-runtime|projection-worker-lite)(?:\/[^'"`]*)?['"`]/;
+  /\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"`](?:@redemeine\/|(?:\.\.?\/)+(?:packages\/)?)(projection-runtime|projection-worker-lite|projection-router-core)(?:\/[^'"`]*)?['"`]/;
 
 const errors = [];
 
@@ -164,7 +163,6 @@ function assertDependencyDirection() {
   const corePackage = readJson(path.join(packageDirs.core, 'package.json'));
   const inmemoryPackage = readJson(path.join(packageDirs.inmemory, 'package.json'));
   const mongodbPackage = readJson(path.join(packageDirs.mongodb, 'package.json'));
-  const routerPackage = readJson(path.join(packageDirs.routerCore, 'package.json'));
   const workerCorePackage = readJson(path.join(packageDirs.workerCore, 'package.json'));
 
   const coreDeps = {
@@ -195,7 +193,6 @@ function assertDependencyDirection() {
   }
 
   const packageDepsToCheck = [
-    { pkg: routerPackage, forbidden: ['@redemeine/projection-runtime-store-inmemory', '@redemeine/projection-runtime-store-mongodb'] },
     {
       pkg: workerCorePackage,
       forbidden: ['@redemeine/projection-runtime-store-inmemory', '@redemeine/projection-runtime-store-mongodb', '@redemeine/projection-worker-lite']
@@ -231,20 +228,12 @@ function assertCoreImportBoundaries() {
   }
 }
 
-function assertRouterWorkerImportBoundaries() {
-  const packageSources = [
-    { name: '@redemeine/projection-router-core', src: path.join(packageDirs.routerCore, 'src') },
-    { name: '@redemeine/projection-worker-core', src: path.join(packageDirs.workerCore, 'src') }
-  ];
-
-  for (const packageSource of packageSources) {
-    const tsFiles = getAllTsFiles(packageSource.src);
-    for (const filePath of tsFiles) {
-      const source = fs.readFileSync(filePath, 'utf8');
-      if (concreteStoreImportPattern.test(source) || concreteStoreDynamicImportPattern.test(source)) {
-        const relativePath = path.relative(repoRoot, filePath).replace(/\\/g, '/');
-        errors.push(`Import boundary violation: ${relativePath} in ${packageSource.name} imports a concrete projection store package.`);
-      }
+function assertWorkerImportBoundaries() {
+  for (const filePath of getAllTsFiles(path.join(packageDirs.workerCore, 'src'))) {
+    const source = fs.readFileSync(filePath, 'utf8');
+    if (concreteStoreImportPattern.test(source) || concreteStoreDynamicImportPattern.test(source)) {
+      const relativePath = path.relative(repoRoot, filePath).replace(/\\/g, '/');
+      errors.push(`Import boundary violation: ${relativePath} in @redemeine/projection-worker-core imports a concrete projection store package.`);
     }
   }
 }
@@ -272,7 +261,7 @@ function assertProjectionDefinitionOnly() {
 function run() {
   assertDependencyDirection();
   assertCoreImportBoundaries();
-  assertRouterWorkerImportBoundaries();
+  assertWorkerImportBoundaries();
   assertProjectionDefinitionOnly();
   for (const workspaceDir of getWorkspaceDirs()) {
     assertNoRetiredRuntimeManifest(workspaceDir);
