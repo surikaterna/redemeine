@@ -56,7 +56,7 @@ Legend: ✅ allowed, ❌ forbidden, — same package
 ### Projection runtime v1 retirement guardrail
 
 - The private `@redemeine/projection-runtime` v1 workspace was removed. Do not recreate it or add dependencies or source/test imports pointing to it.
-- Use the split runtime packages (`@redemeine/projection-router-core`, `@redemeine/projection-worker-core`, `@redemeine/projection-runtime-core`, and store adapters) based on responsibility.
+- Use the split runtime packages (`@redemeine/projection-worker-core`, `@redemeine/projection-runtime-core`, and store adapters) based on responsibility.
 - Author definitions and mint join initializer tokens at `@redemeine/projection`. Runtime integrations can use `@redemeine/projection/seed-contract` to recognize tokens and validate declarations; it does not bind readers, authorize reads, or perform I/O.
 
 ## Migration Mapping (Legacy -> Package Imports)

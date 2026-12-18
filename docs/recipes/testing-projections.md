@@ -112,7 +112,7 @@ const next = produce(state, (draft) => {
 
 ## 7) Test routing and replay separately
 
-- **Indexed reverse routing:** `reverseSemanticsContract` and `createReverseSemanticsContract` describe adds and removes. Relink with a remove and an add, not a replace. Test missing reverse targets and missing-link removal as router warnings in `packages/projection-router-core/test/createProjectionRouter.test.ts`. Raw indexed `reverseSubscribeStreams` is not a hosted registration option.
+- **Indexed reverse routing:** `reverseSemanticsContract` and `createReverseSemanticsContract` describe adds and removes. Relink with a remove and an add, not a replace. Assert that raw reverse events reach saved members as in `packages/projection-worker-core/test/commitCoordinator.test.ts`. Do not expect standalone router warnings. Raw indexed `reverseSubscribeStreams` is not a hosted registration option.
 - **Hosted membership:** Test `context.unsubscribeFrom` against two subscribers. Only the acting target should detach. An absent edge is a no-op; a saved membership pointing to a missing view is a terminal error, not warn-and-skip.
 - **Hosted replay:** Redeliver a commit after membership changes. Covered targets skip it; a newly eligible target without coverage can apply it. Exercise both progress placements and failed publication with `pnpm exec jest --runInBand greenfieldRestart greenfieldMembership greenfieldOutcomes`.
 

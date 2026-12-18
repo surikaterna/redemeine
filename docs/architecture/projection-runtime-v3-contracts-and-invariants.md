@@ -23,19 +23,11 @@ The [single-owner ADR](projection-runtime-simplicity.md) supersedes these requir
 
 ## 3) Routing fanout keying and deterministic source
 
-- Router output is a fanout envelope keyed by:
-  - `projectionName`
-  - `targetDocId`
-- Canonical lane/shard key source is fixed to:
-  - ``${projectionName}:${targetDocId}``
-- This source string must be carried in the router fanout envelope contract.
+The retired standalone router returned fanout envelopes with lane keys of the form ``${projectionName}:${targetDocId}``. Its links-first ordering and pre-routing link mutations were specific to that API.
 
 ## 4) Indexed reverse streams and join-link fanout expectations
 
-- `join` events are routed only when link/subscription resolution identifies target document(s).
-- Raw indexed `reverseSubscribeStreams` and dynamic join-link updates are expected to produce deterministic fanout behavior:
-  - add/remove link operations must map to predictable routing decisions
-  - missing reverse targets are observable via warnings/diagnostics, not silent mutation
+Indexed `reverseSubscribeStreams` handlers route through saved links or membership. The standalone router's warn-and-skip behavior for missing reverse targets and removals was not an indexed coordinator guarantee. For hosted membership failures, see the [operational runbook](projection-runtime-vnext-runbook.md).
 
 ## 5) Store write contract and atomicMany result
 

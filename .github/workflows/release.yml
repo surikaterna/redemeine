@@ -114,7 +114,6 @@ jobs:
         run: >-
           pnpm exec turbo run test --continue
           --filter=@redemeine/projection
-          --filter=@redemeine/projection-router-core
           --filter=@redemeine/projection-runtime-core
           --filter=@redemeine/projection-runtime-store-inmemory
           --filter=@redemeine/projection-runtime-store-mongodb
