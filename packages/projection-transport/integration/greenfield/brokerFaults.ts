@@ -1,10 +1,58 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import type { ChannelModel } from 'amqplib';
 import type { MongoClient } from 'mongodb';
+import { adaptLeanRabbitChannel, LeanProjectionRabbitWorker } from '../../src';
 import type { GreenfieldProjectionService } from '../../src/greenfield';
+import { waitForSettlement } from '../settlementWait';
 import { awaitEvidence, count, definition, type Fixture, marker, type Mode, ORDER, viewRows, wire } from './fixture';
 import { gates, receive } from './gates';
 import { rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
 import { requireCommands } from './trace';
+
+export async function throwingAck(f: Fixture, rabbit: ChannelModel) {
+  const original = wire(0, 'bump');
+  const dispatched: string[] = [];
+  const owner = () =>
+    new LeanProjectionRabbitWorker({
+      ...f.options,
+      coordinator: {
+        async process({ commitId }) {
+          dispatched.push(commitId);
+          return { status: 'completed' };
+        }
+      }
+    });
+  const first = owner();
+  await first.resume(async () => true);
+  const channel = await rabbit.createChannel();
+  channel.ack = () => {
+    throw new Error('injected loss before ACK reached broker');
+  };
+  await first.start(adaptLeanRabbitChannel(channel));
+  await f.publish(original);
+  const failed = await awaitEvidence(() => f.trace.settled.shift(), 'throwing ACK');
+  assert.equal(failed.event.kind, 'ack_uncertain');
+  const listener = new AbortController();
+  const closed = once(channel, 'close', { signal: listener.signal });
+  const stopped = Promise.all([closed, first.stop()]).then(() => undefined);
+  await waitForSettlement(stopped, 5000).finally(() => listener.abort());
+  assert.equal(first.paused?.kind, 'settlement_uncertain');
+  assert.deepEqual(dispatched, [original.id]);
+
+  const successor = owner();
+  const next = adaptLeanRabbitChannel(await rabbit.createChannel());
+  await assert.rejects(successor.start(next), /ownership_unconfirmed/);
+  await successor.resume(async () => true);
+  await successor.start(next);
+  const replay = await awaitEvidence(() => f.trace.settled.shift(), 'successor after throwing ACK');
+  await waitForSettlement(successor.stop(), 5000);
+  assert.equal(replay.event.kind, 'ack');
+  assert.equal(replay.timing.redelivered, true);
+  assert.deepEqual(dispatched, [original.id, original.id]);
+  assert.deepEqual(f.trace.settled, []);
+  assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 0);
+}
 
 export async function lostAck(f: Fixture, mode: Mode) {
   const registration = definition(mode, 'direct');
@@ -14,7 +62,8 @@ export async function lostAck(f: Fixture, mode: Mode) {
     const service = await f.open([registration], { rabbitUrl: proxy.url });
     await service.start();
     assert.deepEqual(proxy.methods, rabbitStartup);
-    await f.publish(wire(0, 'bump'));
+    const original = wire(0, 'bump');
+    await f.publish(original);
     await awaitEvidence(() => (proxy.dropped ? true : undefined), 'real basic.ack dropped');
     assert.deepEqual(proxy.methods.slice(8), ['60.80']);
     const first = f.trace.settled.shift()!;
@@ -25,6 +74,7 @@ export async function lostAck(f: Fixture, mode: Mode) {
     await service.start();
     const replay = await awaitEvidence(() => f.trace.settled.shift(), 'broker redelivery after lost ACK');
     assert(replay.timing.redelivered);
+    assert.equal(replay.timing.messageId, original.id);
     assert.equal(replay.event.kind, 'ack');
     requireCommands(f.trace.sample(f.db.databaseName, replay.timing), gates(mode).duplicate);
     assert.equal(await count(f.db, registration), 1);
@@ -117,6 +167,7 @@ export async function drainOwnership(f: Fixture, control: MongoClient) {
     await f.publish(wire(0, 'bump'));
     await awaitEvidence(() => (f.trace.commands.size ? true : undefined), 'first admitted turn');
     await f.publish(wire(1, 'bump'));
+    assert.equal((await f.rabbit.checkQueue(f.queue)).messageCount, 1);
     const shutdown = service.shutdown();
     await assert.rejects(f.open([registration]), /owner active or unclean/);
     await assertNoControl(service);
@@ -153,24 +204,57 @@ async function assertNoControl(service: GreenfieldProjectionService) {
   );
 }
 
+function padded(event: string, bytes: number) {
+  const message = wire(0, event);
+  message.body = Buffer.concat([message.body, Buffer.alloc(bytes - message.body.length, 0x20)]);
+  return message;
+}
+
+async function boundary(f: Fixture, service: GreenfieldProjectionService, message: ReturnType<typeof wire>, reject: boolean) {
+  await f.publish(message);
+  const { event, timing } = await awaitEvidence(() => f.trace.settled.shift(), 'startup settlement');
+  assert.equal(event.kind, reject ? 'permanent' : 'ack');
+  assert.equal(timing.messageId, message.id);
+  assert.equal(timing.bodyBytes, message.body.length);
+  assert.equal(timing.redelivered, false);
+  if (reject) {
+    const dead = await awaitEvidence(async () => (await f.rabbit.get(f.dead, { noAck: true })) || undefined, 'actual Rabbit dead letter');
+    assert.equal(dead.properties.messageId, message.id);
+    assert.deepEqual(dead.content, message.body);
+  }
+  assert.equal(service.paused, undefined);
+  assert.deepEqual(f.trace.settled, []);
+  assert.deepEqual(f.trace.drain(), []);
+  return { kind: event.kind, bytes: timing.bodyBytes, ...(event.reason !== undefined && { reason: event.reason }) };
+}
+
 export async function pristineStartup(f: Fixture) {
   const mode = ['in_document', false] as const;
   const registration = definition(mode, 'direct');
-  const service = await f.open([registration]);
+  const pauses: string[] = [];
+  const service = await f.open([registration], {
+    observePause: ({ kind }) => {
+      pauses.push(kind);
+    }
+  });
   await service.start();
   assert.deepEqual(await f.db.listCollections().toArray(), []);
   await f.deadLetterQueue();
   const valid = wire(0, 'not-handled');
   await receive(f, valid, []);
-  f.rabbit.sendToQueue(f.queue, Buffer.from('malformed'));
-  await f.rabbit.waitForConfirms();
-  const disposition = await awaitEvidence(() => f.trace.settled.shift(), 'malformed rejection');
-  assert.equal(disposition.event.kind, 'permanent');
-  const dead = await awaitEvidence(async () => (await f.rabbit.get(f.dead, { noAck: true })) || undefined, 'actual Rabbit dead letter');
-  assert.equal(dead.content.toString(), 'malformed');
-  assert.deepEqual(f.trace.drain(), []);
+  const wrong = wire(0, 'bump');
+  wrong.body = Buffer.from(JSON.stringify({ ...JSON.parse(wrong.body.toString()), partitionId: 'other' }));
+  const limit = f.options.maxMessageBytes;
+  const malformed = await boundary(f, service, { ...wire(0, 'bump'), body: Buffer.from('malformed') }, true);
+  const wrongPartition = await boundary(f, service, wrong, true);
+  const oversized = await boundary(f, service, padded('bump', limit + 1), true);
+  const atLimit = await boundary(f, service, padded('not-handled', limit), false);
   await service.shutdown();
+  assert.deepEqual(pauses, []);
+  assert.deepEqual(f.trace.settled, []);
+  for (const queue of [f.queue, f.dead]) assert.equal((await f.rabbit.checkQueue(queue)).messageCount, 0);
   assert.deepEqual(f.trace.drain(), []);
   assert.deepEqual(await f.db.listCollections().toArray(), []);
   await f.mark(false);
+  return { malformed: malformed.reason, wrongPartition: wrongPartition.reason, oversized, atLimit };
 }

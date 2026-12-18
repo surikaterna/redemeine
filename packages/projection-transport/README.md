@@ -49,13 +49,7 @@ the qualified classic queue and target-local progress; unresolved writes still f
 the owner. Queue deletion tests cancellation only, not preservation of deleted messages.
 
 Run `pnpm run test:projection-greenfield` from the repository root for the integrated
-[qualification](../../docs/architecture/greenfield-projection-qualification.md). To test
-only the lower-level Rabbit adapter with a typed dispatch stub:
-
-```sh
-RABBIT_URL=amqp://guest:guest@127.0.0.1:5672 \
-  pnpm --dir packages/projection-transport exec tsx --tsconfig tsconfig.integration.json integration/realLeanRabbit.ts
-```
+[qualification](../../docs/architecture/greenfield-projection-qualification.md).
 
 ## Legacy accepted-baseline adapter
 

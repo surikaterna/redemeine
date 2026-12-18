@@ -70,6 +70,17 @@ This does not qualify indexed confirmed delayed-retry topology, source authority
 
 The receipt checks both own-record cursors, history identities and seed provenance, successful majority+journal transaction completions before local ACK calls, two outgoing `60.80` methods and empty queues after shutdown. The tap does not establish wire tags or broker confirmation. This is not equivalence to indexed coverage, approvals or retry protocols; the indexed tests remain required.
 
+## Rabbit delivery assurance (PR #201)
+
+The hosted smoke and `leanRabbitWorker.test.ts` replace the standalone `realLeanRabbit.ts` dispatch stub:
+
+- `drainOwnership` checks prefetch and drain with another delivery queued. `retryBeforeSettlement` checks partial retry against Mongo; worker tests check sparse dispatch.
+- `pristineStartup` records `deadLetter`: malformed JSON, a wrong-partition bump and a valid bump one byte over the limit each settle permanently once with the expected reason and unchanged DLQ bytes and ID. The same consumer ACKs an unhandled event exactly at the limit. No pause, Mongo commands or collections are expected.
+- `latePublication` fences unresolved work and checks transaction proof before redelivery and fresh work. Worker tests cover stop during unresolved dispatch. `lostAck` drops a real ACK and checks same-ID replay without duplicate effects.
+- `throwingAck` exercises the standalone adapter, whose channel close differs from hosted shutdown. A throwing ACK yields `ack_uncertain`; stopping must close the channel and retain `settlement_uncertain`. Rabbit redelivers the original commit ID to a successor only after explicit ownership confirmation.
+
+`realStack.ts` crash and reconnect cases overlap in outcome with hosted `processDeath` (SIGKILL, owner fence and requeue), partial completion (#199/#200), lost ACK and `asymmetricLoss` (exclusive restart and ordered redelivery). These are not identical crash points. Keep the indexed gates for before-save, after-P, after-all and after-coverage barriers, `none` duplicate effects, queue coverage, source-gap catch-up and confirmed delayed retry. Hosted replay does not automatically repair gaps or qualify that retry protocol.
+
 ## Historical PR #183 results (before unified sets for plain joins)
 
 Measured the implementation revision `6c59ebbd0ce840bf2c1c55a6a261635a68f95c7a` on Node 24.21.0 / pnpm 11.9.0 with RabbitMQ 4.1.4. The full runs measure 100 turns after 10 warmups in each of 32 cells; the MongoDB 8.0.14 smoke passed with 6 measured + 10 warmups per cell. The host trace found only configured Rabbit and the three Mongo endpoints; 3 opens, 3 fsyncs and 1 unlink for the epoch, and no warm-delivery file calls. The Linux gate accounts separately for at most one runtime clock-calibration file probe before the first ACK. No application Mongo command or connection occurred on startup.

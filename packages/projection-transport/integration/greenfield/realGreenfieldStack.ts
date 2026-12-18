@@ -4,7 +4,7 @@ import { connect } from 'amqplib';
 import { MongoClient } from 'mongodb';
 import { benchmarkDirect, benchmarkPlain, benchmarkSailing, benchmarkSingleRoute } from './benchmark';
 import { overflowWithConcern, storedOverflow } from './storedOverflow';
-import { drainOwnership, lostAck, partialDefinitions, pristineStartup } from './brokerFaults';
+import { drainOwnership, lostAck, partialDefinitions, pristineStartup, throwingAck } from './brokerFaults';
 import { coldSharedEngine, partialOverlap, uncertainPair } from './definitionOverlap';
 import { directCases, directOverlap, routingCases, routingFailure } from './deliveryOverlap';
 import { asymmetricLoss } from './exclusiveAdmission';
@@ -83,7 +83,17 @@ async function main() {
       await run(`queue_${name}`, (f) => refusesQueue(f, topology));
       console.log(`Unsupported queue rejected: ${name}`);
     }
-    await run('startup', pristineStartup);
+    const deadLetter = await run('startup', async (f) => {
+      const evidence = await pristineStartup(f);
+      const limit = f.options.maxMessageBytes;
+      assert.deepEqual(evidence, {
+        malformed: 'Rabbit message is not valid UTF-8 JSON.',
+        wrongPartition: 'Commit partitionId does not match the queue partition.',
+        oversized: { kind: 'permanent', bytes: limit + 1, reason: 'Rabbit message exceeds maxMessageBytes.' },
+        atLimit: { kind: 'ack', bytes: limit }
+      });
+      return evidence;
+    });
     await run('overflow_direct', (f) => storedOverflow(f, 'direct', false));
     await run('overflow_single', (f) => storedOverflow(f, 'plain', false));
     await run('overflow_transaction', (f) => storedOverflow(f, 'direct', true));
@@ -122,6 +132,8 @@ async function main() {
       await run(`seed_rollback_${index}`, (f) => seededRollback(f, mode, mongo));
       console.log(`Command, lost ACK, recovery and late publication gates passed: ${mode.join('/')}`);
     }
+    await run('throwing_ack', (f) => throwingAck(f, rabbit));
+    console.log('Standalone throwing ACK, channel close and successor redelivery passed.');
     await run('partial', (f) => partialDefinitions(f, mongo));
     const retry = requireRetryEvidence(await run('retry_before_settlement', (f) => retryBeforeSettlement(f, mongo)));
     const joined = requireJoinedRedeliveryEvidence(await run('joined_redelivery', joinedRedelivery));
@@ -150,6 +162,7 @@ async function main() {
           measured,
           benchmarks,
           host,
+          deadLetter,
           retryBeforeSettlement: retry,
           joinedRedelivery: joined,
           realSemantics: [
