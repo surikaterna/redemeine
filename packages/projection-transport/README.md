@@ -53,10 +53,9 @@ Run `pnpm run test:projection-greenfield` from the repository root for the integ
 
 ## Legacy accepted-baseline adapter
 
-- Tapeworm is pinned to `0.6.0`. The range reader requires an indexed
-  `readCommitRangeByCommitSequence` capability that guarantees complete commit boundaries. It
-  deliberately does not fall back to `queryStream(fromEventSequence)`, because Tapeworm may slice
-  the first commit, or to `queryAll`/a full-stream scan.
+- Tapeworm is pinned to `0.6.0`. `createTapewormMongoCompleteCommitRangeReader` reads whole
+  commits using a hint on the unique `(streamId, commitSequence)` index. It never falls back to
+  `queryStream(fromEventSequence)`, which may slice the first commit, or to a full-stream scan.
 - Rabbit uses manual settlement. Completion means every registry definition and durable transport
   coverage completed before the one ACK attempt. Retry requires a durable publisher receipt whose
   not-before time satisfies the configured backoff; the worker never sleeps while holding a

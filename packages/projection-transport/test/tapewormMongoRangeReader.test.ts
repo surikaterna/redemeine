@@ -121,7 +121,12 @@ describe('Tapeworm Mongo complete range reader', () => {
 
     const oversized = await reader.readCompleteRange({ ...request, throughSequence: 0, maxBytes: firstBytes - 1 });
     expect(oversized).toMatchObject({
-      status: 'oversized_commit', commitSequence: 0, encodedByteLength: firstBytes, continuationAfterSequence: null
+      status: 'oversized_commit',
+      sourceId: STREAM,
+      commitId: rows[0]?.id,
+      commitSequence: 0,
+      encodedByteLength: firstBytes,
+      continuationAfterSequence: null
     });
   });
 
