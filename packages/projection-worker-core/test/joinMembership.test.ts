@@ -1,5 +1,5 @@
-import { describe, expect, test } from '@jest/globals';
-import { createProjection } from '@redemeine/projection';
+import { describe, expect, jest, test } from '@jest/globals';
+import { createProjection, inherit } from '@redemeine/projection';
 import {
   MAX_JOIN_TARGETS,
   MAX_JOIN_TURN_KEYS,
@@ -7,10 +7,11 @@ import {
   selectJoinTargets,
   type ProjectionEvent
 } from '@redemeine/projection-runtime-core';
-import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
-import { joinedFixtureScope, orderId, snapshot, type State } from '../../projection-transport/integration/joinMembershipFixture';
+import { createInMemoryJoinedSourceCommitStore, InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { joinedFixtureScope, orderId, turn, snapshot, type State } from '../../projection-transport/integration/joinMembershipFixture';
 import { fenceRequest, seedIds } from '../../projection-transport/integration/joinFenceWriteBudget';
 import { applyFixtureTurn } from '../../projection-transport/integration/witnessFixtureTurn';
+import { createGreenfieldProjectionCommitCoordinator } from '../src';
 
 const makeStore = () => createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope);
 
@@ -99,4 +100,118 @@ test('charges repeated target IDs in different rows to one in-memory snapshot bu
   await expect(snapshot(store, source, [], [...links, { aggregateType: 'Order', aggregateId: 'extra-0' }])).rejects.toThrow(
     ProjectionJoinMembershipResultCapacityError
   );
+});
+
+function oneShotThenable(onRead: () => void, onRejection: () => void, adopt: boolean) {
+  let seen = false;
+  const result = {
+    // biome-ignore lint/suspicious/noThenProperty: The getter is callable only on its first observation.
+    get then() {
+      onRead();
+      if (seen) return undefined;
+      seen = true;
+      return function (this: unknown, resolve: (value: unknown) => void, reject: (error: Error) => void) {
+        expect(this).toBe(result);
+        queueMicrotask(() => {
+          onRejection();
+          const error = new Error('late thenable rejection');
+          if (adopt) resolve(Promise.reject(error));
+          else reject(error);
+        });
+      };
+    }
+  };
+  return result;
+}
+
+async function expectComposedRejection(recording: boolean, pending: 'extension' | 'inherited' | 'bare' | 'hook', kind: 'thenable' | 'promise' | 'adoption') {
+  const store = new InMemoryGreenfieldProjectionStore();
+  const write = jest.spyOn(store, 'commitProjectionSourceCommit');
+  const late = jest.fn();
+  const onRead = jest.fn();
+  const invalid = () =>
+    kind !== 'promise'
+      ? oneShotThenable(onRead, late, kind === 'adoption')
+      : Promise.resolve().then(() => {
+          late();
+          throw new Error('late promise rejection');
+        });
+  const afterEach = jest.fn(() => (pending === 'hook' ? invalid() : undefined));
+  const before = jest.fn((draft: State) => {
+    draft.visits.push('inherited');
+    return pending === 'inherited' || pending === 'bare' ? invalid() : undefined;
+  });
+  const after = jest.fn((draft: State) => {
+    expect(draft.visits).toEqual(['inherited']);
+    return pending === 'extension' ? invalid() : undefined;
+  });
+  const board = { ...root, initialState: { id: '', visits: [] }, applyToDraft: before, pure: { eventProjectors: { direct() {} } } };
+  const projection = createProjection('boards')
+    .mirror(board, { direct: pending === 'bare' ? inherit : inherit.extend(after) })
+    .join(order, { add() {} })
+    .joinRight(order, {})
+    .hooks({ afterEach })
+    .deduplication({ strategy: 'own_record' })
+    .buildCommitDefinition();
+  const input = turn(source, 0, 'B', [['direct']], 'Board');
+  const definitions = [{ generation: 'g1', definition: projection, ...(recording ? { projectionChanges: 'views' } : {}) }];
+  const runtime = createGreenfieldProjectionCommitCoordinator({ store, definitions });
+  expect(await runtime.process(input)).toMatchObject({
+    status: 'terminal',
+    reason: `Projection ${pending === 'hook' ? 'afterEach' : 'handler'} must be synchronous.`
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(before).toHaveBeenCalledTimes(1);
+  expect(after).toHaveBeenCalledTimes(pending === 'extension' || pending === 'hook' ? 1 : 0);
+  expect(onRead).toHaveBeenCalledTimes(kind === 'promise' ? 0 : 1);
+  expect(late).toHaveBeenCalledTimes(1);
+  expect(afterEach).toHaveBeenCalledTimes(pending === 'hook' ? 1 : 0);
+  expect(write).not.toHaveBeenCalled();
+  expect(store.inspectHistory()).toEqual([]);
+}
+
+describe.each([true, false])('recording=%s', (recording) => {
+  test.each([
+    ['inherited', 'thenable'],
+    ['extension', 'thenable'],
+    ['bare', 'thenable'],
+    ['inherited', 'promise'],
+    ['extension', 'promise'],
+    ['inherited', 'adoption'],
+    ['extension', 'adoption'],
+    ['hook', 'adoption']
+  ] as const)('rejects invalid %s result (%s) without persistence or escaped rejection', (pending, kind) => expectComposedRejection(recording, pending, kind));
+});
+
+test.each(['async', 'thenable'])('closes joined context before a late %s callback', async (kind) => {
+  const store = new InMemoryGreenfieldProjectionStore();
+  const write = jest.spyOn(store, 'commitProjectionSourceCommit');
+  const afterEach = jest.fn();
+  const late = jest.fn();
+  const definition = createProjection('boards', (id): State => ({ id, visits: [] }))
+    .from(root, {})
+    .join(order, {
+      add(draft, event, context) {
+        draft.visits.push('not persisted');
+        const attach = () => context.subscribeTo(order, event.aggregateId);
+        const resumed = () => {
+          expect(attach).toThrow('Projection handler context is closed.');
+          late();
+        };
+        if (kind === 'async') return Promise.resolve().then(resumed);
+        attach();
+        return oneShotThenable(jest.fn(), resumed, false);
+      }
+    })
+    .joinRight(order, { add: (event) => event.payload.target })
+    .hooks({ afterEach })
+    .deduplication({ strategy: 'own_record' })
+    .buildCommitDefinition();
+  const runtime = createGreenfieldProjectionCommitCoordinator({ store, definitions: [{ generation: 'g1', definition }] });
+  const input = turn(source, 0, orderId, [['wire.added', { target: 'B' }]]);
+  expect(await runtime.process(input)).toMatchObject({ status: 'terminal', reason: 'Projection handler must be synchronous.' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(late).toHaveBeenCalledTimes(1);
+  expect(afterEach).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
 });
