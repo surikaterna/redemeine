@@ -18,75 +18,17 @@ import {
   validateProjectionQueueRegistryManifest,
   validateProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
-import type { ClientSession, Collection, Document } from 'mongodb';
 import { assertAcceptedBaseline, probeAcceptedTail, type AcceptedBaseline } from './acceptedBaseline';
-import type { TapewormMongoRangeReader } from './tapewormMongoRangeReader';
-import type { JoinedApproval, JoinedInventory } from './joinedCutover';
 import { verifyJoinedAdoption } from './joinedAdoption';
 import { verifyJoinedSetResourceCollations } from './joinedSetResources';
+import type {
+  MongoProjectionTransportStoreOptions,
+  ProjectionTransportBindingDocument,
+  ProjectionTransportCoverageDocument,
+  ProjectionTransportProbeDocument
+} from './mongoTransportDocuments';
 
-export interface ProjectionTransportBindingDocument extends Document {
-  _id: string;
-  kind: 'binding';
-  queueBindingId: string;
-  manifest: ProjectionQueueRegistryManifest;
-  binding: ProjectionQueueRegistryBinding;
-}
-
-export interface ProjectionTransportCoverageDocument extends Document {
-  _id: string;
-  kind: 'coverage';
-  queueBindingId: string;
-  sourceId: string;
-  startAnchor: number;
-  sequence: number | null;
-}
-
-export interface ProjectionTransportBaselineDocument extends Document {
-  _id: string;
-  kind: 'baseline';
-  record: AcceptedBaseline;
-}
-
-export interface ProjectionTransportProbeDocument extends Document {
-  _id: string;
-  kind: 'source_probe';
-  queueBindingId: string;
-  manifestId: string;
-  sourceId: string;
-  observedHighWatermark: number;
-  observedAt: string;
-  queueTopology: 'durable_queue_and_dlx_asserted' | 'not_checked';
-  indexName: string;
-}
-
-export interface ProjectionTransportJoinedAdoptionDocument extends Document {
-  _id: string;
-  kind: 'joined_adoption';
-  queueBindingId: string;
-  manifestId: string;
-  registryGeneration: string;
-  approvalDigest: string;
-  transportNamespace: string;
-}
-
-export interface AcceptedBaselineReadiness {
-  readonly reader: TapewormMongoRangeReader;
-}
-
-export interface MongoProjectionTransportStoreOptions {
-  readonly collection: Collection<ProjectionTransportDocument>;
-  readonly mongoClient: { startSession(): ClientSession };
-  readonly manifest: ProjectionQueueRegistryManifest;
-  readonly now?: () => string;
-  readonly cutoverReadiness?: AcceptedBaselineReadiness;
-  readonly joinedInventories?: readonly JoinedInventory[];
-  /** Provisioned with operator-only write rights; workers only read this separate collection. */
-  readonly joinedApprovals?: Collection<JoinedApproval>;
-}
-
-export type ProjectionTransportDocument = ProjectionTransportBindingDocument | ProjectionTransportCoverageDocument
-  | ProjectionTransportBaselineDocument | ProjectionTransportProbeDocument | ProjectionTransportJoinedAdoptionDocument;
+export type { MongoProjectionTransportStoreOptions, ProjectionTransportDocument, ProjectionTransportJoinedAdoptionDocument } from './mongoTransportDocuments';
 
 const BINDING_INDEX = 'projection_transport_queue_binding_unique';
 const COVERAGE_INDEX = 'projection_transport_queue_source_unique';
@@ -110,12 +52,20 @@ function toCoverage(row: ProjectionTransportCoverageDocument): ProjectionSourceC
 
 function coverageAdvanceScope(request: ProjectionSourceCoverageAdvance) {
   const { queueBindingId, sourceId, sequence, expectedSequence } = request;
-  if (!Number.isSafeInteger(sequence) || sequence < 0 || (expectedSequence !== null
-    && (!Number.isSafeInteger(expectedSequence) || expectedSequence < 0 || sequence !== expectedSequence + 1))) {
+  if (
+    !Number.isSafeInteger(sequence) ||
+    sequence < 0 ||
+    (expectedSequence !== null && (!Number.isSafeInteger(expectedSequence) || expectedSequence < 0 || sequence !== expectedSequence + 1))
+  ) {
     throw new Error('Coverage advance must be contiguous from the immutable start anchor.');
   }
-  return { _id: coverageId(queueBindingId, sourceId), kind: 'coverage' as const, queueBindingId, sourceId,
-    startAnchor: expectedSequence === null ? sequence : { $lte: expectedSequence } };
+  return {
+    _id: coverageId(queueBindingId, sourceId),
+    kind: 'coverage' as const,
+    queueBindingId,
+    sourceId,
+    startAnchor: expectedSequence === null ? sequence : { $lte: expectedSequence }
+  };
 }
 
 export class MongoProjectionTransportStore implements ProjectionSourceOrderPort, ProjectionQueueRegistryBindingPort {
@@ -130,7 +80,9 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
-  get queueId(): string { return this.options.manifest.queueId; }
+  get queueId(): string {
+    return this.options.manifest.queueId;
+  }
 
   initialize(): Promise<void> {
     this.readiness ??= this.ensureReady();
@@ -149,9 +101,10 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
       boundAt: this.now()
     };
     const before = await this.readBindingDocument(manifest.queueId);
-    if (before) return sameManifest(before.manifest, manifest)
-      ? { status: 'matches', binding: before.binding }
-      : { status: 'conflict', existing: before.binding, reason: 'Immutable queue registry manifest differs.' };
+    if (before)
+      return sameManifest(before.manifest, manifest)
+        ? { status: 'matches', binding: before.binding }
+        : { status: 'conflict', existing: before.binding, reason: 'Immutable queue registry manifest differs.' };
     await this.options.collection.updateOne(
       { _id: `binding:${manifest.queueId}` },
       { $setOnInsert: { kind: 'binding', queueBindingId: manifest.queueId, manifest, binding } },
@@ -176,12 +129,11 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     const highWatermark = await probeAcceptedTail(record, reader);
     const _id = baselineId(record.queueBindingId, record.sourceId);
     const prior = await this.options.collection.findOne({ _id }, { readConcern: { level: 'majority' } });
-    if (!prior && await this.readCoverage(coverageId(record.queueBindingId, record.sourceId))) {
+    if (!prior && (await this.readCoverage(coverageId(record.queueBindingId, record.sourceId)))) {
       throw new Error('Source coverage predates accepted-baseline registration.');
     }
     try {
-      await this.options.collection.updateOne({ _id }, { $setOnInsert: { kind: 'baseline', record } },
-        { upsert: true, writeConcern: { w: 'majority' } });
+      await this.options.collection.updateOne({ _id }, { $setOnInsert: { kind: 'baseline', record } }, { upsert: true, writeConcern: { w: 'majority' } });
     } catch (error) {
       const row = await this.options.collection.findOne({ _id });
       if (!row || row.kind !== 'baseline' || JSON.stringify(row.record) !== JSON.stringify(record)) throw error;
@@ -211,8 +163,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
   }
 
   async readAcceptedBaseline(queueId: string, sourceId: string): Promise<AcceptedBaseline | null> {
-    const row = await this.options.collection.findOne({ _id: baselineId(queueId, sourceId), kind: 'baseline' },
-      { readConcern: { level: 'majority' } });
+    const row = await this.options.collection.findOne({ _id: baselineId(queueId, sourceId), kind: 'baseline' }, { readConcern: { level: 'majority' } });
     if (!row || row.kind !== 'baseline') return null;
     assertAcceptedBaseline(row.record, this.options.manifest);
     if (row.record.queueBindingId !== queueId || row.record.sourceId !== sourceId) {
@@ -227,8 +178,8 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     const baseline = await this.readAcceptedBaseline(queueId, sourceId);
     if (!baseline) throw new Error('Missing accepted baseline before joined cutover.');
     const binding = await this.readBindingDocument(queueId);
-    if (!binding || !hasMatchingProjectionRegistryIdentity(binding.manifest, binding.binding)
-      || !sameManifest(binding.manifest, this.options.manifest)) throw new Error('Joined registry binding changed.');
+    if (!binding || !hasMatchingProjectionRegistryIdentity(binding.manifest, binding.binding) || !sameManifest(binding.manifest, this.options.manifest))
+      throw new Error('Joined registry binding changed.');
     await this.verifyAdoption();
   }
 
@@ -249,14 +200,16 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
   }
 
   private verifyAdoption(): Promise<void> {
-    return verifyJoinedAdoption(this.options, () => this.setResourceReadiness
-      ??= verifyJoinedSetResourceCollations(this.options.manifest, this.options.joinedInventories ?? []));
+    return verifyJoinedAdoption(
+      this.options,
+      () => (this.setResourceReadiness ??= verifyJoinedSetResourceCollations(this.options.manifest, this.options.joinedInventories ?? []))
+    );
   }
 
   private async admitCoverage(baseline: AcceptedBaseline): Promise<ProjectionSourceCoverage> {
     const { queueBindingId, sourceId, startAnchor } = baseline;
     const id = coverageId(queueBindingId, sourceId);
-    const row = await this.readCoverage(id) ?? await this.createCoverage(id, baseline);
+    const row = (await this.readCoverage(id)) ?? (await this.createCoverage(id, baseline));
     if (!row || row.startAnchor !== startAnchor || row.queueBindingId !== queueBindingId || row.sourceId !== sourceId) {
       throw new Error('Immutable source coverage scope or start anchor differs.');
     }
@@ -282,8 +235,11 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
       await this.initialize();
       binding = await this.readBindingDocument(queueBindingId);
     }
-    if (!binding || !hasMatchingProjectionRegistryIdentity(binding.manifest, binding.binding)
-      || !matchesProjectionDispatchBinding(expected, { version: 1, manifest: binding.manifest })) {
+    if (
+      !binding ||
+      !hasMatchingProjectionRegistryIdentity(binding.manifest, binding.binding) ||
+      !matchesProjectionDispatchBinding(expected, { version: 1, manifest: binding.manifest })
+    ) {
       throw new ProjectionDispatchBindingMismatchError();
     }
     await this.initialize();
@@ -311,13 +267,18 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
   }
 
   private async ensureReady(): Promise<void> {
-    await this.options.collection.createIndex({ kind: 1, queueBindingId: 1 }, { name: BINDING_INDEX, unique: true, partialFilterExpression: { kind: 'binding' } });
+    await this.options.collection.createIndex(
+      { kind: 1, queueBindingId: 1 },
+      { name: BINDING_INDEX, unique: true, partialFilterExpression: { kind: 'binding' } }
+    );
     await this.options.collection.createIndex(
       { kind: 1, queueBindingId: 1, sourceId: 1 },
       { name: COVERAGE_INDEX, unique: true, partialFilterExpression: { kind: 'coverage' } }
     );
-    await this.options.collection.createIndex({ kind: 1, 'record.queueBindingId': 1, 'record.sourceId': 1 },
-      { name: BASELINE_INDEX, unique: true, partialFilterExpression: { kind: 'baseline' } });
+    await this.options.collection.createIndex(
+      { kind: 1, 'record.queueBindingId': 1, 'record.sourceId': 1 },
+      { name: BASELINE_INDEX, unique: true, partialFilterExpression: { kind: 'baseline' } }
+    );
     const indexes = await this.options.collection.listIndexes().toArray();
     const expectedKeys: Readonly<Record<string, readonly string[]>> = {
       [BINDING_INDEX]: ['kind', 'queueBindingId'],
@@ -338,7 +299,8 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     const session = this.options.mongoClient.startSession();
     try {
       await session.withTransaction(() => this.options.collection.findOne({ _id: '__projection_transport_readiness__' }, { session }), {
-        readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }
+        readConcern: { level: 'snapshot' },
+        writeConcern: { w: 'majority' }
       });
     } finally {
       await session.endSession();
@@ -346,7 +308,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
   }
 
   private async coverageReached(scope: ReturnType<typeof coverageAdvanceScope>, sequence: number): Promise<boolean> {
-    return !!await this.options.collection.findOne({ ...scope, sequence }, { readConcern: { level: 'majority' } });
+    return !!(await this.options.collection.findOne({ ...scope, sequence }, { readConcern: { level: 'majority' } }));
   }
 
   private async readCoverage(id: string): Promise<ProjectionTransportCoverageDocument | null> {
@@ -354,24 +316,36 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     return row?.kind === 'coverage' ? row : null;
   }
 
-  private async recordSourceProbe(record: AcceptedBaseline, highWatermark: number,
-    queueTopology: ProjectionTransportProbeDocument['queueTopology']): Promise<void> {
+  private async recordSourceProbe(
+    record: AcceptedBaseline,
+    highWatermark: number,
+    queueTopology: ProjectionTransportProbeDocument['queueTopology']
+  ): Promise<void> {
     const indexName = this.options.cutoverReadiness?.reader.getIndexName();
     if (!indexName) throw new Error('Indexed source reader was not initialized.');
     const _id = `probe:${record.queueBindingId}:${record.sourceId}`;
     const prior = await this.options.collection.findOne({ _id });
-    const lastCheckedTopology = queueTopology === 'not_checked' && prior?.kind === 'source_probe'
-      ? prior.queueTopology : queueTopology;
-    await this.options.collection.updateOne({ _id },
-      { $set: { kind: 'source_probe', queueBindingId: record.queueBindingId, manifestId: record.manifestId,
-        sourceId: record.sourceId, observedHighWatermark: highWatermark, observedAt: this.now(),
-        queueTopology: lastCheckedTopology, indexName } },
-      { upsert: true, writeConcern: { w: 'majority' } });
+    const lastCheckedTopology = queueTopology === 'not_checked' && prior?.kind === 'source_probe' ? prior.queueTopology : queueTopology;
+    await this.options.collection.updateOne(
+      { _id },
+      {
+        $set: {
+          kind: 'source_probe',
+          queueBindingId: record.queueBindingId,
+          manifestId: record.manifestId,
+          sourceId: record.sourceId,
+          observedHighWatermark: highWatermark,
+          observedAt: this.now(),
+          queueTopology: lastCheckedTopology,
+          indexName
+        }
+      },
+      { upsert: true, writeConcern: { w: 'majority' } }
+    );
   }
 
   private async readBindingDocument(queueId: string): Promise<ProjectionTransportBindingDocument | null> {
-    const row = await this.options.collection.findOne({ _id: `binding:${queueId}`, kind: 'binding' },
-      { readConcern: { level: 'majority' } });
+    const row = await this.options.collection.findOne({ _id: `binding:${queueId}`, kind: 'binding' }, { readConcern: { level: 'majority' } });
     return row?.kind === 'binding' ? row : null;
   }
 }

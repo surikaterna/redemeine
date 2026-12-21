@@ -1,10 +1,5 @@
 import { LeanProjectionRabbitWorker } from '@redemeine/projection-transport';
-import type {
-  LeanProjectionRabbitChannel,
-  RabbitDelivery,
-  RabbitSettlementEvent,
-  RabbitSettlementKind
-} from '@redemeine/projection-transport';
+import type { LeanProjectionRabbitChannel, RabbitDelivery, RabbitSettlementEvent, RabbitSettlementKind } from '@redemeine/projection-transport';
 import { openGreenfieldProjectionService } from '@redemeine/projection-transport/greenfield';
 import { runGreenfieldProjectionRunner } from '@redemeine/projection-transport/runner';
 
