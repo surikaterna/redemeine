@@ -1,13 +1,34 @@
 import { Buffer } from 'node:buffer';
 import { expect, jest, test } from '@jest/globals';
 import {
-  JOIN_MEMBERSHIP_FENCE_CAPACITY, MAX_JOIN_TARGET_BYTES, MAX_JOIN_TURN_BYTES, MAX_JOIN_TURN_KEYS, measureJoinTargetSet,
-  validateJoinMembershipFences, type ProjectionJoinMembershipFence
+  chargeJoinMembershipSnapshotTargets,
+  JoinTurnBudget,
+  MAX_JOIN_TARGETS,
+  ProjectionJoinMembershipResultCapacityError,
+  JOIN_MEMBERSHIP_FENCE_CAPACITY,
+  MAX_JOIN_TARGET_BYTES,
+  MAX_JOIN_TURN_BYTES,
+  MAX_JOIN_TURN_KEYS,
+  measureJoinTargetSet,
+  validateJoinMembershipFences,
+  type ProjectionJoinMembershipFence
 } from '../src';
 
+test('snapshot reads charge repeated targets in separate rows up to 16,384 entries', () => {
+  const budget = new JoinTurnBudget();
+  const targets = Array.from({ length: MAX_JOIN_TARGETS }, (_, index) => String(index)).sort();
+  const bytes = measureJoinTargetSet(targets);
+  for (let row = 0; row < 16; row++) chargeJoinMembershipSnapshotTargets(budget, targets.length, bytes);
+  expect(() => chargeJoinMembershipSnapshotTargets(budget, 1, measureJoinTargetSet(['0']))).toThrow(ProjectionJoinMembershipResultCapacityError);
+});
+
 const scope = { projectionName: 'p', projectionGeneration: 'g\\' };
-const fence = (aggregateId: string, targetDocumentIds: readonly string[] = []): ProjectionJoinMembershipFence =>
-  ({ aggregateType: 'Order', aggregateId, expectedRevision: null, targetDocumentIds });
+const fence = (aggregateId: string, targetDocumentIds: readonly string[] = []): ProjectionJoinMembershipFence => ({
+  aggregateType: 'Order',
+  aggregateId,
+  expectedRevision: null,
+  targetDocumentIds
+});
 
 test('counts raw UTF-8 and the exact JSON row boundary, including Unicode and escapes', () => {
   const escapes = '\0\b\t\n\f\r"\\\u001fé🦄';

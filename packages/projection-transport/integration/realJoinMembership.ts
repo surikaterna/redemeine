@@ -10,7 +10,7 @@ import {
   type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
 import { joinedFixtureScope, orderId, path, type State, snapshot, turn } from './joinMembershipFixture';
-import { applyFixtureTurn } from './witnessFixtureTurn';
+import { applyFixtureTurn, witnessFixtureTurn } from './witnessFixtureTurn';
 import { runJoinMembershipCutover } from './realJoinMembershipCutover';
 import { runJoinBinding } from './realJoinBinding';
 import { runJoinInvalidRows } from './realJoinInvalidRows';
@@ -58,6 +58,29 @@ function membershipWrite(source: string) {
     progress: { strategy: 'own_record', source: { sourceId: source, expectedSequence: null, finalSequence: 0 } },
     additionalWrites: [{ kind: 'projection_changes', collection: 'join-changes', targets: [{ targetDocumentId: 'A', transitions }] }]
   } as const;
+}
+
+async function checkCandidateAbsences(db: Db, client: MongoClient, commands: CommandStartedEvent[]) {
+  const {
+    bootstrap: { store }
+  } = mongoResources(db, client);
+  const guarded = {
+    ...membershipWrite(randomUUID()),
+    joinMembershipFences: [{ ...path, expectedRevision: null, targetDocumentIds: ['A'] }],
+    absentCandidateDocumentIds: ['a']
+  };
+  const original = await witnessFixtureTurn(store, guarded);
+  assert(original.joinedCommitReadId);
+  const witnessed = { ...guarded, mode: 'atomic-all-joined-witnessed' as const, joinedCommitReadId: original.joinedCommitReadId };
+  commands.length = 0;
+  for (const ids of ['a', { 0: 'a', length: 1 }, null, [], ['a', 'a'], ['A']]) {
+    const malformed = await store.commitProjectionSourceCommit({ ...witnessed, absentCandidateDocumentIds: ids as string[] }, original);
+    assert(malformed.status === 'rejected' && malformed.category === 'terminal' && /candidate absence fence/.test(malformed.reason));
+  }
+  const unobserved = await store.commitProjectionSourceCommit({ ...witnessed, absentCandidateDocumentIds: ['unobserved'] }, original);
+  assert(unobserved.status === 'rejected' && unobserved.category === 'terminal' && /original snapshot/.test(unobserved.reason));
+  assert.equal(commands.length, 0);
+  assert.equal((await store.commitProjectionSourceCommit(witnessed, original)).status, 'committed');
 }
 
 async function runRollback(db: Db, client: MongoClient, commands: CommandStartedEvent[]) {
@@ -117,6 +140,7 @@ async function main() {
   };
   try {
     await runRollback(db(), client, commands);
+    await checkCandidateAbsences(db(), client, commands);
     await runScalarBindingOrder(db(), client);
     await runJoinMembershipCutover(db(), client);
     for (const collated of ['views', 'memberships', 'neither'] as const) await runSetCollationCutover(db(), client, commands, collated);

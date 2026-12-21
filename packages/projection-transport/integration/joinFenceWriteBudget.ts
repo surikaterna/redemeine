@@ -4,6 +4,7 @@ import {
   JOIN_MEMBERSHIP_FENCE_CAPACITY,
   MAX_JOIN_TARGETS,
   MAX_JOIN_TURN_BYTES,
+  ProjectionJoinMembershipResultCapacityError,
   type CommitProjectionSourceCommitRequest,
   type ProjectionSourceCommitStorePort
 } from '@redemeine/projection-runtime-core';
@@ -53,6 +54,13 @@ function load(store: Store, request: CommitProjectionSourceCommitRequest<State>,
   });
 }
 
+async function checkSnapshotOverflow(store: Store, exact: CommitProjectionSourceCommitRequest<State>, prepared: boolean) {
+  const extra = fenceRequest([seedIds.slice(0, 1)], 'extra');
+  assert.equal((await applyFixtureTurn(store, extra)).status, 'committed');
+  const joinMembershipFences = [...exact.joinMembershipFences!, ...extra.joinMembershipFences!];
+  await assert.rejects(load(store, { ...exact, joinMembershipFences }, prepared), ProjectionJoinMembershipResultCapacityError);
+}
+
 export async function runFenceWriteBudget(store: Store, prepared: boolean, commands: CommandStartedEvent[]) {
   for (const bytes of [false, true]) {
     const rows = Array.from({ length: 16 }, () => (bytes ? [largeId] : seedIds));
@@ -82,6 +90,7 @@ export async function runFenceWriteBudget(store: Store, prepared: boolean, comma
       persisted.joinMemberships?.map(({ targetDocumentIds }) => targetDocumentIds),
       rows
     );
+    if (!bytes) await checkSnapshotOverflow(store, exact, prepared);
     const clear = fenceRequest([[]], `exact-${bytes}`);
     const [first] = clear.joinMembershipFences!;
     const cleared = await applyFixtureTurn(store, { ...clear, joinMembershipFences: [{ ...first!, expectedRevision: 1 }] });
