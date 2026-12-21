@@ -18,8 +18,12 @@ async function paths(evidence: Record<string, unknown>) {
   return { input, output };
 }
 
-const validEvidence = { gitSha: 'test-sha', mongoUsersAndDatabaseCleaned: true,
-  queuesAndExchangesDeleted: true, cases: Array.from({ length: 20 }, (_, index) => `scenario-${index}`) };
+const validEvidence = {
+  gitSha: 'test-sha',
+  mongoUsersAndDatabaseCleaned: true,
+  scope: 'mongo_joined_cutover',
+  cases: Array.from({ length: 20 }, (_, index) => `scenario-${index}`)
+};
 
 test('creates an exclusive immutable 0444 receipt only after complete evidence', async () => {
   const { input, output } = await paths(validEvidence);
@@ -41,12 +45,20 @@ test('invalid SHA or cleanup evidence never creates a successful receipt', async
 
 test('permission or mode verification failure removes the incomplete receipt', async () => {
   const { input, output } = await paths(validEvidence);
-  await expect(finalizeJoinedReceipt(input, output, 'test-sha', {
-    ...joinedReceiptFileOps, makeReadOnly: async () => { throw new Error('chmod failed'); }
-  })).rejects.toThrow('chmod failed');
+  await expect(
+    finalizeJoinedReceipt(input, output, 'test-sha', {
+      ...joinedReceiptFileOps,
+      makeReadOnly: async () => {
+        throw new Error('chmod failed');
+      }
+    })
+  ).rejects.toThrow('chmod failed');
   await expect(access(output)).rejects.toMatchObject({ code: 'ENOENT' });
-  await expect(finalizeJoinedReceipt(input, output, 'test-sha', {
-    ...joinedReceiptFileOps, mode: async () => 0o644
-  })).rejects.toThrow('Focused receipt mode is not 0444');
+  await expect(
+    finalizeJoinedReceipt(input, output, 'test-sha', {
+      ...joinedReceiptFileOps,
+      mode: async () => 0o644
+    })
+  ).rejects.toThrow('Focused receipt mode is not 0444');
   await expect(access(output)).rejects.toMatchObject({ code: 'ENOENT' });
 });

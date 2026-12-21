@@ -26,8 +26,8 @@ import { providerReceiptRace, recoverSeedReceipt } from './joinSeedReceiptRace';
 import { negativeTargetFence, pausedCrossStream, scaleReadSet, staleUnchangedTarget } from './joinSeedReadSet';
 import { adoptedForwardOnly } from './joinSeedCutover';
 import { caughtBinding, rerouteFailedSeed, staleProvider, staleReceiptSize } from './joinSeedStaleFailures';
-import { runJoinSeedRabbit, runTrustedJoinSeedRabbit } from './realJoinSeedRabbit';
-import { runMultiDefinitionRabbit } from './realMultiDefinitionRabbit';
+import { runSeedAttach } from './realJoinSeed';
+import { runMultiDefinition } from './realMultiDefinition';
 import { plannedSeedReadLimit } from './joinSeedReadLimit';
 import { staleSeedExpansion } from './joinSeedExpansionLimit';
 import { reattachSeededEdge } from './joinSeedReattach';
@@ -257,9 +257,8 @@ async function main() {
   const client = new MongoClient(uri, { monitorCommands: true });
   const databases: Db[] = [];
   let mongoVersion: string | undefined;
-  let rabbit: Awaited<ReturnType<typeof runJoinSeedRabbit>> | undefined;
-  let trustedRabbit: Awaited<ReturnType<typeof runTrustedJoinSeedRabbit>> | undefined;
-  const multiDefinitionRabbit: Awaited<ReturnType<typeof runMultiDefinitionRabbit>>[] = [];
+  let seed, retry;
+  const bindings = [];
   function db() {
     const temporary = client.db(`cdyb_${randomUUID().replaceAll('-', '')}`);
     databases.push(temporary);
@@ -274,12 +273,9 @@ async function main() {
     await latestAggregateSnapshot(db(), client);
     const cutover = db();
     await adoptedForwardOnly(cutover, client, mongo(cutover, client));
-    const rabbitUri = process.env.REDEMEINE_RABBIT_URI;
-    if (rabbitUri) {
-      rabbit = await runJoinSeedRabbit(db(), client, rabbitUri);
-      trustedRabbit = await runTrustedJoinSeedRabbit(db(), client, rabbitUri);
-      for (const mixed of [false, true]) multiDefinitionRabbit.push(await runMultiDefinitionRabbit(db(), client, rabbitUri, mixed));
-    }
+    seed = await runSeedAttach(db(), client, false);
+    retry = await runSeedAttach(db(), client, true);
+    for (const mixed of [false, true]) bindings.push(await runMultiDefinition(db(), client, mixed));
     const corruptDb = db();
     await recoverSeedReceipt(mongo(corruptDb, client), true, async () => {
       const result = await corruptDb.collection('memberships').updateOne({}, { $set: { seeds: [null] } });
@@ -287,7 +283,7 @@ async function main() {
     });
     console.log('Join initialization: replica-set scenarios passed, including coherent producer read and receipt rollback.');
   } finally {
-    for (const database of databases) await database.dropDatabase();
+    for (const database of databases) assert(await database.dropDatabase());
     await client.close();
   }
   const output = process.env.REDEMEINE_JOIN_INITIALIZATION_EVIDENCE_PATH;
@@ -298,9 +294,9 @@ async function main() {
         gitSha: process.env.REDEMEINE_GIT_SHA,
         mongo: mongoVersion,
         memoryAndMongoInitialization: 'passed',
-        rabbit,
-        trustedRabbit,
-        multiDefinitionRabbit,
+        seed,
+        retry,
+        bindings,
         logicalCleanupVerified: true
       }),
       { flag: 'wx' }

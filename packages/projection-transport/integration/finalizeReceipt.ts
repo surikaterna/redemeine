@@ -8,20 +8,14 @@ const required = (name: string): string => {
 };
 
 function assertContainerAbsent(name: string): void {
-  try {
-    execFileSync('docker', ['inspect', name], { stdio: 'ignore' });
-  } catch {
-    return;
-  }
-  throw new Error(`Container cleanup verification failed: ${name}`);
+  const containers = execFileSync('docker', ['ps', '-a', '--format', '{{.Names}}'], { encoding: 'utf8' });
+  if (containers.split('\n').includes(name)) throw new Error(`Container cleanup verification failed: ${name}`);
 }
 
 const evidencePath = required('REDEMEINE_EVIDENCE_PATH');
 const receiptPath = required('REDEMEINE_RECEIPT_PATH');
 const mongoContainer = required('REDEMEINE_MONGO_CONTAINER');
-const rabbitContainer = required('REDEMEINE_RABBIT_CONTAINER');
 assertContainerAbsent(mongoContainer);
-assertContainerAbsent(rabbitContainer);
 const evidence = JSON.parse(await readFile(evidencePath, 'utf8')) as Record<string, unknown>;
 const receipt = {
   ...evidence,
@@ -29,8 +23,7 @@ const receipt = {
   qualification: 'complete',
   cleanup: {
     logicalResourcesVerifiedAbsent: true,
-    mongoContainerRemoved: true,
-    rabbitContainerRemoved: true
+    mongoContainerRemoved: true
   }
 };
 await writeFile(receiptPath, `${JSON.stringify(receipt)}\n`, { flag: 'wx', mode: 0o444 });

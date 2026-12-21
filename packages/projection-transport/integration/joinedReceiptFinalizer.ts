@@ -16,11 +16,20 @@ export const joinedReceiptFileOps: JoinedReceiptFileOps = {
   remove: (path) => unlink(path)
 };
 
-export async function finalizeJoinedReceipt(evidencePath: string, receiptPath: string, sha: string,
-  operations: JoinedReceiptFileOps = joinedReceiptFileOps): Promise<void> {
+export async function finalizeJoinedReceipt(
+  evidencePath: string,
+  receiptPath: string,
+  sha: string,
+  operations: JoinedReceiptFileOps = joinedReceiptFileOps
+): Promise<void> {
   const evidence = JSON.parse(await operations.read(evidencePath)) as Record<string, unknown>;
-  if (evidence.gitSha !== sha || evidence.mongoUsersAndDatabaseCleaned !== true
-    || evidence.queuesAndExchangesDeleted !== true || !Array.isArray(evidence.cases) || evidence.cases.length < 20) {
+  if (
+    evidence.gitSha !== sha ||
+    evidence.mongoUsersAndDatabaseCleaned !== true ||
+    evidence.scope !== 'mongo_joined_cutover' ||
+    !Array.isArray(evidence.cases) ||
+    evidence.cases.length < 20
+  ) {
     throw new Error('Incomplete focused evidence.');
   }
   let created = false;
@@ -28,10 +37,12 @@ export async function finalizeJoinedReceipt(evidencePath: string, receiptPath: s
     await operations.writeExclusive(receiptPath, JSON.stringify({ ...evidence, containersRemoved: true }));
     created = true;
     await operations.makeReadOnly(receiptPath);
-    if (await operations.mode(receiptPath) !== 0o444) throw new Error('Focused receipt mode is not 0444.');
+    if ((await operations.mode(receiptPath)) !== 0o444) throw new Error('Focused receipt mode is not 0444.');
   } catch (error) {
     if (created) {
-      try { await operations.remove(receiptPath); } catch (cleanupError) {
+      try {
+        await operations.remove(receiptPath);
+      } catch (cleanupError) {
         throw new AggregateError([error, cleanupError], 'Failed to finalize and remove incomplete focused receipt.');
       }
     }

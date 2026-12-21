@@ -1,8 +1,6 @@
 import type { ProjectionHandler } from '@redemeine/projection';
 import type { ProjectionQueueRegistryManifest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
-import type { Channel, ConsumeMessage } from 'amqplib';
 import type { IBaseEvent, ICommit } from 'tapeworm';
-import type { ProjectionRabbitChannel, RabbitDelivery } from '../src';
 import {
   normalizeProjectionRegistryDefinitions,
   projectionDefinitionRegistryDigest,
@@ -52,13 +50,26 @@ export function tapewormCommit(sequence: number, amounts: readonly number[]): IC
 }
 
 export function stackDefinitions() {
-  return runtimeDefinitions('v1').map((entry) => entry.definition.name !== 'Q-inline' ? entry : {
-    ...entry, definition: { ...entry.definition, fromStream: { ...entry.definition.fromStream,
-      handlers: { ...entry.definition.fromStream.handlers, Changed: ((state, event) => {
-        state.count += Number(event.payload.amount);
-        state.seen.push(Number(event.payload.amount));
-      }) satisfies ProjectionHandler<StackState> } } }
-  });
+  return runtimeDefinitions('v1').map((entry) =>
+    entry.definition.name !== 'Q-inline'
+      ? entry
+      : {
+          ...entry,
+          definition: {
+            ...entry.definition,
+            fromStream: {
+              ...entry.definition.fromStream,
+              handlers: {
+                ...entry.definition.fromStream.handlers,
+                Changed: ((state, event) => {
+                  state.count += Number(event.payload.amount);
+                  state.seen.push(Number(event.payload.amount));
+                }) satisfies ProjectionHandler<StackState>
+              }
+            }
+          }
+        }
+  );
 }
 
 export function stackManifest(
@@ -88,39 +99,6 @@ export function stackManifest(
     sourceStartAnchors
   };
   return { ...payload, manifestId: projectionQueueRegistryDigest(payload) };
-}
-
-export function adaptChannel(channel: Channel): ProjectionRabbitChannel {
-  const originals = new WeakMap<object, ConsumeMessage>();
-  const original = (message: RabbitDelivery): ConsumeMessage => {
-    const value = originals.get(message);
-    if (!value) throw new Error('Missing original Rabbit delivery.');
-    return value;
-  };
-  return {
-    checkQueue: (name) => channel.checkQueue(name),
-    assertExchange: (name, type, options) => channel.assertExchange(name, type, options),
-    assertQueue: (name, options) => channel.assertQueue(name, options),
-    prefetch: (count) => channel.prefetch(count),
-    consume: (name, handler, options) =>
-      channel.consume(
-        name,
-        (message) => {
-          if (!message) return handler(null);
-          const projected: RabbitDelivery = {
-            content: message.content,
-            fields: { deliveryTag: message.fields.deliveryTag, redelivered: message.fields.redelivered },
-            properties: { ...(message.properties.messageId ? { messageId: message.properties.messageId } : {}) }
-          };
-          originals.set(projected, message);
-          handler(projected);
-        },
-        options
-      ),
-    cancel: (tag) => channel.cancel(tag),
-    ack: (message) => channel.ack(original(message)),
-    nack: (message, allUpTo, requeue) => channel.nack(original(message), allUpTo, requeue)
-  };
 }
 
 export function toProjectionCommit(commit: ICommit<StackEvent>): ProjectionSourceCommit {
