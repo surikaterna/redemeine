@@ -1,6 +1,6 @@
 import type { CommitProjectionSourceCommitRequest, ProjectionSourceCommitProgress, ProjectionSourceEvent } from '@redemeine/projection-runtime-core';
 
-const sourceUuid = (value: number): string => `00000000-0000-4000-8000-${value.toString(16).padStart(12, '0')}`;
+export const sourceUuid = (value: number): string => `00000000-0000-4000-8000-${value.toString(16).padStart(12, '0')}`;
 
 const event = (index: number, count: number, sequence: number): ProjectionSourceEvent => ({
   eventId: sourceUuid(500_000 + sequence * 100 + index),

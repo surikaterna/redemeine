@@ -35,3 +35,9 @@ export interface BenchmarkResult {
   warnings: number;
   setup?: Record<string, number | string>;
 }
+
+export interface BenchmarkParameters {
+  ownRecordSourceCardinalities: number[];
+  samples: number;
+  seedBatchSize: number;
+}
