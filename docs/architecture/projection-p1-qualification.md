@@ -1,38 +1,54 @@
 # Nonsharded projection P1 qualification
 
-This qualification applies only to the single-coordinator, all-target atomic P1 implementation. Sharding, inbox admission, saga changes, and deployment orchestration are not implemented or certified here.
+The single-coordinator, all-target atomic P1 implementation is retired. This page distinguishes its historical evidence from current standalone store and admission checks. Sharding, inbox admission, saga changes, and deployment orchestration are not implemented or certified here.
 
 ## Acceptance inventory
 
 | Slice | Contract and scenario evidence | Final qualification command |
 | --- | --- | --- |
 | `.1` contracts | UUID22, sequence zero, complete commit envelopes, all three dedupe strategies, scalar checkpoints, registry validation, installed declarations | `pnpm run test:projection-consumer-types`; workspace tests and boundaries |
-| `.2` reducer/coordinator | Multi-event reduction, target/no-target, P/N/Q mixed strategies, lane overlap, atomic request construction, links and conflicts | projection runtime/worker package tests; workspace tests |
+| `.2` reducer/coordinator | Indexed reduction and P/N/Q mixed execution retired; independent lane serialization and cleanup retained | worker package tests |
 | `.3` stores | Shared in-memory/Mongo conformance, snapshot/majority transactions, none zero dedupe operations, inline warning/capacity rejection, unknown outcomes | `pnpm run test:projection-mongo-real` |
 | `.4` ordering/transport | Tapeworm complete writer and hinted range, change-recording admission, registry rejection, direct and joined coverage CAS | `pnpm run test:projection-real-stack` |
-| `.5` accepted baseline | Explicit B, missing history, joined adoption, seed rollback, membership and multi-definition coordinator replay | `pnpm run test:projection-real-stack`; `pnpm run test:projection-mongo-real` |
+| `.5` accepted baseline | Explicit B, missing history, joined adoption, seed storage rollback and membership controls | `pnpm run test:projection-real-stack`; `pnpm run test:projection-mongo-real` |
+
+## Indexed executor retirement
+
+`6cbccc77` had **15 transport cases**. The current receipt has **16**, not equivalent scenarios:
+
+| Predecessor | Current scope |
+| --- | --- |
+| `writer-range`, `reduced-registry`, `invalid-birth`, `retained-gap`, `missing-B` | Retained writer, index, range, registry, birth and retention checks. |
+| `change-recording-admission` | Five manifest/proof policies at the admission port; no worker write or ordering trace. |
+| `joined-coverage`, `direct-coverage` | Explicit CAS and lost replies, conflicts and approval drift; no projected state, predecessor dispatch or gap repair. |
+| `accepted-boundaries`, `B3-joined-manual-seed` | B=-1/0/1 and H probes, missing/manual scoped link and adoption restart. No mixed projection writes, first-touch or restart dedupe. |
+| `set-gap-attach`, `native-seeded-attach`, `seed-retry`, `two-joined-definition-bindings`, `mixed-definition-bindings` | Retired. No indexed seed sequencing, committed-prefix replay, store readiness orchestration or queue coverage after all definitions. |
+
+Six separately named checks cover retained lower-level behavior: `membership-fence-budgets`, `membership-rollback`, `joined-binding-admission`, `membership-cutover`, `seed-storage-boundaries` and `seed-storage-rollback`. The separate Mongo store receipt's **15 round-trip outputs** exercise direct requests and captures (cold/warm/legacy, recording, fanout, write races, empty receipt identity, own progress, signed zero, strict boundaries and Date replacement), not executor plans.
+
+No compatibility path remains for manual or polled dispatch, registry-driven definition selection, source-order repair, `none` redelivery, scalar/reverse routing, whole-source replay suppression, indexed discovery/conflict retries, seed failure reconfirmation or worker state diagnostics. Existing ports, registries and digest checks are not a hosted admission or continuity guarantee. Keep [historical controls](projection-historical-controls.md) isolated, including the native `bf7b198` modifier arm. No performance, rollout or recovery parity is inferred.
 
 ## Retired Rabbit evidence
 
 The predecessor at `62eb4b01` recorded **33** cases (15 original, 13 accepted, one membership,
 four initialization/binding), not the earlier 24 or 29. None is a current indexed broker test.
-The current transport receipt names 15 standalone checks, not 15 equivalent broker scenarios.
+The two standalone inventories above are not equivalent broker scenarios.
 The [hosted suite](greenfield-projection-qualification.md) independently exercises real Rabbit
 and Mongo. It does not establish parity or replace the retired continuity guarantees.
 
 | Predecessor cases | Disposition |
 | --- | --- |
-| `normal-seq0`, `gap-catchup`, `reconnect-redelivery` | Complete multi-event sequence zero and explicit coordinator gap reads remain. Hosted `lostAck` and `indexedRecovery` cover replay and explicit offline recovery, not reconnect gap repair. |
+| `normal-seq0`, `gap-catchup`, `reconnect-redelivery` | Complete multi-event sequence zero and bounded range reads remain. Hosted `lostAck` and `indexedRecovery` cover replay and explicit offline recovery, not reconnect gap repair. |
 | `before-save`, `after-p`, `after-all`, `after-coverage` | Indexed child kill windows retired. Hosted `processDeathBeforeMajority`, `processDeathAfterMajority`, `partialDefinitions` and `joinedProcessDeath` test different failure boundaries. |
 | `terminal-poison`, `durable-retry`, `unknown-source-retry` | Hosted `deadLetter` and `retryBeforeSettlement` test malformed inputs and in-delivery retry, not registry rejection or confirmed delayed publication. |
-| `reduced-registry`, `joined-rabbit-default-and-recovery`, `direct-rabbit-default` | Standalone binding, approval drift, CAS conflicts, lost coverage reply, direct and joined durable writes remain. No Rabbit registry/B/coverage admission, pre-ACK coverage gate or trusted probe bypass. |
+| `reduced-registry`, `joined-rabbit-default-and-recovery`, `direct-rabbit-default` | Standalone binding, approval drift, CAS conflicts, lost coverage reply, direct and joined admission remain. No Rabbit registry/B/coverage admission, pre-ACK coverage gate or trusted probe bypass. |
 | `joined-rabbit-indexed-mismatch`, `direct-rabbit-indexed-mismatch` | Optional persisted payload equality and mismatch redelivery retired. |
-| `empty-B=-1`, `B0-H0`, `none-redelivery`, `B3-joined-manual-seed` | Standalone boundary probes, post-B duplicate semantics, seed rejection, first-touch update and restart replay remain. No pre-B `none` broker redispatch. |
-| `unnotified-seq0`, `unnotified-seq1`, `B1-bootstrap`, `restart-unnotified` | Automatic tail and startup/restart recovery retired. Standalone coordinator tests submit commits explicitly. Target-local replay cannot repair overtaken gaps. |
+| `empty-B=-1`, `B0-H0`, `none-redelivery`, `B3-joined-manual-seed` | Standalone boundary probes, missing seed rejection and scoped link adoption remain. No pre-B `none` broker redispatch. |
+| `unnotified-seq0`, `unnotified-seq1`, `B1-bootstrap`, `restart-unnotified` | Automatic tail and startup/restart recovery retired. Target-local replay cannot repair overtaken gaps. |
 | `missing-queue`, `incompatible-topology` | Indexed queue checks retired. Hosted `rejectQueue:*` checks dedicated classic ingress restrictions, not a missing pre-provisioned queue. |
 | `invalid-birth`, `retained-gap`, `missing-B` | Retained as live Mongo source and admission checks. |
-| `rabbit-set-gap-attach`, `rabbit-native-seeded-attach`, `rabbit-trusted-seeded-attach` | Standalone membership, provider counts, rollback, seed proof and replay remain. Hosted `seededTurns`, `seededRollback` and `joinedRedelivery` exercise independent delivery behavior. |
-| `rabbit-two-joined-definition-bindings`, `rabbit-mixed-definition-bindings` | Standalone port readiness, committed prefix, retry, delta and coverage retained; no indexed ACK claim. |
+| `rabbit-set-gap-attach`, `rabbit-native-seeded-attach`, `rabbit-trusted-seeded-attach` | Standalone membership, rollback and seed metadata checks remain. Hosted `seededTurns`, `seededRollback` and `joinedRedelivery` exercise independent delivery behavior. |
+| `rabbit-two-joined-definition-bindings`, `rabbit-mixed-definition-bindings` | Indexed multi-definition binding and replay retired; no indexed ACK claim. |
 
 ## Real MongoDB compatibility matrix
 
@@ -48,7 +64,7 @@ for major in 6 8; do
 done
 ```
 
-`REDEMEINE_MONGO_MAJOR=6` selects MongoDB 6.0.27; `8` (the default) selects 8.0.14. The transport receipt requires matching `buildInfo` versions, Git SHA, named evidence and cleanup across indexed, membership and initialization suites. Hosted RabbitMQ 4.1.4 has its own receipt (`GREENFIELD_RECEIPT`). A receipt from an earlier SHA does not qualify a later commit. See [standalone baseline limitations](projection-accepted-baseline-cutover.md).
+`REDEMEINE_MONGO_MAJOR=6` selects MongoDB 6.0.27; `8` (the default) selects 8.0.14. The transport receipt requires matching `buildInfo` versions, Git SHA, named evidence and cleanup across admission, membership and seed storage suites. Hosted RabbitMQ 4.1.4 has its own receipt (`GREENFIELD_RECEIPT`). A receipt from an earlier SHA does not qualify a later commit. See [standalone baseline limitations](projection-accepted-baseline-cutover.md).
 
 Default receipt names under `${TMPDIR:-/tmp}` include the Git SHA and MongoDB version. Receipts are never overwritten; to repeat the same SHA/version, use a fresh `TMPDIR` or distinct paths via `REDEMEINE_ZYFY3_RECEIPT_PATH` (replica set) and `REDEMEINE_ZYFY4_RECEIPT_PATH` (transport). The GitHub Actions workflow `projection-mongo-qualification.yml` runs the same commands per version and uploads the receipts.
 
@@ -71,4 +87,4 @@ Automatic spill was removed in P1-r7. The benchmark therefore reports the physic
 
 ## Versioning disposition
 
-The indexed Rabbit removal is a private major change to `@redemeine/projection-transport` only. Other inherited changesets, including `initial-release.md` and the saga changesets, are unrelated. This slice does not alter `packages/saga` or `packages/saga-runtime`.
+The indexed executor removal is a private major change to `@redemeine/projection-worker-core` only. Other inherited changesets, including `initial-release.md` and the saga changesets, are unrelated. This slice does not alter `packages/saga` or `packages/saga-runtime`.

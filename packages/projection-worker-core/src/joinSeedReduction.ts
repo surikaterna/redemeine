@@ -1,18 +1,6 @@
-import type {
-  JoinSeedEventCoverage,
-  JoinSeedProvenance
-} from '@redemeine/projection';
-import type {
-  JoinSeedKey,
-  JoinSeedRegistration
-} from '@redemeine/projection/seed-contract';
-import type {
-  ProjectionEvent,
-  JoinSeedEdge,
-  ProjectionJoinSource,
-  ProjectionSourceCommit,
-  ProjectionSourceEvent
-} from '@redemeine/projection-runtime-core';
+import type { JoinSeedEventCoverage, JoinSeedProvenance } from '@redemeine/projection';
+import type { JoinSeedKey, JoinSeedRegistration } from '@redemeine/projection/seed-contract';
+import type { ProjectionEvent, JoinSeedEdge, ProjectionJoinSource, ProjectionSourceCommit, ProjectionSourceEvent } from '@redemeine/projection-runtime-core';
 import { checkedJoinMembershipKey, isJoinSeedIdentity, ProjectionJoinMembershipValidationError } from '@redemeine/projection-runtime-core';
 import type { Draft } from 'immer';
 import type { JoinSeedReader, JoinSeedRead } from './joinSeedReaders';
@@ -102,7 +90,6 @@ export class JoinSeedEvent<T> {
       edges: JoinSeedEdges;
       initializers: readonly JoinSeedRegistration<T>[];
       seeds: JoinSeedInputs;
-      order?: 'surviving-attachment';
     },
     joined: boolean
   ) {
@@ -151,7 +138,7 @@ export class JoinSeedEvent<T> {
   }
 
   finish(draft: Draft<T>, callbackEvent: ProjectionEvent): void {
-    const { seeds, event, commit, target, edges, order } = this.settings;
+    const { seeds, event, commit, target, edges } = this.settings;
     const changes = [...this.changes.values()];
     const effective = changes.flatMap((change) => (change.requested ? [{ change, request: change.requested }] : []));
     const unread = effective.filter(({ change }) => !change.observed).map(({ change }) => change.binding);
@@ -162,8 +149,7 @@ export class JoinSeedEvent<T> {
       if (!seeds.loaded.has(request.input.key)) missing.push(request.input);
     }
     if (missing.length) throw new NeedsJoinSeeds(missing);
-    // Indexed visits retain the first mention of each edge, including a canceled attempt.
-    if (order === 'surviving-attachment') effective.sort((a, b) => a.request.order - b.request.order);
+    effective.sort((a, b) => a.request.order - b.request.order);
     for (const { change, request } of effective) {
       const seed = seeds.loaded.get(request.input.key)!;
       const coverage = coverageFor(seed.provenance, event, commit);
@@ -186,11 +172,7 @@ function runInitializer<T>(
   event: ProjectionEvent,
   coverage: JoinSeedEventCoverage
 ): void {
-  const result: unknown = registration.initialize(
-    draft,
-    seed.state,
-    Object.freeze({ event, targetDocumentId, provenance: seed.provenance, coverage })
-  );
+  const result: unknown = registration.initialize(draft, seed.state, Object.freeze({ event, targetDocumentId, provenance: seed.provenance, coverage }));
   if (result === undefined) return;
   observeThenable(result);
   throw new Error('Projection .onJoinInitialize() must be synchronous and may only mutate the draft.');

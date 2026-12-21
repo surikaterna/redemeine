@@ -32,23 +32,23 @@ boundaries and incomplete requested ranges fail closed. A probe alone does not s
 readiness, not a promise of future publication.
 
 Standalone admission checks the immutable registry proof, accepted record and joined adoption,
-then probes the source before reading or creating coverage. The coordinator can request bounded
-complete predecessors for an explicit commit. Coverage starts at B+1 and advances by expected
-predecessor only after definitions complete. Neither probes nor coverage drive a background tail.
+then probes the source before reading or creating coverage. The standalone CAS checks the
+start anchor and expected predecessor, not successful definition execution.
+Neither probes nor coverage drive a background tail.
 
 There is no startup/reconnect catch-up, source polling, Rabbit registry/B/coverage admission or
 pre-ACK coverage gate. Optional indexed payload equality, verified pre-B `none` redispatch and
-durable delayed-retry confirmation were removed with the worker. This does **not** suppress
-manual effects: the standalone coordinator's `process()` can still dispatch a `none` input
-at or before B without comparing it to the historical commit. Do not treat readiness probes
+durable delayed-retry confirmation were removed with the worker. The indexed coordinator, including
+manual and polled dispatch, has also been removed. No remaining executor
+consumes these records to fill bounded gaps or skip pre-B work. Raw `none`
+store writes are still not deduplicated. Do not treat readiness probes
 as payload verification. Target-local hosted replay
 cannot repair an overtaken gap. Do not lower progress; follow the
 [operator recovery procedure](greenfield-projection-service.md#owner-lifecycle-and-proof).
 
-For `in_document`, immutable direct one-source-to-one-target routing and stable target lifetime are
-deployment assumptions; no joins, fanout or link mutation. For `own_record`, the first post-B
-transaction writes the final sequence for this source even if it has no target. `none` has no
-projection dedupe marker or checkpoint. Handler effects must remain pure and warnings advisory.
+The retired coordinator restricted `in_document` to stable single-target routing,
+advanced `own_record` even without targets, and could repeat `none` effects.
+These are not guarantees of hosted replay or contracts for a new writer.
 
 The prior draft rebuild migration modules, CLI, receipts and generation pointer have been removed.
 Opt-in fresh-generation rebuild is tracked separately as `redemeine-awq1`, not inferred from

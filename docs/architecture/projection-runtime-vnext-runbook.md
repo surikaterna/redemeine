@@ -20,9 +20,9 @@ Related references:
 These semantics are frozen and must be treated as release invariants:
 
 1. `.join` remains unchanged for projection state updates.
-2. The indexed runtime supports raw `reverseSubscribeStreams` metadata. This is not a public `createProjection` method; greenfield registration rejects it.
+2. Raw `reverseSubscribeStreams` support retired with the indexed coordinator. This is not a public `createProjection` method; greenfield registration rejects it.
 3. `context.unsubscribeFrom` is supported.
-4. Indexed reverse relinks use explicit `remove` + `add`, never `replace`. The indexed coordinator routes raw reverse events through saved links or membership. Do not rely on missing-target or missing-link warnings.
+4. Do not depend on indexed scalar reassignment, reverse relinking or missing-target/link diagnostics.
 5. Hosted joins maintain a set of recipients. An unsubscribe removes only the acting target; removing an absent edge is a no-op. An empty recipient set is valid. A **persisted membership pointing to a missing view is terminal**: pause processing, preserve the evidence and investigate. Do not silently skip or recreate that view.
 
 Operational implication: any future change proposal that violates one of the above requires explicit design review and a new bead, not an implementation-side interpretation.
@@ -66,9 +66,7 @@ The following boundaries are mandatory for incident triage and recovery:
 
 ### Recording projection changes
 
-This section describes the indexed path. For hosted recording, see [optional history](greenfield-projection-contract.md#optional-history).
-
-Set `projectionChanges: 'order_views'` on the coordinator registration `{ definition, generation, projectionChanges }` and the matching entry in the bound queue manifest. Mongo verifies the persisted policy before admission; omission means disabled. `order_views` is the logical target, not the physical feed. Supply a dedicated Mongo `changeCollection` on the same transactional deployment. Recording does not backfill history.
+These are standalone source-commit **store** rules. The indexed coordinator and reducer are gone. There is no manifest-driven executor to construct these requests. A logical collection in a `projection_changes` write is not the physical Mongo `changeCollection`. For hosted recording, see [optional history](greenfield-projection-contract.md#optional-history).
 
 Each record groups a source application’s target revisions and ordered per-event RFC 6902 `add`, `remove`, and `replace` patches. Existing documents retain Immer’s nested and array paths, encoded as escaped JSON Pointers. The synchronous `afterEach` uses the same Immer draft as the handler; Immer captures their combined change, not a separate hook patch. Mutate plain object or array fields directly. A draft or draft-valued child cannot be passed to `structuredClone` or retained after the callback. Creation is one root `add` including defaults and hook effects. For an existing target, an empty Immer capture records a `noop`; assigning a fresh object with equal contents can legitimately record an `update` with a `replace` even if Mongo finds no state delta and writes only metadata. Root removal is not supported.
 
@@ -87,18 +85,13 @@ draft.shipBy = next;
 
 Legacy full-document writes could persist an in-place Date edit. The commit-native delta path does not track Date setters: `draft.shipBy.setUTCFullYear(2027)` is unsupported and can advance revision and progress without saving the date change, even when the handler also edits a tracked field. For recorded history, store a portable JSON timestamp such as an ISO 8601 string or epoch milliseconds instead of a BSON `Date`.
 
-Diagnostics are runtime options on `createProjectionCommitCoordinator`, independent of the generation's `projectionChanges` setting:
-
-- `stateValidation: { load: true }` checks a loaded target before its first recipe in the turn.
-- `stateValidation: { changes: true }` checks the starting state and changed finalized event results, and requests strict adapter verification including ordered replay and patch-value portability, even if history is off. An unproven state hint rejects in this mode.
-
-Both default to off. The trusted Mongo path uses actual Immer captures bound to the exact same-store snapshot and target. It does not deep-freeze or scan fresh decoded state, finalized state, or patch payloads to defend against in-process alias misuse. Strict replay verifies the final document when change diagnostics are enabled or when a recorded request lacks trusted capture proof, including for older whole-member and root replacement records. Invalid history paths reject when checked; unproven write hints are not used for modifiers.
+The coordinator's `stateValidation.load` and `stateValidation.changes` options are retired. Standalone store requests retain `validateStateChanges` for strict verification of change hints. The trusted Mongo path uses actual Immer captures bound to the exact same-store snapshot and target. It does not deep-freeze or scan fresh decoded state, finalized state, or patch payloads to defend against in-process alias misuse. Strict replay verifies the final document when change diagnostics are enabled or when a recorded request lacks trusted capture proof, including for older whole-member and root replacement records. Invalid history paths reject when checked; unproven write hints are not used for modifiers.
 
 Handlers and hooks in this path must edit only the draft, synchronously. Treat `original(draft)` and `current(draft)` as read-only. Do not retain or mutate draft, baseline, result, or patch references after handoff. Once you assign an external mutable object to the draft, transfer ownership: finish edits within the recipe and do not mutate it through another alias afterward. Trusted callers must leave snapshot and request payloads unchanged. Adversarial plugins are not supported. These are caller obligations, not properties enforced by freezing.
 
 Mongo plans native writes from actual before/after states, pruning identical branches. Fresh turns still read and BSON-decode the whole document. Pinned Immer 11.2.10 avoids the per-event walk of untouched line objects seen in Immer 10.2.0 when a recipe reads one array item and edits another. Array edits may still shallow-copy slots, and Mongo may inspect or serialize the changed array. Mongo does not replay recorded patches as a write proof in the default native path. Writes still fence revision and the observed native write identity, timestamp and absence of a legacy checkpoint. An unchanged target writes only revision, write identity, timestamp and progress metadata. Independent edits can use dotted updates such as `state.lines.1.quantity`; a splice followed by an edit of the moved line can write just `state.lines`. Standalone appends and tail removals can use `$push` or `$pop`. Unsafe paths, roots and oversized modifiers use full writes. Raw requests, foreign or copied snapshots, legacy rows and existing rows without a write identity use a fresh transactional snapshot; a prepare flag or caller hint alone cannot grant native proof. Mongo errors such as BSON size or a collection validator can still reject writes with diagnostics off; transactional writes and receipts are not published partially. Unknown acknowledgments still follow the existing reconciliation rules. `onSourceCommitPatchPlan` reports the attempted mode and bounded reason without target IDs, paths, or values.
 
-Typical **warm executor** Mongo command order (one existing target, no routing links; excludes registry admission, source reads, and coverage):
+Typical **warm source-commit store** Mongo command order (one existing target, no routing links; excludes registry admission, source reads, and coverage):
 
 | Strategy | History | Commands in order | Write operations / transactions |
 | --- | --- | --- | --- |
@@ -106,9 +99,9 @@ Typical **warm executor** Mongo command order (one existing target, no routing l
 | `own_record` | Off | find target → find progress → update target → update progress → commit | 2 / 1 |
 | `own_record` | On | find target → find progress → update target → update progress → conditionally insert receipt → commit | 3 / 1 |
 
-The prepared inline store commit alone is one update command. The two-command executor path is limited to an existing native target, no routing or staged links, and history off. A lost acknowledgment is reconciled by a majority read of the write identity; conflicting or inconclusive evidence is never acknowledged as that invocation. All multi-record writes stay transactional. The two-target `own_record`/history-on example adds one target find and one target update; writes are not batched. A cold store also creates/lists the readiness index and runs a read transaction. Routing-dependent turns still discover links, and retries/expansions reload snapshots. Registry verification, accepted-baseline admission and coverage CAS remain separate; optional metadata-byte warnings can perform a post-commit read. Do not edit native target state outside the revision-fenced writer protocol.
+The prepared inline store commit alone is one update command. The two-command snapshot and commit path is limited to an existing native target, no routing or staged links, and history off. A lost acknowledgment is reconciled by a majority read of the write identity; conflicting or inconclusive evidence is never acknowledged as that invocation. All multi-record writes stay transactional. The two-target `own_record`/history-on example adds one target find and one target update; writes are not batched. A cold store also creates/lists the readiness index and runs a read transaction. Registry verification, accepted-baseline admission and coverage CAS remain separate; optional metadata-byte warnings can perform a post-commit read. Do not edit native target state outside the revision-fenced writer protocol.
 
-Fresh recorded turns use a unique conditional receipt insert rather than a receipt pre-read. Reliable replays with known coverage or progress, receipt conflicts and uncertain outcomes verify the exact identity; a missing required receipt or mismatched identity cannot acknowledge a turn. Accepted baseline skips produce no receipt. A recorded turn with no targets writes a `projection_changes_empty` receipt. With `none`, redelivery may reapply; only the current invocation’s receipt can resolve an unknown outcome. Opaque target IDs are unaffected by state field restrictions. Keep receipts while replay is possible. No delivery API or MQ publisher is included.
+Fresh recorded turns use a unique conditional receipt insert rather than a receipt pre-read. Reliable replays with known coverage or progress, receipt conflicts and uncertain outcomes verify the exact identity; a missing required receipt or mismatched identity cannot acknowledge a turn. A recorded turn with no targets writes a `projection_changes_empty` receipt. With `none`, redelivery may reapply; only the current invocation’s receipt can resolve an unknown outcome. Opaque target IDs are unaffected by state field restrictions. Keep receipts while replay is possible. No delivery API or MQ publisher is included.
 
 ## Hosted recovery and incident evidence
 
@@ -338,5 +331,5 @@ Use this for release gate evidence logging:
 - Gate F (`mongodb tests`): pass/fail + summary counts
 - Gate G (`runtime-core tsc`): pass/fail
 - Gate H (`mongodb-store tsc`): pass/fail
-- Execution path and replay evidence: indexed reverse routing and configured dedupe results; for hosted qualification, target progress, recovery interval, pause/resume decisions and settlement outcomes
+- Execution path and replay evidence: standalone store requests and their outcomes; for hosted qualification, target progress, recovery interval, pause/resume decisions and settlement outcomes
 - Notes: alerts, warnings, or deviations

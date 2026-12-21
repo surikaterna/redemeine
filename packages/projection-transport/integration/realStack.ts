@@ -7,7 +7,6 @@ import { createTapewormMongoCompleteCommitRangeReader, MongoProjectionTransportS
 import { PARTITION_ID, SOURCE_ID, stackManifest, tapewormCommit, toProjectionCommit, type StackEvent } from './realStackFixtures';
 import { checkRealChangeRecordingAdmission } from './realChangeRecordingAdmission';
 import { checkAccepted } from './realAcceptedStack';
-import { checkDirectCoverage, checkJoinedCoverage } from './realCoverage';
 
 const required = (name: string): string => {
   const value = process.env[name];
@@ -83,14 +82,12 @@ async function verifyWriter(client: MongoClient) {
 
 async function run() {
   const client = new MongoClient(mongoUri, { monitorCommands: true });
-  const databases = [databaseName, `${databaseName}_accepted`, `${databaseName}_direct`];
+  const databases = [databaseName, `${databaseName}_accepted`];
   try {
     const writer = await verifyWriter(client);
     const reducedRegistryRejected = await verifyReducedRegistry(client);
-    const joined = await checkJoinedCoverage(client, client.db(databaseName));
-    const direct = await checkDirectCoverage(client, client.db(`${databaseName}_direct`));
     const accepted = await checkAccepted(await source(client, `${databaseName}_accepted`));
-    return { writer, reducedRegistryRejected, joined, direct, accepted };
+    return { writer, reducedRegistryRejected, accepted };
   } finally {
     try {
       for (const name of databases) assert(await client.db(name).dropDatabase());

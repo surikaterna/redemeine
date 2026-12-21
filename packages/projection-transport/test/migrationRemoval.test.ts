@@ -5,8 +5,8 @@ const root = resolve(__dirname, '../../..');
 const files = [
   'packages/projection-runtime-core/src/contracts/sourceCommitStore.ts',
   'packages/projection-runtime-core/src/index.ts',
-  'packages/projection-worker-core/src/createProjectionCommitCoordinator.ts',
-  'packages/projection-worker-core/src/projectionDefinitionExecutor.ts',
+  'packages/projection-worker-core/src/createGreenfieldProjectionCommitCoordinator.ts',
+  'packages/projection-worker-core/src/greenfieldDefinitionTurn.ts',
   'packages/projection-runtime-store-inmemory/src/internal/sourceCommitV2.ts',
   'packages/projection-runtime-store-mongodb/src/store/sourceCommitV2.ts',
   'packages/projection-transport/src/index.ts'
@@ -21,7 +21,8 @@ test('live public contracts and stores have no rebuild receipt hooks', () => {
 });
 
 test('removed migration command and real harness cannot be invoked from package scripts', () => {
-  const scripts = [readFileSync(resolve(root, 'package.json'), 'utf8'),
-    readFileSync(resolve(root, 'packages/projection-transport/package.json'), 'utf8')].join(' ');
+  const scripts = [readFileSync(resolve(root, 'package.json'), 'utf8'), readFileSync(resolve(root, 'packages/projection-transport/package.json'), 'utf8')].join(
+    ' '
+  );
   expect(scripts).not.toMatch(/test:projection-migration-real|test:real-migration|"migration"\s*:/);
 });

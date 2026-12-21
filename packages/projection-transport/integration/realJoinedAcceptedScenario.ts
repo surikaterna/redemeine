@@ -1,8 +1,8 @@
+import strict from 'node:assert/strict';
 import type { Db, Document, MongoClient } from 'mongodb';
-import type { ICommit } from 'tapeworm';
 import type EventStore from 'tapeworm';
-import { MongoProjectionStore, type ProjectionDocumentRecord, type ProjectionLinkRecord } from '@redemeine/projection-runtime-store-mongodb';
-import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
+import { createProjectionDispatchBindingProof } from '@redemeine/projection-runtime-core';
+import { checkCoverage } from './realCoverage';
 import {
   MongoProjectionTransportStore,
   type AcceptedBaseline,
@@ -10,7 +10,7 @@ import {
   type ProjectionTransportDocument,
   type TapewormMongoRangeReader
 } from '../src';
-import { toProjectionCommit, SOURCE_ID, tapewormCommit, type StackEvent } from './realStackFixtures';
+import { toProjectionCommit, SOURCE_ID, tapewormCommit } from './realStackFixtures';
 import {
   JOINED_AGGREGATE_ID,
   JOINED_AGGREGATE_TYPE,
@@ -21,9 +21,7 @@ import {
   JOINED_TARGET,
   joinedApproval,
   joinedCollections,
-  joinedDefinition,
-  joinedManifest,
-  type JoinedState
+  joinedManifest
 } from './realJoinedAcceptedDefinition';
 
 export interface JoinedStackContext {
@@ -31,23 +29,6 @@ export interface JoinedStackContext {
   readonly db: Db;
   readonly partition: Awaited<ReturnType<InstanceType<typeof EventStore>['openPartition']>>;
   readonly reader: TapewormMongoRangeReader;
-}
-
-export interface JoinedScenarioEvidence {
-  readonly name: 'B3-joined-manual-seed';
-  readonly queueId: string;
-  readonly baseline: 3;
-  readonly missingSeedRejected: true;
-  readonly noCoverageOrOwnRecordOnRejection: true;
-  readonly newLinkAndProgressEmptyBeforeSeed: true;
-  readonly scopedRowsAfterSeed: 1;
-  readonly manuallySeededLink: string;
-  readonly targetDocumentId: string;
-  readonly targetCount: number;
-  readonly v2Revision: number;
-  readonly ownRecordSequence: number;
-  readonly coveredSequence: number;
-  readonly restartReplayDeduplicated: true;
 }
 
 function assert(value: unknown, reason: string): asserts value {
@@ -76,8 +57,9 @@ function acceptedBaseline(queue: string, manifestId: string): AcceptedBaseline {
 
 function createRuntime(ctx: JoinedStackContext, queue: string) {
   const manifest = joinedManifest(queue);
+  const transportRows = ctx.db.collection<ProjectionTransportDocument>(joinedCollections.transport);
   const transport = new MongoProjectionTransportStore({
-    collection: ctx.db.collection<ProjectionTransportDocument>(joinedCollections.transport),
+    collection: transportRows,
     mongoClient: ctx.mongo,
     manifest,
     cutoverReadiness: { reader: ctx.reader },
@@ -91,24 +73,7 @@ function createRuntime(ctx: JoinedStackContext, queue: string) {
     ],
     joinedApprovals: ctx.db.collection<JoinedApproval>(joinedCollections.approvals)
   });
-  const store = new MongoProjectionStore<JoinedState>({
-    collection: ctx.db.collection<ProjectionDocumentRecord<JoinedState>>(joinedCollections.documents),
-    linkCollection: ctx.db.collection<ProjectionLinkRecord>(joinedCollections.links),
-    dedupeCollection: ctx.db.collection(joinedCollections.dedupe),
-    mongoClient: ctx.mongo
-  });
-  const coordinator = createProjectionCommitCoordinator({
-    queueBindingId: queue,
-    manifest,
-    definitions: [joinedDefinition()],
-    store,
-    sourceOrder: transport,
-    rangeReader: ctx.reader,
-    maxCommits: 2,
-    maxBytes: 1_048_576,
-    maxGapPages: 5
-  });
-  return { coordinator, transport };
+  return { transport, manifest, transportRows };
 }
 
 async function prepare(ctx: JoinedStackContext, queue: string): Promise<void> {
@@ -165,23 +130,7 @@ async function seedScoped(ctx: JoinedStackContext): Promise<string> {
   return _id;
 }
 
-function joinedCommit(): ICommit<StackEvent> {
-  const commit = tapewormCommit(JOINED_SEQUENCE, [3]);
-  return { ...commit, events: commit.events.map((event) => ({ ...event, aggregateType: JOINED_AGGREGATE_TYPE, aggregateId: JOINED_AGGREGATE_ID })) };
-}
-
-async function assertApplied(ctx: JoinedStackContext, runtime: ReturnType<typeof createRuntime>, queue: string): Promise<void> {
-  const target = await ctx.db.collection<Document & { _id: string }>(joinedCollections.documents).findOne({ _id: JOINED_TARGET });
-  assert(target?.state?.count === 13 && (await runtime.transport.loadCoveredThrough(queue, SOURCE_ID)) === JOINED_SEQUENCE, 'Wrong joined state or coverage.');
-  const ownId = [JOINED_NAME, JOINED_GENERATION, SOURCE_ID].join('\u0000');
-  const own = await ctx.db.collection<Document & { _id: string }>(joinedCollections.dedupe).findOne({ _id: ownId });
-  assert(
-    target?.v2Revision === 1 && JSON.stringify(target.state?.seen) === '[3]' && target.sourceProgress === undefined && own?.commitSequence === JOINED_SEQUENCE,
-    'Joined event did not update the existing legacy target and durable own-record progress exactly once.'
-  );
-}
-
-export async function runJoinedAcceptedScenario(ctx: JoinedStackContext): Promise<JoinedScenarioEvidence> {
+export async function runJoinedAcceptedScenario(ctx: JoinedStackContext) {
   const queue = `${ctx.db.databaseName}.joined_manual`;
   assert(
     (await ctx.reader.probeSource(SOURCE_ID, JOINED_BASELINE)) === JOINED_BASELINE,
@@ -190,16 +139,21 @@ export async function runJoinedAcceptedScenario(ctx: JoinedStackContext): Promis
   await prepare(ctx, queue);
   await assertRejectedBeforeDispatch(ctx, queue);
   const scopedId = await seedScoped(ctx);
-  const commit = joinedCommit();
-  await ctx.partition.append([commit]);
-  const initial = createRuntime(ctx, queue);
-  for (const runtime of [initial, initial, createRuntime(ctx, queue)]) {
-    const result = await runtime.coordinator.process(toProjectionCommit(commit));
-    assert(result.status === 'completed', JSON.stringify(result));
-    await assertApplied(ctx, runtime, queue);
-  }
-  const target = await ctx.db.collection<Document & { _id: string }>(joinedCollections.documents).findOne({ _id: JOINED_TARGET });
-  assert(target?.state?.count === 13 && target.v2Revision === 1, 'Joined target changed on restart/redelivery.');
+  const [commit, next] = [JOINED_SEQUENCE, JOINED_SEQUENCE + 1].map((sequence) => {
+    const wire = tapewormCommit(sequence, [3]);
+    return { ...wire, events: wire.events.map((event) => ({ ...event, aggregateType: JOINED_AGGREGATE_TYPE, aggregateId: JOINED_AGGREGATE_ID })) };
+  });
+  assert(commit && next, 'Expected two joined source commits.');
+  await ctx.partition.append([commit, next]);
+  const { transport, manifest, transportRows } = createRuntime(ctx, queue);
+  const proof = createProjectionDispatchBindingProof(manifest);
+  await transport.admitForDispatch(toProjectionCommit(commit), queue, proof);
+  const coverage = await checkCoverage({ queue, sourceId: SOURCE_ID, transport, transportRows }, JOINED_SEQUENCE);
+  await createRuntime(ctx, queue).transport.verifyJoinedCutover(queue, SOURCE_ID);
+  await ctx.db
+    .collection<JoinedApproval>(joinedCollections.approvals)
+    .updateOne({ _id: `joined_approval:${queue}` }, { $set: { approvedBy: 'changed', digest: `sha256:${'0'.repeat(64)}` } });
+  await strict.rejects(transport.verifyJoinedCutover(queue, SOURCE_ID), /approval identity differs/);
   return {
     name: 'B3-joined-manual-seed',
     queueId: queue,
@@ -210,10 +164,7 @@ export async function runJoinedAcceptedScenario(ctx: JoinedStackContext): Promis
     scopedRowsAfterSeed: 1,
     manuallySeededLink: scopedId,
     targetDocumentId: JOINED_TARGET,
-    targetCount: target.state.count,
-    v2Revision: target.v2Revision,
-    ownRecordSequence: JOINED_SEQUENCE,
-    coveredSequence: JOINED_SEQUENCE,
-    restartReplayDeduplicated: true
+    coverage,
+    approvalChangeRejected: true
   };
 }

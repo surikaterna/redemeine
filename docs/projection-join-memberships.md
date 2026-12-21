@@ -24,35 +24,15 @@ const boards = createProjection('boards', (id) => ({ id, updates: 0 }))
   .build();
 ```
 
-A selector is a pure synchronous function of the event. Return a target document ID, an array of IDs, or `null`/`undefined` for no candidates. Do not do I/O, perform side effects, or depend on mutable external state. There is no draft or context in this phase. Selection can run speculatively before the store proves replay, including when a turn committed but the worker did not record source coverage before redelivery. A proven replay does not apply the handlers again, read seeds, or write projection history again; it can advance missing source coverage. An empty selector map opts in without adding candidates. The opt-in applies to all joins and context link operations for that definition; primary routing still uses `identity`, defaulting to `aggregateId`.
+A selector is a pure synchronous function of the event. Return a target document ID, an array of IDs, or `null`/`undefined` for no candidates. Do not do I/O, perform side effects, or depend on mutable external state. There is no draft or context in this phase. Selection can run again on redelivery. Use well-formed Unicode identifiers. The hosted coordinator checks progress **per target and source**, not against a receipt for the whole turn. A newly eligible, uncovered target can receive a replay. Missing persisted members are terminal, not a reason to silently recreate a view.
 
-Set-mode identifiers must be well-formed Unicode. In particular, do not split a UTF-16 surrogate pair when deriving an ID: MongoDB cannot preserve a lone surrogate. Invalid IDs fail before any projection writes. A malformed stored membership blocks a fresh turn without advancing coverage. For a reliably deduplicated, recorded turn, an exact durable receipt can still prove the turn already committed and allow coverage to catch up. An unavailable receipt read is retryable; `none` does not reuse a prior receipt.
+For each joined event the hosted coordinator takes the sorted unique union of staged saved members and candidates. An overlap runs once per **committed application**, not once across optimistic retries. A candidate is not automatically saved. `subscribeTo`/`unsubscribeFrom` affect only the current target's edge; the last explicit operation wins. Selecting or attaching B does not remove A. Later events in the same commit see earlier explicit changes, but cannot retroactively change an earlier event's recipients.
 
-For each joined event the native coordinator takes the sorted unique union of staged saved members and candidates. An overlap runs once per **committed application**, not once across optimistic retries. A candidate is not automatically saved. `subscribeTo`/`unsubscribeFrom` affect only the current target's edge; the last explicit operation wins. Selecting or attaching B does not remove A. Later events in the same commit see earlier explicit changes, but cannot retroactively change an earlier event's recipients.
-
-For a missing candidate-only target, the handler and `afterEach` run against `initialState(id)`. Listing the ID does not create it. The handler can create a document through a meaningful state change on its first visit, without subscribing it. It can also explicitly subscribe the target without changing state; if that intent is not canceled during the visit, the initial document is written so the edge has a target. Returning without either, including a veto, creates no placeholder or document transition. The runtime has no domain-specific rule about which other event must create the view first. An existing candidate uses the ordinary handler/no-op transition semantics. A no-target or skipped turn still commits its membership fence and any configured progress/receipt atomically. Handlers and hooks must be synchronous and deterministic.
-
-`own_record` is recommended; a proven replay does not apply the turn to a new recipient set after membership drift. With `none`, each delivery is a new application and routes against current membership. Joined `in_document` is unsupported. The legacy processor and single-document testing fixture do not support this mode. Use the registered native coordinator with a capable store. There is no distributed selector execution or new transport payload.
-
-The public `@redemeine/projection` builder result can be passed directly as the entry's `definition` in `createProjectionCommitCoordinator({ definitions, ... })`. If annotating inputs, use `ProjectionCommitRegistryInput` or `ProjectionCommitCoordinatorInput`; the existing full registry types still expose full runtime-core aggregate metadata.
-
-For a fresh turn, the coordinator evaluates the event-local selectors once and batches the distinct candidates and saved targets before reducing events in order. It acquires a fresh snapshot and starts at event zero after a conflict or discovery of additional keys. In a single worker, target lanes serialize overlapping local turns; they are not distributed locks. If independent MongoDB writers interleave, candidate presence and saved membership are observed in one snapshot transaction. Atomic writes still check touched document revisions and the observed membership revisions, including empty sets. Thus a turn cannot combine a missing candidate from before a concurrent create-and-unlink with the empty membership from after it. A declined missing candidate does not create a view record just to fence the read.
-
-A fresh uncontended joined MongoDB turn loads memberships and their candidate documents in one batched snapshot-read transaction, then writes in a separate transaction. Discovery supplies only event-derived IDs (candidates or direct identities); the store adds saved members of the requested membership keys. Local turns touching only disjoint documents and membership keys need not invalidate that discovery. An overlapping target lane, a settled write on an observed membership key, a saturated local observation, expansion, or an OCC retry can require a fresh read. A pending write on a shared membership key can also trigger a refresh if there was local lane activity during discovery. Discovery does not wait for a disjoint target lane to release; the store still fences the membership when committing. Document creations and omitted absent candidates acquire the same transactional presence fence; an omitted candidate is rechecked while holding that fence. Existing-view-only writes do not acquire the presence fence. Neither the fence nor declined candidates write synthetic documents, membership rows, or projection change receipts. A custom store must attest `joinCandidateAbsenceCapability: 'atomic-absence-v1'` on its set snapshot to accept a plan that depends on an omitted candidate's absence; otherwise those plans fail closed. The original scalar/direct paths on separate stores are unchanged.
-
-In addition to the per-event and per-row bounds below, set-mode routing is limited to 16,384 entries and 8 MiB of key bytes per discovery input (raw selector results, distinct routed targets, saved IDs, or snapshot key batches). The raw-selector budget spans all handled events in a definition's turn and charges every returned ID before deduplication, including duplicate IDs. The same work ceilings apply separately to staged subscribe/unsubscribe calls per reduction, including no-ops.
-
-The stores apply the same ceilings to snapshot membership results and to the final scoped fence keys and target occurrences. An ID repeated in two rows counts twice; unchanged fenced rows count too. Adds and removals are accounted for in the final sets, so a canceled attach does not consume final target capacity. An oversized turn cannot commit documents, memberships, progress or a receipt. After a write conflict, the worker replans from the original event keys and candidates, without keys discovered from abandoned document state. Repeated conflicts exhaust the retry budget rather than becoming a terminal capacity error.
-
-If expanded discovery keys or their combined membership results exceed the turn limit after routing changes, the worker can discard the accumulated keys and recompute from event zero once, even with recording off. The reset does not enlarge the snapshot or staging budgets, refund seed reads, or extend the seed deadline.
-
-After an unknown MongoDB commit result, a recorded turn can be confirmed by its durable change receipt. With recording off and `own_record`, the store confirms a set-mode write only if a single snapshot matches the attempt's unique progress write ID, its written document revisions and write IDs, and every final membership set and revision. A rival advancing the same source sequence is not proof, even when it wrote the same membership. If the proof is missing, was superseded, or cannot be read, the result is retryable and ambiguous. With `none` and recording off there is no durable reconciliation proof.
+For a missing candidate-only target, the handler and `afterEach` run against `initialState(id)`. Listing the ID does not create it. The handler can create a document through a meaningful state change on its first visit, without subscribing it. It can also explicitly subscribe the target without changing state; if that intent is not canceled during the visit, the initial document is written so the edge has a target. Returning without either, including a veto, creates no placeholder or document transition. The runtime has no domain-specific rule about which other event must create the view first. An existing candidate uses the ordinary handler/no-op transition semantics. Handlers and hooks must be synchronous and deterministic. Use the [hosted service](./architecture/greenfield-projection-service.md) and its [registration and replay contract](./architecture/greenfield-projection-contract.md). Hosted registration does not support `none` or raw reverse streams. There is no indexed coordinator or per-definition `storeBindings` execution path.
 
 ## Native Mongo startup
 
-These are standalone indexed coordinator and Mongo adapter instructions. The indexed Rabbit worker and source-tail poller have been removed. For live Rabbit deployments use the [hosted service](./architecture/greenfield-projection-service.md), not these cutover steps.
-
-Start set membership in a new generation bound to a new queue/manifest. Declare `joined: true` and `joinMembership: 'set-v1'` in the definition entry. Direct/scalar stores (including plain `.join()` without set opt-in) retain their APIs and their own namespaces. Provision dedicated empty set-v1 view, membership, progress and optional receipt collections. Create views and edges only by processing complete source commits through the registered definition, including when replaying history to build the generation.
+The following details apply only to standalone source-commit store ports, not hosted startup or dispatch. See [accepted baseline limitations](./architecture/projection-accepted-baseline-cutover.md).
 
 At host construction bind `createMongoJoinedSourceCommitStore({ scope, ...resources })` to one projection name and generation. Include `joinSeedVersion: 1` in `scope` for a definition with registered typed initializers. Pass only the returned `store` to the coordinator. Keep `initialize`, Mongo handles and credentials in the host, not in handler code. In-memory hosts use `createInMemoryJoinedSourceCommitStore(scope)` and pass only its `store`. Neither live port provides generic load/save/delete, batch writes, checkpoint access, or a link writer. The old Mongo constructor rejects joined configuration even in JavaScript. This is a namespace ownership boundary, not protection against someone with the raw Mongo credentials; never point a legacy writer or operator tool at these live resources.
 
@@ -62,23 +42,9 @@ Provision `_redemeine_join_document_fences` in each database that hosts set-v1 v
 
 Before dispatch, await the bootstrap's `initialize()` using the worker's own Mongo credentials, alongside transport initialization. It probes the actual sidecar upsert in a transaction and aborts even on success. See [MongoDB joined-fence preflight](./projection-mongo-join-fence-preflight.md) for the separate read-only deployment check.
 
-Coordinator-generated set writes use `mode: 'atomic-all-joined-witnessed'`. Set snapshots carry the `read-bound-original-v2` capability and a unique opaque read ID. Forward the unchanged request **and the exact snapshot object** back to the same store instance, even on the fallback path. The joined port rejects nonwitnessed writes, missing/wrong-store/wrong-scope evidence and unregistered seed writes before I/O. An OCC retry starts from a new read. Unversioned view rows and revision-zero membership rows are not adopted. Direct and scalar turns still use `atomic-all` on a separate adapter.
+Witnessed set writes use `mode: 'atomic-all-joined-witnessed'`. Set snapshots carry the `read-bound-original-v2` capability and a unique opaque read ID. Forward the unchanged request **and the exact snapshot object** back to the same store instance, even on the fallback path. The joined port rejects nonwitnessed writes, missing/wrong-store/wrong-scope evidence and unregistered seed writes before I/O. An OCC retry starts from a new read. Unversioned view rows and revision-zero membership rows are not adopted. Direct and scalar turns still use `atomic-all` on a separate adapter.
 
-Transport does not route store operations. For multiple definitions on a queue that includes set-v1, construct each store at the host and pass `storeBindings: [{ projectionName, projectionGeneration, store }, ...]` to `createProjectionCommitCoordinator`, with exactly one entry per definition and no shared `store` option. The binding order does not change manifest dispatch order. Set-v1 bindings must carry their port's registered scope; wrappers must preserve it. One definition can still use `store`, as can existing direct/scalar shared-store registries. Await each store's readiness separately before dispatch, and give the transport the matching physical set namespaces.
-
-One definition may commit before another requires a retry. The coordinator advances queue coverage only after all definitions finish. On retry, reliably deduplicated definitions do not repeat already committed writes or seed reads; `none` still permits duplicate effects. The accepted source boundary **B** anchors standalone coverage. To build from the full source, use **B = -1** with retained complete commits starting at sequence 0; a later cutoff does not import history or view state.
-
-The former broker path for verified pre-B `none` redispatch is retired. Manually calling the standalone coordinator's `process()` with a commit at or before **B** can still apply `none` effects without comparing the input to retained history. Standalone coverage is not a hosted delivery checkpoint.
-
-At dispatch the worker presents its immutable manifest in a versioned proof, and the source-order adapter compares its contents with the authoritative queue binding before creating a coverage row. The worker also verifies the returned proof before reducing any event. A missing proof is not interpreted as legacy scalar mode. Custom source-order adapters must implement both sides of this handshake; a caller-provided manifest ID alone does not establish a match.
-
-The 1,024-target and 1 MiB encoded ID-set bounds apply to the recipient union before handlers and to each staged membership set at the end of an event. An attach canceled in the same event is allowed at capacity; a later event cannot repair an overfull set. For reliable recorded turns, an exact receipt takes precedence over snapshot-dependent capacity errors. Without the receipt, the worker can confirm capacity from a fresh observation before a terminal settlement; unavailable proof remains retryable.
-
-Supply one `JoinedApproval` in registry order. A set-v1 inventory entry uses `format: 'set-v1'`, `knownEmpty: true`, a nonblank `emptyInventoryReference`, `expectedSets: []`, and zeros for `maxLinkRows`, `maxEdges`, and `maxTargetBytes`. Use `approvalDigest` to bind the approval. Before first admission the transport checks both collections are empty; it does not load document state or accept imported rows. On restart it checks the durable adoption and bounded approval identity using the approval collection's `_id` index. Keep the approval operator-owned and immutable; grant worker read-only access.
-
-There is no stopped inventory import, automatic backfill, mixed-writer compatibility, or transparent downgrade. Detach changes an edge, not the view's existence. Do not reset revisions, delete empty membership rows, or place TTL indexes on runtime-owned resources.
-
-To exercise the coordinator and cutover scenarios, start an isolated Mongo replica set with `enableTestCommands=1`, supply its URI using `REDEMEINE_MONGO_URI`, and run `pnpm --dir packages/projection-transport run test:real-join-memberships` after building the workspace packages. The suite uses a transient-read failpoint, creates and drops temporary databases, and reports fan-out command counts. `pnpm run test:projection-real-stack` includes the suite and verifies indexed predecessor reads, set attachment, receipts and contiguous coverage through the coordinator directly. The Mongo 6/8 matrix runs hosted Rabbit delivery separately via `pnpm run test:projection-greenfield`.
+Run `pnpm run test:projection-real-stack` for real Mongo admission, membership fences, rollback and seed storage checks. This does not execute indexed handlers or repair gaps.
 
 ## Initialize a new membership
 
@@ -129,8 +95,7 @@ by a detach before the handler returns does not read.
 
 Use `bindJoinSeedReader(binding, { seedGeneration, policy, readOne })` from
 `@redemeine/projection-worker-core`. Register the resulting reader in the
-consumer's `joinSeedReaders` and use `joinSeedDeployments(readers)` for the
-matching manifest definition's `joinSeeds`. Keep kind, name, generation and
+consumer's `joinSeedReaders`. Keep kind, name, generation and
 coverage policy stable in that deployment generation. Each joined aggregate
 has at most one declared initializer. A forward-only edge created by a
 normal turn does not acquire seed provenance: if it has `booked: 40`, a
@@ -193,31 +158,15 @@ watermark at all.
 
 A missing seed, missing required proof, or reader I/O failure does not
 acknowledge fresh work; malformed evidence or mismatched identities fail
-closed. With reliable history enabled, an exact durable receipt can instead
-prove that a concurrent worker already applied this turn. Missing proof
-triggers a fresh replan; if the same input is still needed, the original
-failure is reported without calling the provider again. A concurrent
-forward-only attachment can make that input unnecessary without creating
-seed provenance. Mismatched proof is terminal, and unreadable or
-unacknowledged proof remains retryable. No extra receipt lookup is needed
-on successful seed reads.
+closed. A failed read ends this attempt; there is no indexed failure cache,
+receipt override or confirmation pass. Caught invalid membership edits still
+fail the visit. Initializers run in surviving attachment order.
 
-Provider I/O runs outside target lanes, Immer and the target transaction.
-The five-second deadline is shared by all seed reads in one definition turn
-(readers should honor the abort signal). Inputs are bounded (64 reads, 1 MiB
-per state, 8 MiB total). A prepared native turn can reuse its coherent
-target/membership/progress read set across reads. It still reruns synchronous
-handlers and initializers from event zero, and atomically checks the whole
-decision read set before using a reused plan. Expansion or OCC conflict loads
-a new snapshot; a missing fence (for example an absent no-op candidate),
-or an adapter without prepared read-set support falls
-back to fresh reads rather than guessing. Compatibility adapters can still
-issue one target read per seed suspension. Unknown write outcomes aren't
-treated as conflicts or blindly reapplied. Write only to the draft.
-If a reused plan would run out of seed reads, the worker checks reliable
-history and confirms the need on a fresh snapshot before rejecting it.
-Already issued reads still count against the same limit and deadline.
-The turn reuses any successfully read seed across discovery and OCC;
+Provider I/O runs after the snapshot read, outside the draft and transaction,
+while the definition reservation remains held. A turn has one five-second
+deadline, at most 64 reads, 1 MiB per state and 8 MiB total. After a successful
+read the coordinator reobserves and replans; only detached inputs survive.
+Write only to the draft. The turn reuses successful seed inputs;
 if an uncommitted turn is delivered again it can read a newer value. It
 atomically persists the winning target changes,
 membership and provenance, source progress, and configured change history.
@@ -226,11 +175,10 @@ re-reading today's seed.
 
 ### Store write ownership
 
-The coordinator finalizes the plan and hands it to the store. Handlers and
+For the standalone source-commit ports, handlers and
 hooks write only through the draft; they must not retain and mutate values
 installed in it. Transparent wrappers should forward the original request
-and snapshot to preserve native prepared execution. The coordinator and raw
-callers alike must not mutate the submitted request, snapshot, or reachable
+and snapshot to preserve native prepared execution. Raw callers must not mutate the submitted request, snapshot, or reachable
 values (including final documents, patch values and membership IDs) while
 the store's promise is pending. Stores may retain finalized values they take
 ownership of.
@@ -248,7 +196,7 @@ Versioned writes and seed metadata must use ordinary data records, not
 proxies. Native adapters capture bounded raw seed metadata.
 Mongo's witnessed fallback still uses transactional reads and existing
 history checks; those checks are not a defense against concurrent mutation
-of caller-owned values. The prepared coordinator path does not deep-copy or
+of caller-owned values. The prepared store path does not deep-copy or
 certify the entire target to enforce this ownership rule. The seed reader
 state and recorded patches remain subject to their existing portable JSON
 requirements. Other target values still follow each store's existing
@@ -273,6 +221,5 @@ omit provenance); they must not read that generation. No rewrite, mixed-reader
 rollout guarantee, or downgrade after the first interned write is provided.
 
 Run `pnpm --dir packages/projection-transport run test:join-initialization`
-for the in-memory scenarios. Set `REDEMEINE_MONGO_URI` to also run the actual
-replica-set scenarios, including an atomic producer-view/progress read and
-rollback when change history cannot be written.
+for in-memory seed history and metadata checks. With `REDEMEINE_MONGO_URI`
+the suite also exercises receipt decoding and transactional rollback on Mongo.

@@ -3,8 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { BSON, type CommandStartedEvent, type CommandSucceededEvent, type Db, type MongoClient } from 'mongodb';
 import { createProjectionDispatchBindingProof } from '@redemeine/projection-runtime-core';
 import { approvalDigest, type JoinedApproval } from '../src';
-import { coordinator, orderId, path, routed, turn } from './joinMembershipFixture';
-import { completed } from './joinMembershipScenarios';
+import { orderId, path, routed, turn } from './joinMembershipFixture';
 import { nativeJoinedInventory } from './nativeJoinedApprovalFixture';
 import { joinBindingConfiguration, seedJoinBinding } from './realJoinBinding';
 import { seedCutover } from './realJoinMembershipCutover';
@@ -30,23 +29,35 @@ export function observeReads(client: MongoClient, db: Db, collections: readonly 
   };
   client.on('commandStarted', started);
   client.on('commandSucceeded', succeeded);
-  return { measure: async (work: () => Promise<unknown>) => {
-    counts.clear();
-    pending.clear();
-    await work();
-    return Object.fromEntries([...counts].map(([name, stats]) => [name, { ...stats }]));
-  }, close() {
-    client.off('commandStarted', started);
-    client.off('commandSucceeded', succeeded);
-  } };
+  return {
+    measure: async (work: () => Promise<unknown>) => {
+      counts.clear();
+      pending.clear();
+      await work();
+      return Object.fromEntries([...counts].map(([name, stats]) => [name, { ...stats }]));
+    },
+    close() {
+      client.off('commandStarted', started);
+      client.off('commandSucceeded', succeeded);
+    }
+  };
 }
 
 function nativeApproval(setup: Awaited<ReturnType<typeof seedCutover>>): JoinedApproval {
   const inventory = nativeJoinedInventory({ ...setup.scope, links: setup.members, documents: setup.docs });
   const { queueId, manifestId, registryGeneration } = setup.registry;
-  const template = { _id: `joined_approval:${queueId}`, kind: 'joined_approval' as const, queueBindingId: queueId, manifestId,
-    registryGeneration, approvalNamespace: setup.joinedApprovals.namespace, transportNamespace: setup.collection.namespace,
-    approvedBy: 'integration-operator', approvedAt: new Date().toISOString(), inventories: [inventory] };
+  const template = {
+    _id: `joined_approval:${queueId}`,
+    kind: 'joined_approval' as const,
+    queueBindingId: queueId,
+    manifestId,
+    registryGeneration,
+    approvalNamespace: setup.joinedApprovals.namespace,
+    transportNamespace: setup.collection.namespace,
+    approvedBy: 'integration-operator',
+    approvedAt: new Date().toISOString(),
+    inventories: [inventory]
+  };
   return { ...template, digest: approvalDigest(template) };
 }
 
@@ -84,7 +95,6 @@ export async function runLargeCutoverIdentity(db: Db, client: MongoClient) {
     assert.deepEqual(Object.keys(steady), ['approvals']);
     assert.equal(steady.approvals?.commands, 1);
     assert(steady.approvals.bsonBytes < 1024);
-    await completed(coordinator({ ...setup.fixture, queueBindingId: registry.queueId, manifest: registry, sourceOrder: transport }), input);
     const restart = await monitor.measure(() => admit(makeTransport()));
     assert.deepEqual(restart, steady);
     await joinedApprovals.updateOne({ _id: approval._id }, { $set: { 'inventories.0.expectedSets': importPayload } });
@@ -103,7 +113,7 @@ export async function runLargeCutoverIdentity(db: Db, client: MongoClient) {
 export async function runScalarCutoverTargetPresence(db: Db, client: MongoClient) {
   const source = randomUUID();
   const { manifest } = joinBindingConfiguration(false, true, source);
-  const { docs, sourceOrder, collection } = await seedJoinBinding(db, client, false, manifest, source, false, true);
+  const { docs, sourceOrder, collection } = await seedJoinBinding(db, client, false, manifest, source, true);
   const verify = () => sourceOrder.verifyJoinedCutover(manifest.queueId, source);
   const adoption = () => collection.findOne({ _id: `joined_adoption:${manifest.queueId}` });
   await docs.updateOne({ _id: 'A' }, { $unset: { state: '' } });
