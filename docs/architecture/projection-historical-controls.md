@@ -190,6 +190,7 @@ Retain raw reports, failures, hashes, environment and access records privately
 beyond CI expiry. Offline consistency does not attest original execution or
 cleanup. Verify owned databases, queues, containers, volumes and networks gone
 even on failure; remove only identified run resources and owned scratch after
-audit. Hold retirement pending durable recovery and redemeine-9tsp.12 owner
-decision. Keep Mongo 6/8 real suites, Rabbit's 33 scenarios and packed unified
-gates distinct; none is replaced by these controls.
+audit. The indexed Rabbit suite's 33 cases are historical; see the
+[retirement inventory](projection-p1-qualification.md#retired-rabbit-evidence).
+Keep Mongo 6/8, hosted Rabbit and packed unified gates distinct. These controls
+do not resolve durable recovery or the redemeine-9tsp.12 owner decision.

@@ -58,7 +58,7 @@ REDEMEINE_MONGO_MAJOR=8 pnpm --filter @redemeine/projection-runtime-store-mongod
 
 ## Hosted retry before settlement (PR #199)
 
-The indexed predecessor (`packages/projection-transport/integration/realStack.ts:199–264` and `realStackChild.ts`) checks poison, a missing indexed commit and an unknown source. The hosted equivalent for a **definitive transient failure** retries inside one admitted delivery, not through the indexed delayed queue.
+The retired indexed predecessor at `62eb4b01` (`packages/projection-transport/integration/realStack.ts:199–264` and `realStackChild.ts`) checked poison, a missing indexed commit and an unknown source. The hosted equivalent for a **definitive transient failure** retries inside one admitted delivery, not through the indexed delayed queue.
 
 The unconditional `retryBeforeSettlement` smoke case publishes one confirmed persistent sequence-zero bump. With default serial dispatch, inline progress, two attempts and positive backoff, P commits before a single scoped Mongo error 2 on Q's read. The second attempt rereads P without rewriting it, then reads and commits Q. The receipt requires that command sequence, majority+journal writes, one non-redelivered ACK and no pause. Driver completions must precede the local ACK call for the original message ID. A consumer-side tap sees one outgoing `60.80`, no retry publication or NACK; this is **not** broker confirmation. After shutdown both majority reads show count one and marker zero, both queues are empty and no owner or pause file remains. `partialDefinitions` separately retains exhaustion, paused handoff and explicit broker redelivery.
 
