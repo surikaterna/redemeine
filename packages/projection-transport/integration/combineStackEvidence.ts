@@ -67,7 +67,7 @@ assert.deepEqual(accepted.joined, {
   approvalChangeRejected: true
 });
 assert.equal(memberships.mongo, mongo);
-assert.deepEqual(memberships.fenceBudgets, ['memory', 'mongo']);
+assert.deepEqual(memberships.fenceBudgets, ['mongo']);
 assert.equal(memberships.rollback, true);
 assert.deepEqual(memberships.bindingChecks, [
   { boundSet: true, recording: true },

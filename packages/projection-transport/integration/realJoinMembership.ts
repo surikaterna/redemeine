@@ -9,9 +9,8 @@ import {
   type ProjectionDocumentRecord,
   type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
-import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
 import { joinedFixtureScope, orderId, path, type State, snapshot, turn } from './joinMembershipFixture';
-import { applyFixtureTurn } from './witnessFixtureTurn';
+import { applyFixtureTurn, witnessFixtureTurn } from './witnessFixtureTurn';
 import { runJoinMembershipCutover } from './realJoinMembershipCutover';
 import { runJoinBinding } from './realJoinBinding';
 import { runJoinInvalidRows } from './realJoinInvalidRows';
@@ -59,6 +58,29 @@ function membershipWrite(source: string) {
     progress: { strategy: 'own_record', source: { sourceId: source, expectedSequence: null, finalSequence: 0 } },
     additionalWrites: [{ kind: 'projection_changes', collection: 'join-changes', targets: [{ targetDocumentId: 'A', transitions }] }]
   } as const;
+}
+
+async function checkCandidateAbsences(db: Db, client: MongoClient, commands: CommandStartedEvent[]) {
+  const {
+    bootstrap: { store }
+  } = mongoResources(db, client);
+  const guarded = {
+    ...membershipWrite(randomUUID()),
+    joinMembershipFences: [{ ...path, expectedRevision: null, targetDocumentIds: ['A'] }],
+    absentCandidateDocumentIds: ['a']
+  };
+  const original = await witnessFixtureTurn(store, guarded);
+  assert(original.joinedCommitReadId);
+  const witnessed = { ...guarded, mode: 'atomic-all-joined-witnessed' as const, joinedCommitReadId: original.joinedCommitReadId };
+  commands.length = 0;
+  for (const ids of ['a', { 0: 'a', length: 1 }, null, [], ['a', 'a'], ['A']]) {
+    const malformed = await store.commitProjectionSourceCommit({ ...witnessed, absentCandidateDocumentIds: ids as string[] }, original);
+    assert(malformed.status === 'rejected' && malformed.category === 'terminal' && /candidate absence fence/.test(malformed.reason));
+  }
+  const unobserved = await store.commitProjectionSourceCommit({ ...witnessed, absentCandidateDocumentIds: ['unobserved'] }, original);
+  assert(unobserved.status === 'rejected' && unobserved.category === 'terminal' && /original snapshot/.test(unobserved.reason));
+  assert.equal(commands.length, 0);
+  assert.equal((await store.commitProjectionSourceCommit(witnessed, original)).status, 'committed');
 }
 
 async function runRollback(db: Db, client: MongoClient, commands: CommandStartedEvent[]) {
@@ -118,11 +140,11 @@ async function main() {
   };
   try {
     await runRollback(db(), client, commands);
+    await checkCandidateAbsences(db(), client, commands);
     await runScalarBindingOrder(db(), client);
     await runJoinMembershipCutover(db(), client);
     for (const collated of ['views', 'memberships', 'neither'] as const) await runSetCollationCutover(db(), client, commands, collated);
     for (const prepared of [false, true]) {
-      await runFenceWriteBudget(createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope).store, prepared);
       await runFenceWriteBudget(mongoResources(db(), client).bootstrap.store, prepared, commands);
     }
     await runLargeCutoverIdentity(db(), client);
@@ -133,7 +155,7 @@ async function main() {
     }
     await runJoinInvalidRows(db(), client);
     if (evidence) mongoVersion = (await client.db('admin').command({ buildInfo: 1 })).version;
-    console.log('Join membership scenarios passed in memory and on replica-set MongoDB.');
+    console.log('Join membership scenarios passed on replica-set MongoDB.');
   } finally {
     for (const database of dbs) assert(await database.dropDatabase());
     const remaining = await client.db('admin').admin().listDatabases();
@@ -149,7 +171,7 @@ async function main() {
         gitSha: process.env.REDEMEINE_GIT_SHA,
         logicalCleanupVerified: true,
         mongo: mongoVersion,
-        fenceBudgets: ['memory', 'mongo'],
+        fenceBudgets: ['mongo'],
         rollback: true,
         bindingChecks,
         cutover: true

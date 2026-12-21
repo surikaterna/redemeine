@@ -1,19 +1,9 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createProjection, inherit } from '@redemeine/projection';
-import {
-  MAX_JOIN_TARGETS,
-  MAX_JOIN_TURN_KEYS,
-  ProjectionJoinMembershipResultCapacityError,
-  selectJoinTargets,
-  type ProjectionEvent
-} from '@redemeine/projection-runtime-core';
-import { createInMemoryJoinedSourceCommitStore, InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import { joinedFixtureScope, orderId, turn, snapshot, type State } from '../../projection-transport/integration/joinMembershipFixture';
-import { fenceRequest, seedIds } from '../../projection-transport/integration/joinFenceWriteBudget';
-import { applyFixtureTurn } from '../../projection-transport/integration/witnessFixtureTurn';
+import { MAX_JOIN_TURN_KEYS, selectJoinTargets, type ProjectionEvent } from '@redemeine/projection-runtime-core';
+import { InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { orderId, turn, type State } from '../../projection-transport/integration/joinMembershipFixture';
 import { createGreenfieldProjectionCommitCoordinator } from '../src';
-
-const makeStore = () => createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope);
 
 const source = '00000000-0000-4000-8000-000000000010';
 const root = { aggregateType: 'Board', initialState: {}, pure: { eventProjectors: {} } };
@@ -87,19 +77,6 @@ test('overlong selector arrays fail on length without walking entries', () => {
     }
   });
   expect(() => selectJoinTargets(event, [], () => oversized)).toThrow(/turn routing exceeds capacity/);
-});
-
-test('charges repeated target IDs in different rows to one in-memory snapshot budget', async () => {
-  const { store } = makeStore();
-  const exact = fenceRequest(Array.from({ length: MAX_JOIN_TURN_KEYS / MAX_JOIN_TARGETS }, () => seedIds));
-  const extra = fenceRequest([seedIds.slice(0, 1)], 'extra');
-  expect((await applyFixtureTurn(store, exact)).status).toBe('committed');
-  expect((await applyFixtureTurn(store, extra)).status).toBe('committed');
-  const links = exact.joinMembershipFences!.map(({ aggregateType, aggregateId }) => ({ aggregateType, aggregateId }));
-  expect((await snapshot(store, source, [], links)).joinMemberships).toHaveLength(links.length);
-  await expect(snapshot(store, source, [], [...links, { aggregateType: 'Order', aggregateId: 'extra-0' }])).rejects.toThrow(
-    ProjectionJoinMembershipResultCapacityError
-  );
 });
 
 function oneShotThenable(onRead: () => void, onRejection: () => void, adopt: boolean) {

@@ -8,7 +8,7 @@ The single-coordinator, all-target atomic P1 implementation is retired. This pag
 | --- | --- | --- |
 | `.1` contracts | UUID22, sequence zero, complete commit envelopes, all three dedupe strategies, scalar checkpoints, registry validation, installed declarations | `pnpm run test:projection-consumer-types`; workspace tests and boundaries |
 | `.2` reducer/coordinator | Indexed reduction and P/N/Q mixed execution retired; independent lane serialization and cleanup retained | worker package tests |
-| `.3` stores | Shared in-memory/Mongo conformance, snapshot/majority transactions, none zero dedupe operations, inline warning/capacity rejection, unknown outcomes | `pnpm run test:projection-mongo-real` |
+| `.3` stores | Mongo conformance, snapshot/majority transactions, none zero dedupe operations, inline warning/capacity rejection, unknown outcomes | Mongo store package tests; `pnpm run test:projection-mongo-real` |
 | `.4` ordering/transport | Tapeworm complete writer and hinted range, change-recording admission, registry rejection, direct and joined coverage CAS | `pnpm run test:projection-real-stack` |
 | `.5` accepted baseline | Explicit B, missing history, joined adoption, seed storage rollback and membership controls | `pnpm run test:projection-real-stack`; `pnpm run test:projection-mongo-real` |
 
@@ -68,18 +68,13 @@ done
 
 Default receipt names under `${TMPDIR:-/tmp}` include the Git SHA and MongoDB version. Receipts are never overwritten; to repeat the same SHA/version, use a fresh `TMPDIR` or distinct paths via `REDEMEINE_ZYFY3_RECEIPT_PATH` (replica set) and `REDEMEINE_ZYFY4_RECEIPT_PATH` (transport). The GitHub Actions workflow `projection-mongo-qualification.yml` runs the same commands per version and uploads the receipts.
 
-## Source-progress benchmark
+## In-memory storage retirement
 
-Run exactly once for a qualification HEAD:
+The V3, source-turn, link and witnessed joined memory stores and their test instances are retired. The unified store and test depot remain. The matrix now has three cases, not four: authored execution in memory and on live Mongo, plus Mongo fixture watermarks and rejection. The 16 standalone labels are unchanged, but membership fence budgets and seed storage now exercise Mongo only. They do not establish unified memory fence or seed parity.
 
-```sh
-pnpm run bench:projection-source-progress -- \
-  --events-per-commit 1,10,100 \
-  --inline-source-counts 1000,1001 \
-  --own-record-source-cardinalities 10000,100000 \
-  --samples 30 \
-  --seed-batch-size 1000
-```
+## Historical source-progress benchmark
+
+Use only the [isolated checkout and full command](projection-historical-controls.md) at `3f010ef3812f333785ed7d06cf7222074e0b94d5`. Neither benchmark alias exists at current HEAD. Keep all 15 rows together, memory first; do not combine current and pinned observations. The P1 receipt, a verified later CAS report and the measured Node pin remain unavailable. Current synthetic CAS tests check behavior, not timings.
 
 The harness measures actual in-memory and Mongo store calls. Mongo command monitoring supplies observed database read, write, index, and transaction counts; no synthetic database counts or SLOs are emitted. Results include nearest-rank p50/p95/p99 latency, process memory, BSON bytes, warning counts, none-strategy zero operations, requested logical operations, and actual coverage advances (zero for event/inline/own cases that never call the order port). A separate Mongo **standalone synthetic order-port CAS** case installs exactly one operator-accepted B=-1 baseline with a genuine empty indexed Tapeworm source and readiness probe; its synthetic wakeup and scalar coverage advances are **not** source-backed commit delivery. Its observed setup counts are reported separately from measured CAS counts. The 100,000-row own-record setup uses timed bounded batches and is excluded from commit latency while remaining visible in the receipt; it does not register 100,000 cutover records.
 
@@ -87,4 +82,4 @@ Automatic spill was removed in P1-r7. The benchmark therefore reports the physic
 
 ## Versioning disposition
 
-The indexed executor removal is a private major change to `@redemeine/projection-worker-core` only. Other inherited changesets, including `initial-release.md` and the saga changesets, are unrelated. This slice does not alter `packages/saga` or `packages/saga-runtime`.
+The memory retirement is a private major change to `@redemeine/projection-runtime-store-inmemory`, separate from the earlier private worker major. No public bump is requested.

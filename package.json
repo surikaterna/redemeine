@@ -70,7 +70,6 @@
     "test:projection-real-stack": "pnpm --dir packages/projection-transport run test:real-stack",
     "test:projection-greenfield": "pnpm --dir packages/projection-transport run test:greenfield-stack",
     "test:projection-consumer-types": "pnpm run check:projection-contract-consumer",
-    "bench:projection-source-progress": "pnpm --dir packages/projection-transport run bench:source-progress",
     "verify:workspace": "pnpm exec turbo run typecheck build test --continue"
   },
   "lint-staged": {

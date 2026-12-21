@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { InMemoryGreenfieldProjectionStore, InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
 import { createLiveMatrixFixture, createMongoRuntimeCoreStore } from '../../projection-runtime-store-mongodb/test/runtimeCoreStoreHarness';
 import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitCoordinatorOptions } from '../../projection-worker-core/src';
 import { orderBinding, scope, turn } from '../../projection-worker-core/test/greenfieldFixture';
@@ -171,11 +171,6 @@ describe('RT3-13 unified authored fanout, replay and ordered commits', () => {
 
 const projectionName = 'rt3-13-matrix';
 
-const storeAdapters = [
-  { name: 'inmemory', createStore: <TState>() => new InMemoryProjectionStore<TState>() },
-  { name: 'mongodb', createStore: <TState>() => createMongoRuntimeCoreStore<TState>().store }
-] as const;
-
 function watermarkWrite(name: string, total: number, sequence: number) {
   const checkpoint = { sequence, timestamp: `2026-04-09T00:00:${String(sequence).padStart(2, '0')}.000Z` };
   return {
@@ -186,48 +181,47 @@ function watermarkWrite(name: string, total: number, sequence: number) {
 }
 
 describe('RT3-13 validation matrix: watermark semantics', () => {
-  for (const { name, createStore } of storeAdapters) {
-    test(`commitAtomicMany highestWatermark and rejection semantics on ${name}`, async () => {
-      const store = createStore<Record<string, unknown>>();
-      const committed = await store.commitAtomicMany({
-        mode: 'atomic-all',
-        writes: [watermarkWrite(name, 1, 3), watermarkWrite(name, 2, 9)]
-      });
-
-      expect(committed.status).toBe('committed');
-      expect(await store.load(`${name}-doc-1`)).toEqual({ total: 1 });
-      expect(await store.load(`${name}-doc-2`)).toEqual({ total: 2 });
-      expect(await store.getDedupeCheckpoint(`${name}:dedupe:9`)).toEqual({ sequence: 9, timestamp: '2026-04-09T00:00:09.000Z' });
-      if (committed.status === 'committed') {
-        expect(committed.highestWatermark).toEqual({ sequence: 9, timestamp: '2026-04-09T00:00:09.000Z' });
-        expect(committed.byLaneWatermark?.[`${projectionName}:doc-1`]).toEqual({
-          sequence: 3,
-          timestamp: '2026-04-09T00:00:03.000Z'
-        });
-        expect(committed.byLaneWatermark?.[`${projectionName}:doc-2`]).toEqual({
-          sequence: 9,
-          timestamp: '2026-04-09T00:00:09.000Z'
-        });
-      }
-
-      const rejected = await store.commitAtomicMany({
-        mode: 'atomic-all',
-        writes: []
-      });
-
-      expect(rejected).toEqual({
-        status: 'rejected',
-        highestWatermark: null,
-        failedAtIndex: 0,
-        failure: {
-          category: 'terminal',
-          code: 'invalid-request',
-          message: 'no writes',
-          retryable: false
-        },
-        reason: 'no writes',
-        committedCount: 0
-      });
+  test('commitAtomicMany highestWatermark and rejection semantics on mongodb', async () => {
+    const name = 'mongodb';
+    const { store } = createMongoRuntimeCoreStore<Record<string, unknown>>();
+    const committed = await store.commitAtomicMany({
+      mode: 'atomic-all',
+      writes: [watermarkWrite(name, 1, 3), watermarkWrite(name, 2, 9)]
     });
-  }
+
+    expect(committed.status).toBe('committed');
+    expect(await store.load(`${name}-doc-1`)).toEqual({ total: 1 });
+    expect(await store.load(`${name}-doc-2`)).toEqual({ total: 2 });
+    expect(await store.getDedupeCheckpoint(`${name}:dedupe:9`)).toEqual({ sequence: 9, timestamp: '2026-04-09T00:00:09.000Z' });
+    if (committed.status === 'committed') {
+      expect(committed.highestWatermark).toEqual({ sequence: 9, timestamp: '2026-04-09T00:00:09.000Z' });
+      expect(committed.byLaneWatermark?.[`${projectionName}:doc-1`]).toEqual({
+        sequence: 3,
+        timestamp: '2026-04-09T00:00:03.000Z'
+      });
+      expect(committed.byLaneWatermark?.[`${projectionName}:doc-2`]).toEqual({
+        sequence: 9,
+        timestamp: '2026-04-09T00:00:09.000Z'
+      });
+    }
+
+    const rejected = await store.commitAtomicMany({
+      mode: 'atomic-all',
+      writes: []
+    });
+
+    expect(rejected).toEqual({
+      status: 'rejected',
+      highestWatermark: null,
+      failedAtIndex: 0,
+      failure: {
+        category: 'terminal',
+        code: 'invalid-request',
+        message: 'no writes',
+        retryable: false
+      },
+      reason: 'no writes',
+      committedCount: 0
+    });
+  });
 });

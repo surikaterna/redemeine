@@ -128,6 +128,13 @@ const retiredRuntimeTypes = [
 ];
 
 const retiredAdapterTypes = {
+  '@redemeine/projection-runtime-store-inmemory': [
+    'InMemoryProjectionStore',
+    'InMemoryProjectionLinkStore',
+    'createInMemoryJoinedSourceCommitStore',
+    'ProjectionDedupeWarning',
+    'InMemoryJoinedSourceCommitBootstrap'
+  ],
   '@redemeine/projection-worker-core': [
     'createProjectionCommitCoordinator',
     'reduceProjectionSourceCommit',
@@ -237,7 +244,7 @@ ${retiredRuntimeTypes.map((name) => `// @ts-expect-error Retired runtime type\ni
 import {
   createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome
 } from '@redemeine/projection-worker-core';
-import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
+import { InMemoryGreenfieldProjectionStore, type InMemoryGreenfieldProjectionStoreOptions } from '@redemeine/projection-runtime-store-inmemory';
 
 const aggregate = { aggregateType: 'sample', pure: { eventProjectors: { changed: () => undefined } } };
 type ReadonlyView = { readonly metadata: { readonly timestamps: readonly string[] } };
@@ -271,7 +278,8 @@ const greenfieldDefinition = createProjection('greenfield', () => ({ visits: 0 }
   .from(aggregate, { changed: (state) => { state.visits++; } })
   .deduplication({ strategy: 'in_document' })
   .build();
-const greenfieldStore: ProjectionGreenfieldCommitStore = new InMemoryGreenfieldProjectionStore();
+const memoryOptions: InMemoryGreenfieldProjectionStoreOptions = {};
+const greenfieldStore: ProjectionGreenfieldCommitStore = new InMemoryGreenfieldProjectionStore(memoryOptions);
 const greenfieldDispatch: ProjectionCommitDispatch = createGreenfieldProjectionCommitCoordinator({
   store: greenfieldStore, definitions: [{ generation: 'v1', definition }, { generation: 'v1', definition: greenfieldDefinition }]
 });
@@ -473,7 +481,14 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
   const adapterChecks = Object.entries(retiredAdapterTypes).flatMap(([pkg, names]) =>
     names.map((name) => `// @ts-expect-error Retired root export\nimport type { ${name} } from '${pkg}';`)
   );
-  writeFileSync(join(temporaryDirectory, 'adapters.mts'), ['/// <reference types="node" />', ...adapterChecks].join('\n'));
+  writeFileSync(
+    join(temporaryDirectory, 'adapters.mts'),
+    [
+      '/// <reference types="node" />',
+      "import type { InMemoryGreenfieldProjectionStore, InMemoryGreenfieldProjectionStoreOptions } from '@redemeine/projection-runtime-store-inmemory';",
+      ...adapterChecks
+    ].join('\n')
+  );
   checkTypes(tsc, 'adapters.mts', 'index.d.ts');
   copyFileSync(join(temporaryDirectory, 'adapters.mts'), join(temporaryDirectory, 'adapters.cts'));
   // Adapter roots expose one declaration entry for both consumer modes.
