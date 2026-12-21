@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { MongoClient, type CommandStartedEvent, type Db } from 'mongodb';
+import { joinMembershipKey } from '@redemeine/projection-runtime-core';
 import {
   createMongoJoinedSourceCommitStore,
   type MongoProjectionChangesRecord,
@@ -9,7 +10,7 @@ import {
   type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
 import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
-import { joinedFixtureScope, type State, snapshot } from './joinMembershipFixture';
+import { joinedFixtureScope, orderId, path, type State, snapshot, turn } from './joinMembershipFixture';
 import { applyFixtureTurn } from './witnessFixtureTurn';
 import { runJoinMembershipCutover } from './realJoinMembershipCutover';
 import { runJoinBinding } from './realJoinBinding';
@@ -17,7 +18,7 @@ import { runJoinInvalidRows } from './realJoinInvalidRows';
 import { runScalarBindingOrder } from './realScalarBindingOrder';
 import { runScalarCutoverTargetPresence, runLargeCutoverIdentity } from './realJoinCutoverIdentity';
 import { runJoinApprovalCollation } from './realJoinApprovalCollation';
-import { fenceRequest, runFenceWriteBudget } from './joinFenceWriteBudget';
+import { runFenceWriteBudget } from './joinFenceWriteBudget';
 import { runSetCollationCutover } from './realJoinResourceCollation';
 
 function mongoResources(db: Db, client: MongoClient) {
@@ -36,28 +37,67 @@ function mongoResources(db: Db, client: MongoClient) {
   return { bootstrap, collection, joinMembershipCollection, changeCollection };
 }
 
+function membershipWrite(source: string) {
+  const commit = turn(source, 0, orderId, [['ordinary']]);
+  const finalDocument = { id: 'A', visits: ['ordinary'] };
+  const transitions = [
+    {
+      eventIndex: 0,
+      eventId: commit.events[0].eventId,
+      changeType: 'create' as const,
+      patch: [{ op: 'add' as const, path: '', value: finalDocument }]
+    }
+  ];
+  return {
+    ...joinedFixtureScope,
+    version: 1,
+    mode: 'atomic-all',
+    commit,
+    stagedLinks: [],
+    finalDocuments: [{ targetDocumentId: 'A', expectedRevision: null, finalDocument }],
+    joinMembershipFences: [{ ...path, expectedRevision: 1, targetDocumentIds: ['A'] }],
+    progress: { strategy: 'own_record', source: { sourceId: source, expectedSequence: null, finalSequence: 0 } },
+    additionalWrites: [{ kind: 'projection_changes', collection: 'join-changes', targets: [{ targetDocumentId: 'A', transitions }] }]
+  } as const;
+}
+
 async function runRollback(db: Db, client: MongoClient, commands: CommandStartedEvent[]) {
   const { bootstrap, collection, joinMembershipCollection, changeCollection } = mongoResources(db, client);
   await db.createCollection('changes', { validator: { _id: '__reject_source_turn__' } });
   await db.createCollection('memberships');
   const { store, initialize } = bootstrap;
   await initialize();
-  const request = fenceRequest([['A', 'B']]);
-  const source = request.commit.streamId;
+  const _id = joinMembershipKey(joinedFixtureScope.projectionName, joinedFixtureScope.projectionGeneration, path.aggregateType, orderId);
+  const empty = { _id, ...path, format: 'set-v1' as const, revision: 1, targetDocumentIds: [] };
+  await joinMembershipCollection.insertOne(empty);
+  const source = randomUUID();
+  const request = membershipWrite(source);
   commands.length = 0;
   const result = await applyFixtureTurn(store, request);
   assert.equal(result.status, 'rejected');
   assert.match(result.reason, /121/);
   const attemptCommands = commands.filter((command) => command.databaseName === db.databaseName);
   const keys = attemptCommands.map(({ command }) => command.update ?? command.insert ?? command.find);
-  assert(keys.includes('memberships') && keys.includes('progress') && keys.includes('changes'));
+  assert(keys.includes('progress') && keys.includes('changes'));
+  for (const name of ['views', 'memberships']) {
+    const writes = attemptCommands.filter(({ command }) => command.update === name);
+    assert(writes.length);
+    assert(writes.every(({ command }) => command.updates.every((op: { collation?: { locale?: string } }) => op.collation?.locale === 'simple')));
+  }
   assert(commands.some(({ commandName }) => commandName === 'abortTransaction'));
   assert.equal(await collection.countDocuments(), 0);
-  assert.equal(await joinMembershipCollection.countDocuments(), 0);
+  assert.deepEqual(await joinMembershipCollection.find().toArray(), [empty]);
   assert.equal(await changeCollection.countDocuments(), 0);
   assert.equal((await snapshot(store, source)).ownRecordSequence, null);
   await db.command({ collMod: 'changes', validator: {} });
   assert.equal((await applyFixtureTurn(store, request)).status, 'committed');
+  const saved = await snapshot(store, source, ['A', 'a']);
+  assert.deepEqual(
+    saved.targets.map(({ state }) => state?.visits),
+    [['ordinary'], undefined]
+  );
+  assert.deepEqual(saved.joinMemberships?.[0]?.targetDocumentIds, ['A']);
+  assert.equal(saved.ownRecordSequence, 0);
   assert.equal(await changeCollection.countDocuments(), 1);
 }
 
