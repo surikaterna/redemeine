@@ -4,7 +4,10 @@ import { performance } from 'node:perf_hooks';
 import { writeFile } from 'node:fs/promises';
 import { BSON, MongoClient, type CommandStartedEvent, type Db, type Document } from 'mongodb';
 import {
-  createMongoJoinedSourceCommitStore, type MongoProjectionChangesRecord, type ProjectionDocumentRecord, type ProjectionJoinMembershipRecord
+  createMongoJoinedSourceCommitStore,
+  type MongoProjectionChangesRecord,
+  type ProjectionDocumentRecord,
+  type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
 import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
 import { coordinator, fixtureCoverage, fixtureOptions, joinedFixtureScope, orderId, routed, snapshot, type State, turn } from './joinMembershipFixture';
@@ -17,7 +20,7 @@ import { runFracturedReadRegression, runMultiEventBatch } from './joinMembership
 import { runValidReceiptRace } from './joinMembershipValidReceiptRace';
 import { runCapacityRace, runEventLocalCapacity } from './joinMembershipCapacity';
 import { runScalarBindingOrder } from './realScalarBindingOrder';
-import { runJoinRabbit } from './realJoinRabbit';
+import { runJoinGap } from './realJoinGap';
 import { runJoinSelectorRawBudget } from './joinSelectorRawBudget';
 import { runScalarCutoverTargetPresence, runLargeCutoverIdentity } from './realJoinCutoverIdentity';
 import { runJoinApprovalCollation } from './realJoinApprovalCollation';
@@ -31,11 +34,16 @@ function mongoResources(db: Db, client: MongoClient) {
   const collection = db.collection<ProjectionDocumentRecord<State>>('views');
   const joinMembershipCollection = db.collection<ProjectionJoinMembershipRecord>('memberships');
   const changeCollection = db.collection<MongoProjectionChangesRecord>('changes');
-  const bootstrap = (views = collection) => createMongoJoinedSourceCommitStore({
-    scope: joinedFixtureScope,
-    collection: views, joinMembershipCollection, changeCollection, mongoClient: client,
-    linkCollection: db.collection('scalar'), dedupeCollection: db.collection('progress')
-  });
+  const bootstrap = (views = collection) =>
+    createMongoJoinedSourceCommitStore({
+      scope: joinedFixtureScope,
+      collection: views,
+      joinMembershipCollection,
+      changeCollection,
+      mongoClient: client,
+      linkCollection: db.collection('scalar'),
+      dedupeCollection: db.collection('progress')
+    });
   return { makeStore: (views = collection) => bootstrap(views).store, bootstrap, collection, joinMembershipCollection, changeCollection };
 }
 
@@ -97,20 +105,35 @@ async function runScale(db: Db, client: MongoClient, commands: CommandStartedEve
   }
 }
 
-async function measureScale<T extends Awaited<ReturnType<ReturnType<typeof coordinator>['process']>>>(db: Db,
-  commands: CommandStartedEvent[], count: number, phase: string, run: () => Promise<T>): Promise<T> {
+async function measureScale<T extends Awaited<ReturnType<ReturnType<typeof coordinator>['process']>>>(
+  db: Db,
+  commands: CommandStartedEvent[],
+  count: number,
+  phase: string,
+  run: () => Promise<T>
+): Promise<T> {
   const start = performance.now();
   commands.length = 0;
   const result = await run();
   const elapsedMs = performance.now() - start;
-  const relevant = commands.filter(({ databaseName, commandName }) =>
-    databaseName === db.databaseName && ['find', 'insert', 'update', 'getMore'].includes(commandName));
-  const countCommands = (name: string) => relevant.filter(({ command }) =>
-    [command.find, command.update, command.insert, command.collection].includes(name)).length;
+  const relevant = commands.filter(
+    ({ databaseName, commandName }) => databaseName === db.databaseName && ['find', 'insert', 'update', 'getMore'].includes(commandName)
+  );
+  const countCommands = (name: string) =>
+    relevant.filter(({ command }) => [command.find, command.update, command.insert, command.collection].includes(name)).length;
   assert(countCommands('views') <= Math.ceil(count / 256) * 5 + 1);
-  console.log(JSON.stringify({ count, phase, elapsedMs, viewCommands: countCommands('views'), membershipCommands: countCommands('memberships'),
-    totalCommands: relevant.length, commandBsonBytes: relevant.reduce((bytes, item) => bytes + BSON.calculateObjectSize(item.command), 0),
-    attempts: result.definitions[0]?.outcome.attempts }));
+  console.log(
+    JSON.stringify({
+      count,
+      phase,
+      elapsedMs,
+      viewCommands: countCommands('views'),
+      membershipCommands: countCommands('memberships'),
+      totalCommands: relevant.length,
+      commandBsonBytes: relevant.reduce((bytes, item) => bytes + BSON.calculateObjectSize(item.command), 0),
+      attempts: result.definitions[0]?.outcome.attempts
+    })
+  );
   return result;
 }
 
@@ -121,7 +144,7 @@ async function main() {
   const client = new MongoClient(uri, { monitorCommands: true });
   client.on('commandStarted', (command) => commands.push(command));
   const dbs: Db[] = [];
-  let rabbit: Awaited<ReturnType<typeof runJoinRabbit>> | undefined;
+  let gap: Awaited<ReturnType<typeof runJoinGap>> | undefined;
   const evidence = process.env.REDEMEINE_MEMBERSHIP_EVIDENCE_PATH;
   let mongoVersion: unknown;
   const db = () => {
@@ -130,7 +153,10 @@ async function main() {
     return value;
   };
   try {
-    const memory = () => { const { store } = createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope); return () => store; };
+    const memory = () => {
+      const { store } = createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope);
+      return () => store;
+    };
     const mongo = () => mongoResources(db(), client).makeStore;
     for (const suite of [memory, mongo]) {
       await runRouting(suite());
@@ -149,8 +175,16 @@ async function main() {
       await runEventLocalCapacity(suite()());
       await runJoinSelectorRawBudget(suite()());
       for (const compatibility of [false, true]) {
-        for (const scenario of ['winner', 'winner-after-missing', 'capacity-released', 'fresh', 'wrong-commit',
-          'unreadable', 'unacknowledged', 'none'] as const) {
+        for (const scenario of [
+          'winner',
+          'winner-after-missing',
+          'capacity-released',
+          'fresh',
+          'wrong-commit',
+          'unreadable',
+          'unacknowledged',
+          'none'
+        ] as const) {
           await runCapacityRace(suite(), compatibility, scenario);
         }
         await runCapacityRace(suite(), compatibility, 'winner-after-missing', true);
@@ -202,7 +236,7 @@ async function main() {
       }
     }
     for (const count of [1, 32, 256, 1024, 1025]) await runScale(db(), client, commands, count);
-    if (process.env.REDEMEINE_RABBIT_URI) rabbit = await runJoinRabbit(db(), client, process.env.REDEMEINE_RABBIT_URI);
+    gap = await runJoinGap(db(), client);
     if (evidence) mongoVersion = (await client.db('admin').command({ buildInfo: 1 })).version;
     console.log('Join membership scenarios passed in memory and on replica-set MongoDB.');
   } finally {
@@ -210,10 +244,13 @@ async function main() {
     await client.close();
   }
   if (evidence) {
-    assert(rabbit && process.env.REDEMEINE_GIT_SHA && process.env.REDEMEINE_EXPECTED_MONGO_VERSION);
+    assert(gap && process.env.REDEMEINE_GIT_SHA && process.env.REDEMEINE_EXPECTED_MONGO_VERSION);
     assert.equal(mongoVersion, process.env.REDEMEINE_EXPECTED_MONGO_VERSION);
-    await writeFile(evidence, JSON.stringify({ gitSha: process.env.REDEMEINE_GIT_SHA, logicalCleanupVerified: true,
-      mongo: mongoVersion, memoryAndMongoMemberships: 'passed', rabbit }), { flag: 'wx' });
+    await writeFile(
+      evidence,
+      JSON.stringify({ gitSha: process.env.REDEMEINE_GIT_SHA, logicalCleanupVerified: true, mongo: mongoVersion, memoryAndMongoMemberships: 'passed', gap }),
+      { flag: 'wx' }
+    );
   }
 }
 

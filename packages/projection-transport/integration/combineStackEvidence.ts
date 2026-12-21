@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 
 function required(name: string): string {
@@ -14,84 +15,107 @@ async function load(path: string, sha: string): Promise<Record<string, unknown>>
   return record;
 }
 
-const sha = required('REDEMEINE_GIT_SHA');
-const old = await load(required('REDEMEINE_OLD_EVIDENCE_PATH'), sha);
-const accepted = await load(required('REDEMEINE_ACCEPTED_EVIDENCE_PATH'), sha);
-const memberships = await load(required('REDEMEINE_MEMBERSHIP_EVIDENCE_PATH'), sha);
-const initialization = await load(required('REDEMEINE_JOIN_INITIALIZATION_EVIDENCE_PATH'), sha);
-const expectedMongoVersion = required('REDEMEINE_EXPECTED_MONGO_VERSION');
-const originalMongo = (old.versions as Record<string, unknown> | undefined)?.mongoServer;
-const acceptedMongo = (accepted.versions as Record<string, unknown> | undefined)?.mongo;
-if (originalMongo !== expectedMongoVersion || acceptedMongo !== expectedMongoVersion) {
-  throw new Error(`Expected MongoDB ${expectedMongoVersion}; original reported ${originalMongo}, accepted reported ${acceptedMongo}.`);
-}
-const oldScenarios = ['normal-seq0', 'before-save', 'after-p', 'after-all', 'after-coverage',
-  'gap-catchup', 'reconnect-redelivery', 'terminal-poison', 'durable-retry', 'reduced-registry',
-  'unknown-source-retry', 'joined-rabbit-default-and-recovery', 'direct-rabbit-default', 'joined-rabbit-indexed-mismatch',
-  'direct-rabbit-indexed-mismatch'];
-const acceptedScenarios = ['empty-B=-1', 'unnotified-seq0', 'B0-H0', 'unnotified-seq1', 'none-redelivery',
-  'B1-bootstrap', 'restart-unnotified', 'missing-queue', 'incompatible-topology', 'invalid-birth',
-  'retained-gap', 'missing-B', 'B3-joined-manual-seed'];
-const poison = old.poison as Record<string, unknown> | undefined;
-const unknown = poison?.unknownSource as Record<string, unknown> | undefined;
-const trusted = old.trusted as Record<string, unknown> | undefined;
-const direct = old.direct as Record<string, unknown> | undefined;
-const joined = accepted.joined as Record<string, unknown> | undefined;
-const set = memberships.rabbit as Record<string, unknown> | undefined;
-if (memberships.mongo !== expectedMongoVersion || memberships.memoryAndMongoMemberships !== 'passed'
-  || set?.name !== 'rabbit-set-gap-attach' || set.covered !== 2 || set.index !== 'sourceRange' || set.acknowledgements !== 1
-  || set.membershipRevision !== 2 || JSON.stringify(set.receipts) !== '[1,2]' || JSON.stringify(set.targets) !== '["A","B","C"]') {
-  throw new Error('Real join-membership or set-mode broker evidence is missing.');
-}
-for (const mode of [trusted, direct]) {
-  if (mode?.warmSourceCommands !== 0 || mode.warmProbeChanged !== false || mode.indexedMismatchRejected !== true
-    || mode.indexedMismatchRedelivered !== true) {
-    throw new Error('Default Rabbit delivery or explicit indexed mismatch evidence is missing.');
-  }
-}
-if (trusted?.covered !== 7
-  || trusted.recoveredGap !== 4 || trusted.polled !== 6 || trusted.coverageReconciled !== true
-  || trusted.brokerRedelivered !== true || trusted.approvalChangeRejected !== true) {
-  throw new Error('Trusted Rabbit delivery and recovery evidence is missing.');
-}
-const seed = initialization.rabbit as Record<string, unknown> | undefined;
-const trustedSeed = initialization.trustedRabbit as Record<string, unknown> | undefined;
-if (initialization.mongo !== expectedMongoVersion || initialization.memoryAndMongoInitialization !== 'passed'
-  || seed?.name !== 'rabbit-native-seeded-attach' || seed.index !== 'sourceRange' || seed.providerReads !== 1
-  || seed.acknowledgements !== 1 || seed.covered !== 2 || seed.total !== 37 || JSON.stringify(seed.receipts) !== '[1,2]') {
-  throw new Error('Real join-initialization evidence is missing.');
-}
-if (trustedSeed?.name !== 'rabbit-trusted-seeded-attach' || trustedSeed.covered !== 2 || trustedSeed.providerReads !== 2
-  || trustedSeed.sourceCommands !== 0 || trustedSeed.failedSeedUnacknowledged !== true || trustedSeed.rolledBack !== true
-  || trustedSeed.brokerRedelivered !== true || trustedSeed.replayDidNotReseed !== true) {
-  throw new Error('Trusted Rabbit seeded attach and redelivery evidence is missing.');
-}
-const multi = initialization.multiDefinitionRabbit as Record<string, unknown>[];
-const multiNames = ['rabbit-two-joined-definition-bindings', 'rabbit-mixed-definition-bindings'];
-if (!Array.isArray(multi) || multi.length !== multiNames.length || multi.some((row, i) =>
-  row.name !== multiNames[i] || row.covered !== 1 || row.prefixDeduplicated !== true || row.ackAfterAll !== true
-  || row.brokerRedelivered !== true || row.nativeDelta !== true || row.portsReadyBeforeAdmission !== true)) {
-  throw new Error('Multi-definition Rabbit binding, retry or coverage evidence is missing.');
-}
-if (!Array.isArray(old.crashes) || old.crashes.length !== 4 || !poison || unknown?.rejected !== true || old.gap === undefined
-  || old.reducedRegistryRejected !== true || accepted.gapStatus !== 'incomplete'
-  || accepted.missingRejected !== true || accepted.incompatibleRejected !== true
-  || accepted.birthRejected !== true || accepted.missingBoundaryRejected !== true
-  || joined?.name !== 'B3-joined-manual-seed' || joined.baseline !== 3
-  || joined.queueId !== `${accepted.databaseName}.joined_manual`
-  || !Array.isArray(accepted.queues) || !accepted.queues.includes(joined.queueId)
-  || joined.manuallySeededLink !== ['joined-own', 'v1', 'Customer', 'customer-17'].join('\u0000')
-  || joined.targetDocumentId !== 'Joined:one'
-  || joined.rejectedBeforeQueueCheckBootstrapConsume !== true || joined.noCoverageOrOwnRecordOnRejection !== true
-  || joined.newLinkAndProgressEmptyBeforeSeed !== true || joined.scopedRowsAfterSeed !== 1
-  || joined.targetCount !== 13 || joined.v2Revision !== 1 || joined.ownRecordSequence !== 4
-  || joined.coveredSequence !== 4 || joined.acknowledgements !== 2
-  || joined.restartRedeliveryDeduplicated !== true) {
-  throw new Error('One of the original or accepted-baseline scenarios is missing.');
-}
-const membershipScenarios = [set.name];
-const initializationScenarios = [seed.name, trustedSeed.name, ...multiNames];
-await writeFile(required('REDEMEINE_EVIDENCE_PATH'), JSON.stringify({ gitSha: sha,
-  oldScenarios, acceptedScenarios, membershipScenarios, initializationScenarios,
-  scenarioCount: oldScenarios.length + acceptedScenarios.length + membershipScenarios.length + initializationScenarios.length,
-  old, accepted, memberships, initialization, logicalCleanupVerified: true }), { flag: 'wx' });
+const gitSha = required('REDEMEINE_GIT_SHA');
+const indexed = await load(required('REDEMEINE_INDEXED_EVIDENCE_PATH'), gitSha);
+const memberships = await load(required('REDEMEINE_MEMBERSHIP_EVIDENCE_PATH'), gitSha);
+const initialization = await load(required('REDEMEINE_JOIN_INITIALIZATION_EVIDENCE_PATH'), gitSha);
+const mongo = required('REDEMEINE_EXPECTED_MONGO_VERSION');
+const writer = indexed.writer as Record<string, unknown>;
+const index = writer.index as Record<string, unknown>;
+const query = writer.query as Record<string, unknown>;
+const accepted = indexed.accepted as Record<string, unknown>;
+assert.equal(writer.mongoServer, mongo);
+assert.match(String(indexed.mongoImage), /@sha256:[a-f0-9]{64}$/);
+assert.equal(writer.multiEventCount, 2);
+assert.equal(writer.slicedQueryObserved, true);
+assert.equal(index.unique, true);
+assert.deepEqual(index.key, { streamId: 1, commitSequence: 1 });
+assert.equal(query.hint, index.name);
+assert.match(JSON.stringify(query.winningPlan), /"IXSCAN"/);
+const traces = writer.changeRecordingAdmissionTrace;
+assert(Array.isArray(traces));
+assert.deepEqual(
+  traces.map(({ queueId, matches, trace }) => [queueId, matches, Array.isArray(trace) && trace.length > 0]),
+  [
+    ['bound_disabled', false, false],
+    ['bound_enabled', false, false],
+    ['wrong_collection', false, false],
+    ['matching_enabled', true, true],
+    ['matching_disabled', true, true]
+  ]
+);
+assert.equal(indexed.reducedRegistryRejected, true);
+assert.deepEqual(indexed.joined, { covered: 7, recoveredGap: 4, coverageReconciled: true, approvalChangeRejected: true });
+assert.deepEqual(indexed.direct, { covered: 2 });
+assert.deepEqual(accepted.boundaries, {
+  empty: -1,
+  zero: 0,
+  noneCount: 4,
+  restartedThrough: 3,
+  mixed: { inlineCount: 5, noTargetSequence: 3, links: 2, observedHighWatermark: 3 }
+});
+assert.deepEqual(accepted.history, { birthRejected: true, gapStatus: 'incomplete', missingB: true });
+assert.deepEqual(accepted.joined, {
+  name: 'B3-joined-manual-seed',
+  queueId: `${accepted.databaseName}.joined_manual`,
+  baseline: 3,
+  missingSeedRejected: true,
+  noCoverageOrOwnRecordOnRejection: true,
+  newLinkAndProgressEmptyBeforeSeed: true,
+  scopedRowsAfterSeed: 1,
+  manuallySeededLink: ['joined-own', 'v1', 'Customer', 'customer-17'].join('\u0000'),
+  targetDocumentId: 'Joined:one',
+  targetCount: 13,
+  v2Revision: 1,
+  ownRecordSequence: 4,
+  coveredSequence: 4,
+  restartReplayDeduplicated: true
+});
+assert.equal(memberships.mongo, mongo);
+assert.equal(memberships.memoryAndMongoMemberships, 'passed');
+assert.deepEqual(memberships.gap, {
+  name: 'set-gap-attach',
+  index: 'sourceRange',
+  receipts: [1, 2],
+  covered: 2,
+  views: [2, 2, 1],
+  membershipRevision: 2,
+  targets: ['A', 'B', 'C']
+});
+assert.equal(initialization.mongo, mongo);
+assert.equal(initialization.memoryAndMongoInitialization, 'passed');
+assert.deepEqual(initialization.seed, { name: 'native-seeded-attach', index: 'sourceRange', providerReads: 1, covered: 2, total: 37, receipts: [1, 2] });
+assert.deepEqual(initialization.retry, { name: 'seed-retry', providerReads: 2, rolledBack: true, replayDidNotReseed: true, covered: 2 });
+const bindings = ['two-joined-definition-bindings', 'mixed-definition-bindings'];
+assert.deepEqual(
+  initialization.bindings,
+  bindings.map((name) => ({
+    name,
+    prefixDeduplicated: true,
+    covered: 1,
+    nativeDelta: true,
+    portsReadyBeforeAdmission: true
+  }))
+);
+
+const scenarios = [
+  'writer-range',
+  'change-recording-admission',
+  'reduced-registry',
+  'joined-coverage',
+  'direct-coverage',
+  'accepted-boundaries',
+  'invalid-birth',
+  'retained-gap',
+  'missing-B',
+  'B3-joined-manual-seed',
+  'set-gap-attach',
+  'native-seeded-attach',
+  'seed-retry',
+  ...bindings
+];
+await writeFile(
+  required('REDEMEINE_EVIDENCE_PATH'),
+  JSON.stringify({ gitSha, mongo, scenarios, scenarioCount: scenarios.length, indexed, memberships, initialization, logicalCleanupVerified: true }),
+  { flag: 'wx' }
+);

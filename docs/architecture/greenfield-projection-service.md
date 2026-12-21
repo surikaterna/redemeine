@@ -1,5 +1,11 @@
 # Run a greenfield Rabbit/Mongo projection service
 
+The retired indexed Rabbit worker is not a fallback. This service does not check an indexed registry,
+accepted boundary B or contiguous coverage before dispatch or ACK. It does not compare payloads
+with source history, redispatch pre-B `none` events or confirm durable delayed retries. There is
+no automatic tail or reconnect gap repair. Target-local replay cannot repair an overtaken gap;
+see [owner lifecycle and proof](#owner-lifecycle-and-proof) before restarting.
+
 This is the clean-deployment path from PR #183 (`redemeine-50t2`). It does **not** use the accepted-baseline runbook, migration, bootstrap metadata, cutover/approval tools, scalar links, source polling, a presence sidecar, or multiple worker nodes. See the [contract](greenfield-projection-contract.md) and [acceptance vectors](greenfield-projection-vectors.md).
 
 ## Provision and start

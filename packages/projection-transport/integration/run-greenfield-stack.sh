@@ -37,14 +37,27 @@ if [[ "${GREENFIELD_DIRECT_WINDOW:-0}" == 1 ]]; then rabbit_limits=' max_message
 docker run --detach --name "$RABBIT" --publish "127.0.0.1:$RABBIT_PORT:5672" \
   -e "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2 -rabbit quorum_relaxed_checks_on_redeclaration false$rabbit_limits" rabbitmq:4.1.4-alpine >/dev/null
 
-for i in $(seq 1 60); do
-  if docker exec "$MONGO" mongosh --port "$((MONGO_PORT + 2))" --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1 \
-    && (exec 3<>"/dev/tcp/127.0.0.1/$RABBIT_PORT") 2>/dev/null; then break; fi
-  if [[ "$i" == 60 ]]; then echo 'Real stack failed to start' >&2; exit 1; fi
-  sleep 1
-done
+# Docker can accept TCP before the Rabbit node is registered with epmd.
+if ! timeout -k 2s 60s bash -eu -c '
+  probe() { timeout --foreground -k 1s 5s "$@"; }
+  while true; do
+    if [[ "$(probe docker inspect --format "{{.State.Running}}" "$1")" != true ]]; then
+      echo "Rabbit container $1 is not running or could not be inspected" >&2
+      exit 1
+    fi
+    if probe docker exec --user rabbitmq "$1" rabbitmq-diagnostics -q ping >/dev/null 2>&1 &&
+       probe bash -c "exec 3<>/dev/tcp/127.0.0.1/\$1" -- "$2" 2>/dev/null &&
+       probe docker exec "$3" mongosh --port "$4" --quiet --eval "db.adminCommand({ping:1}).ok" >/dev/null 2>&1; then
+      exit 0
+    fi
+    sleep 1
+  done
+' -- "$RABBIT" "$RABBIT_PORT" "$MONGO" "$((MONGO_PORT + 2))"; then
+  echo 'Stack readiness failed: Rabbit node ping, AMQP TCP and Mongo ping required within 60s' >&2
+  exit 1
+fi
 rabbitctl=(docker exec --user rabbitmq "$RABBIT" rabbitmqctl --quiet)
-"${rabbitctl[@]}" await_startup --timeout 45
+timeout -k 2s 50s "${rabbitctl[@]}" await_startup --timeout 45
 bash ../../scripts/check-greenfield-rabbit-provisioning.sh "${rabbitctl[@]}"
 if [[ -n "$rabbit_limits" ]]; then
   [[ $("${rabbitctl[@]}" eval 'application:get_env(rabbit, max_message_size).') == '{ok,65536}' ]]

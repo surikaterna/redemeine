@@ -42,10 +42,12 @@ jobs:
         env:
           REDEMEINE_ZYFY3_RECEIPT_PATH: ${{ runner.temp }}/replica-set.json
         run: pnpm run test:projection-mongo-real
-      - name: Run real MongoDB membership, initialization and RabbitMQ transport suites
+      - name: Run real MongoDB indexed admission, membership and initialization suites
         env:
           REDEMEINE_ZYFY4_RECEIPT_PATH: ${{ runner.temp }}/transport.json
-        run: pnpm run test:projection-real-stack
+        run: |
+          pnpm run test:projection-real-stack
+          test -s "$REDEMEINE_ZYFY4_RECEIPT_PATH"
       - name: Run greenfield Rabbit and MongoDB smoke
         timeout-minutes: 12
         env:

@@ -29,7 +29,7 @@ Operational implication: any future change proposal that violates one of the abo
 
 ## Runtime guarantees by execution path
 
-Automatic EventStore polling and handoff to live MQ have been retired. `EventStoreCatchUpSubscription` remains a standalone reader adapter. Its exclusive cursor is not a hosted checkpoint or evidence of delivery. Indexed manual cutover and shadow generation switching are separate procedures.
+Automatic EventStore polling and handoff to live MQ have been retired. `EventStoreCatchUpSubscription` remains a standalone reader adapter. Its exclusive cursor is not a hosted checkpoint or evidence of delivery. The indexed Rabbit worker and source-tail poller are also retired. Indexed manual cutover describes standalone Mongo controls, not Rabbit admission, automatic reconnect catch-up or a pre-ACK coverage gate. Target-local replay cannot repair overtaken gaps.
 
 - **Hosted Rabbit/Mongo:** Each definition atomically commits its affected views, membership changes, target progress and optional history. ACK only after every applicable definition has definitively succeeded, including proven no-work outcomes. Earlier definitions can remain committed if a later one fails.
 - **Hosted replay:** Recompute recipients and check progress for each target and source within its projection generation, whether stored inline or separately. Covered targets skip the commit, but a newly eligible uncovered recipient can apply it. No delivery-wide marker or history receipt suppresses the entire replay.

@@ -27,7 +27,7 @@ It composes the dedicated Rabbit consumer, ordered lean coordinator, and majorit
 no legacy setup, routine source, or side store is required. The
 [greenfield runbook](../../docs/architecture/greenfield-projection-service.md) covers the host
 owner directory, exact conditions for restarting, and exceptional recovery. Do not use the
-accepted-baseline procedure below for this service.
+standalone accepted-baseline controls for this service.
 
 All greenfield joins store target-owned sets. Plain `.join()` observes this membership;
 `.joinRight()` adds event candidates, and typed first attach may initialize an edge.
@@ -51,28 +51,29 @@ the owner. Queue deletion tests cancellation only, not preservation of deleted m
 Run `pnpm run test:projection-greenfield` from the repository root for the integrated
 [qualification](../../docs/architecture/greenfield-projection-qualification.md).
 
-## Legacy accepted-baseline adapter
+## Indexed Rabbit delivery retired
 
-- Tapeworm is pinned to `0.6.0`. `createTapewormMongoCompleteCommitRangeReader` reads whole
-  commits using a hint on the unique `(streamId, commitSequence)` index. It never falls back to
-  `queryStream(fromEventSequence)`, which may slice the first commit, or to a full-stream scan.
-- Rabbit uses manual settlement. Completion means every registry definition and durable transport
-  coverage completed before the one ACK attempt. Retry requires a durable publisher receipt whose
-  not-before time satisfies the configured backoff; the worker never sleeps while holding a
-  delivery. Permanent failures are rejected without requeue to the configured DLX.
-- Rabbit assumes persist-before-publish by default: restrict the queue to publishers (including
-  relays and retries) that durably persist the immutable complete commit in the configured
-  Tapeworm partition and publish it unchanged, with all events in order and its commit ID as
-  `messageId`. Configure `SourceTailPoller` with `rabbitPayloadTrust: 'indexed'` before upgrading
-  if you rely on the previous default of verifying every post-baseline payload, including
-  redeliveries. A custom source-order adapter can still perform its own reads; it does not gain a
-  new trust capability from this setting. See the [accepted-baseline cutover guide](../../docs/architecture/projection-accepted-baseline-cutover.md).
-- Mongo transport coverage is only contiguous ordering metadata. It does not suppress projection
-  dispatch, including `none` definitions. Coverage and immutable start anchors are keyed by queue
-  binding and canonical source UUID, use compare-and-advance, and have no TTL.
-- The complete registry manifest is immutable for a queue. Definition, runtime configuration, code
-  digests, source selectors, and start anchors are checked on every startup/reconnect. A reduced or
-  changed registry fails before consumption; old bindings are never overwritten.
+The private indexed worker, retry receipt, channel, source-tail poller and its options are gone.
+There is no compatibility mode. Hosted delivery assumes ordered, immutable, complete commits
+from authorized persist-before-publish producers. It does **not**:
+
+- poll the tail, bootstrap missing notifications or repair gaps on reconnect;
+- admit Rabbit deliveries against the indexed registry, accepted boundary B or contiguous
+  coverage, or gate ACK on a coverage write;
+- compare broker payloads with persisted commits, even on redelivery;
+- redispatch verified pre-B `none` deliveries or confirm a durable delayed retry publication.
+
+Target-local replay cannot repair an overtaken gap. Stop and establish continuity externally;
+use the [hosted recovery procedure](../../docs/architecture/greenfield-projection-service.md#owner-lifecycle-and-proof)
+only for safe intervals. Rebuild in isolation when proof is lost.
+
+## Standalone Mongo controls
+
+`createTapewormMongoCompleteCommitRangeReader` reads whole commits with a hint on the unique
+`(streamId, commitSequence)` index (Tapeworm `0.6.0`). `queryStream(fromEventSequence)` can
+slice the first commit and is not a fallback. The [accepted-baseline store](../../docs/architecture/projection-accepted-baseline-cutover.md)
+still verifies binding and adoption, probes readiness on every admission and advances coverage
+by compare-and-advance. These controls are not wired into the hosted consumer.
 
 This package does not implement shard queues, fanout, an inbox, a saga, or distributed ownership.
 
