@@ -1,5 +1,4 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { createProjectionRouter, type ProjectionDefinitionLike, type ProjectionRouterEnvelope } from '../../projection-router-core/src';
 import { InMemoryGreenfieldProjectionStore, InMemoryProjectionStore } from '../../projection-runtime-store-inmemory/src';
 import { createLiveMatrixFixture, createMongoRuntimeCoreStore } from '../../projection-runtime-store-mongodb/test/runtimeCoreStoreHarness';
 import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitCoordinatorOptions } from '../../projection-worker-core/src';
@@ -177,48 +176,6 @@ const storeAdapters = [
   { name: 'mongodb', createStore: <TState>() => createMongoRuntimeCoreStore<TState>().store }
 ] as const;
 
-const routerDefinition: ProjectionDefinitionLike = {
-  projectionName,
-  fromAggregateType: 'invoice',
-  identity: (envelope) => envelope.sourceId,
-  reverseRules: [
-    {
-      aggregateType: 'customer',
-      targetIdentity: () => ['doc-rule', 'doc-fanout-shared']
-    }
-  ],
-  reverseLinkMutations: (envelope) => {
-    if (envelope.eventName === 'linked') {
-      return [
-        {
-          op: 'add',
-          aggregateType: envelope.sourceStream,
-          aggregateId: envelope.sourceId,
-          targetId: 'doc-link'
-        },
-        {
-          op: 'add',
-          aggregateType: envelope.sourceStream,
-          aggregateId: envelope.sourceId,
-          targetId: 'doc-fanout-shared'
-        }
-      ];
-    }
-
-    return [];
-  }
-};
-
-function toEnvelope(sourceStream: string, sourceId: string, eventName: string, sequence: number): ProjectionRouterEnvelope {
-  return {
-    projectionName,
-    sourceStream,
-    sourceId,
-    eventName,
-    payload: { sequence }
-  };
-}
-
 function watermarkWrite(name: string, total: number, sequence: number) {
   const checkpoint = { sequence, timestamp: `2026-04-09T00:00:${String(sequence).padStart(2, '0')}.000Z` };
   return {
@@ -227,21 +184,6 @@ function watermarkWrite(name: string, total: number, sequence: number) {
     dedupe: { upserts: [{ key: `${name}:dedupe:${sequence}`, checkpoint }] }
   };
 }
-
-test('RT3-13 router merges stored links and reverse rules in lane order without duplicates', async () => {
-  const router = createProjectionRouter();
-
-  await router.route(routerDefinition, toEnvelope('customer', 'customer-1', 'linked', 1));
-
-  const update = toEnvelope('customer', 'customer-1', 'updated', 2);
-  const routed = await router.route(routerDefinition, update);
-
-  expect(routed.targets).toEqual([
-    { targetId: 'doc-link', laneKey: `${projectionName}:doc-link` },
-    { targetId: 'doc-fanout-shared', laneKey: `${projectionName}:doc-fanout-shared` },
-    { targetId: 'doc-rule', laneKey: `${projectionName}:doc-rule` }
-  ]);
-});
 
 describe('RT3-13 validation matrix: watermark semantics', () => {
   for (const { name, createStore } of storeAdapters) {

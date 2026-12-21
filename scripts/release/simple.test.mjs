@@ -304,7 +304,7 @@ test('only packed PRs replace workspace tests; manual releases always take the f
   const packed = steps.find((s) => s.run?.startsWith('pnpm exec turbo run test --continue '));
   assert.equal(packed.if, "github.event_name == 'pull_request' && steps.scope.outputs.scope == 'packed'");
   for (const step of [full, packed]) assert.equal(step['continue-on-error'], undefined);
-  const suffixes = ['', '-router-core', '-runtime-core', '-runtime-store-inmemory', '-runtime-store-mongodb', '-transport', '-worker-core'];
+  const suffixes = ['', '-runtime-core', '-runtime-store-inmemory', '-runtime-store-mongodb', '-transport', '-worker-core'];
   assert.deepEqual(
     packed.run.split(' ').slice(6),
     suffixes.map((suffix) => `--filter=@redemeine/projection${suffix}`)

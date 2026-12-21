@@ -22,7 +22,7 @@ These semantics are frozen and must be treated as release invariants:
 1. `.join` remains unchanged for projection state updates.
 2. The indexed runtime supports raw `reverseSubscribeStreams` metadata. This is not a public `createProjection` method; greenfield registration rejects it.
 3. `context.unsubscribeFrom` is supported.
-4. Indexed reverse relinks use explicit `remove` + `add`, never `replace`. The router warns and skips missing reverse targets or missing links on removal. This is not a general store error policy.
+4. Indexed reverse relinks use explicit `remove` + `add`, never `replace`. The indexed coordinator routes raw reverse events through saved links or membership. Do not rely on missing-target or missing-link warnings.
 5. Hosted joins maintain a set of recipients. An unsubscribe removes only the acting target; removing an absent edge is a no-op. An empty recipient set is valid. A **persisted membership pointing to a missing view is terminal**: pause processing, preserve the evidence and investigate. Do not silently skip or recreate that view.
 
 Operational implication: any future change proposal that violates one of the above requires explicit design review and a new bead, not an implementation-side interpretation.
@@ -126,7 +126,7 @@ Follow the [owner lifecycle and proof procedure](greenfield-projection-service.m
 For the v3 adapter playbooks below, capture evidence for the affected contracts:
 
 - Check store availability and transaction health first. Record atomic write failures, retry counts, OCC categories and durable dedupe evidence. Missing required dedupe persistence blocks release.
-- Sample indexed router warnings for missing reverse targets and removals. Check for upstream routing drift; do not classify inconsistent hosted membership as a warning.
+- Compare indexed routing metadata and persisted recipients with the expected targets to investigate routing drift; do not classify inconsistent hosted membership as a warning.
 - Compare poison class counts and retry, dead-letter or drop decisions with the configured policy.
 - For sharded adapters, record lease handoff times, owners and checkpoint progression before and after the incident.
 
@@ -186,7 +186,6 @@ For hosted deployments, changing binaries cannot resolve an uncertain write or c
 
 - The private `@redemeine/projection-runtime` v1 workspace has been removed. The boundary check prevents reintroducing the package, its dependencies, or imports in source and tests.
 - Production/runtime consumers must import v3 package entrypoints directly:
-  - `@redemeine/projection-router-core`
   - `@redemeine/projection-worker-core`
   - `@redemeine/projection-runtime-core`
   - `@redemeine/projection-runtime-store-inmemory`
@@ -210,10 +209,10 @@ Run these focused suites to validate cross-package integration behavior before f
 
 | Matrix area | Command | Expected evidence |
 |---|---|---|
-| Router fanout (reverse + persisted links) | `pnpm --dir packages/projection-router-core run test` | Router tests pass for reverse rules + persisted link union, relink remove+add, and warn-and-skip semantics |
+| Indexed reverse routing | `pnpm exec jest --runInBand commitCoordinator.test.ts` | Raw reverse events reach saved members |
 | Lane ordering | `pnpm --dir packages/projection-worker-core run test` | Overlapping target lanes serialize while independent lanes can proceed |
 | Watermark semantics | `pnpm --dir packages/projection-runtime-store-inmemory run test` and `pnpm --dir packages/projection-runtime-store-mongodb run test` | Conformance tests pass for `commitAtomicMany`, `highestWatermark`, `byLaneWatermark`, and rejection semantics |
-| Cross-package integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` and `pnpm run test:projection-mongo-real` | Authored fanout, replay and ordered commits in memory and on live MongoDB; separate router link union and store watermark checks |
+| Cross-package integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` and `pnpm run test:projection-mongo-real` | Authored fanout, replay and ordered commits in memory and on live MongoDB; separate store watermark checks |
 | Hosted replay and restart | `pnpm exec jest --runInBand greenfieldRestart` and `pnpm run test:projection-greenfield` | In-memory retry and replay across coordinator restarts; separate Rabbit/Mongo delivery and recovery checks. Progress is target-local, not a polling cutover checkpoint. |
 
 ## Release gate checklist (commands + evidence)
