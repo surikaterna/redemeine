@@ -7,21 +7,11 @@ import {
   selectJoinTargets,
   type ProjectionEvent
 } from '@redemeine/projection-runtime-core';
-import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
-import {
-  coordinator,
-  definition,
-  fixtureCoverage,
-  fixtureOptions,
-  fixtureRecording,
-  joinedFixtureScope,
-  orderId,
-  snapshot,
-  type State,
-  turn
-} from '../../projection-transport/integration/joinMembershipFixture';
+import { createInMemoryJoinedSourceCommitStore, InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { joinedFixtureScope, orderId, turn, snapshot, type State } from '../../projection-transport/integration/joinMembershipFixture';
 import { fenceRequest, seedIds } from '../../projection-transport/integration/joinFenceWriteBudget';
 import { applyFixtureTurn } from '../../projection-transport/integration/witnessFixtureTurn';
+import { createGreenfieldProjectionCommitCoordinator } from '../src';
 
 const makeStore = () => createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope);
 
@@ -45,21 +35,8 @@ const event: ProjectionEvent = {
   payload: { target: 'B' }
 };
 
-function rejectLater(onRejection: () => void) {
-  return {
-    // biome-ignore lint/suspicious/noThenProperty: Exercise a non-Promise thenable.
-    then(_resolve: unknown, reject: (error: Error) => void) {
-      queueMicrotask(() => {
-        onRejection();
-        reject(new Error('late handler rejection'));
-      });
-    }
-  };
-}
-
-describe('public builder through the indexed runtime', () => {
-  test('normalizes aliases, copies selectors and works through registered native execution', async () => {
-    const options = fixtureOptions(makeStore().store);
+describe('public join builder', () => {
+  test('normalizes aliases and copies selectors', () => {
     const selectors = { add: (e: { payload: { target: string } }) => e.payload.target };
     const projection = createProjection<State>('boards', (id) => ({ id, visits: [] }))
       .deduplication({ strategy: 'own_record' })
@@ -74,11 +51,7 @@ describe('public builder through the indexed runtime', () => {
       .build();
     selectors.add = () => 'changed';
     expect(Object.isFrozen(projection.joinStreams?.[0]?.candidateSelectors)).toBe(true);
-    const runtime = coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: projection }] });
-    expect(await runtime.process(turn(source, 0, orderId, [['wire.added', { target: 'B' }]]))).toMatchObject({ status: 'completed' });
-    const current = await snapshot(options.store, source, ['B', 'changed']);
-    expect(current.joinMemberships?.[0]?.targetDocumentIds).toEqual(['B']);
-    expect(current.targets.map(({ state }) => state)).toEqual([{ id: 'B', visits: [] }, null]);
+    expect(selectJoinTargets(event, [], projection.joinStreams?.[0]?.candidateSelectors?.['wire.added'])).toEqual(['B']);
   });
 
   test('refuses selectors without corresponding joined handlers', () => {
@@ -90,18 +63,6 @@ describe('public builder through the indexed runtime', () => {
         .build()
     ).toThrow(/matching handlers/);
   });
-});
-
-test('a legacy build is valid but untyped registration still requires explicit deduplication', () => {
-  const options = fixtureOptions(makeStore().store);
-  const legacy = createProjection('boards', (id): State => ({ id, visits: [] }))
-    .from(root, {})
-    .build();
-  expect(legacy).not.toHaveProperty('deduplication');
-  // @ts-expect-error Exercise the runtime guard through an untyped caller.
-  expect(() => coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: legacy }] })).toThrow(
-    /requires an explicit deduplication strategy/
-  );
 });
 
 test('shared routing validates candidate values and isolates the handler event', () => {
@@ -128,126 +89,17 @@ test('overlong selector arrays fail on length without walking entries', () => {
   expect(() => selectJoinTargets(event, [], () => oversized)).toThrow(/turn routing exceeds capacity/);
 });
 
-test('set generations refuse manifest mismatch, unsupported stores, and in_document', () => {
+test('charges repeated target IDs in different rows to one in-memory snapshot budget', async () => {
   const { store } = makeStore();
-  const options = fixtureOptions(store);
-  expect(() => coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: { ...definition(), joinMembership: undefined } }] })).toThrow(
-    /immutable manifest/
+  const exact = fenceRequest(Array.from({ length: MAX_JOIN_TURN_KEYS / MAX_JOIN_TARGETS }, () => seedIds));
+  const extra = fenceRequest([seedIds.slice(0, 1)], 'extra');
+  expect((await applyFixtureTurn(store, exact)).status).toBe('committed');
+  expect((await applyFixtureTurn(store, extra)).status).toBe('committed');
+  const links = exact.joinMembershipFences!.map(({ aggregateType, aggregateId }) => ({ aggregateType, aggregateId }));
+  expect((await snapshot(store, source, [], links)).joinMemberships).toHaveLength(links.length);
+  await expect(snapshot(store, source, [], [...links, { aggregateType: 'Order', aggregateId: 'extra-0' }])).rejects.toThrow(
+    ProjectionJoinMembershipResultCapacityError
   );
-  expect(() =>
-    coordinator({
-      ...options,
-      store: {
-        loadProjectionSourceCommitSnapshot: store.loadProjectionSourceCommitSnapshot.bind(store),
-        commitProjectionSourceCommit: store.commitProjectionSourceCommit.bind(store)
-      }
-    })
-  ).toThrow(/capable store/);
-  expect(() => coordinator(fixtureOptions(store, [], { strategy: 'in_document' }))).toThrow(/own_record or none/);
-});
-
-test('event candidates are computed once across OCC retry and not recomputed on replay', async () => {
-  const { store } = makeStore();
-  const select = jest.fn((e: { payload: { target: string } }) => e.payload.target);
-  const projection = createProjection('boards', (id): State => ({ id, visits: [] }))
-    .from(root, {})
-    .join(order, {
-      add(draft) {
-        draft.visits.push('applied');
-      }
-    })
-    .joinRight(order, { add: select })
-    .deduplication({ strategy: 'own_record' })
-    .buildCommitDefinition();
-  const options = fixtureOptions(store);
-  const commit = store.commitProjectionSourceCommit.bind(store);
-  jest
-    .spyOn(store, 'commitProjectionSourceCommit')
-    .mockImplementationOnce(async () => ({
-      version: 1,
-      status: 'rejected',
-      category: 'conflict',
-      retryable: true,
-      reason: 'synthetic conflict'
-    }))
-    .mockImplementation(commit);
-  const runtime = coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: projection }] });
-  const input = turn(source, 0, orderId, [
-    ['wire.added', { target: 'A' }],
-    ['wire.added', { target: 'B' }]
-  ]);
-  expect(await runtime.process(input)).toMatchObject({ status: 'completed', definitions: [{ outcome: { attempts: 3 } }] });
-  expect(await runtime.process(input)).toMatchObject({ status: 'completed', definitions: [{ outcome: { status: 'deduplicated' } }] });
-  expect(select).toHaveBeenCalledTimes(2);
-  expect((await snapshot(store, source, ['A', 'B'])).targets.map((doc) => doc.state?.visits)).toEqual([['applied'], ['applied']]);
-});
-
-test.each(['async handler', 'custom thenable'] as const)('rejects a joined %s before hooks or persistence', async (kind) => {
-  const { store, readChanges } = makeStore();
-  const options = fixtureOptions(store);
-  const write = jest.spyOn(store, 'commitProjectionSourceCommit');
-  const advance = jest.spyOn(options.sourceOrder, 'advanceCoverage');
-  const afterEach = jest.fn();
-  const late = jest.fn();
-  const projection = createProjection('boards', (id): State => ({ id, visits: [] }))
-    .from(root, {})
-    .join(order, {
-      add:
-        kind === 'async handler'
-          ? async (draft, event, ctx) => {
-              draft.visits.push('not persisted');
-              await Promise.resolve();
-              expect(() => ctx.subscribeTo(order, event.aggregateId)).toThrow('Projection handler context is closed.');
-              late();
-            }
-          : (draft, event, ctx) => {
-              draft.visits.push('not persisted');
-              ctx.subscribeTo(order, event.aggregateId);
-              return rejectLater(late);
-            }
-    })
-    .joinRight(order, { add: (e) => e.payload.target })
-    .hooks({ afterEach })
-    .deduplication({ strategy: 'own_record' })
-    .build();
-  const runtime = coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: projection }] });
-  const input = turn(source, 0, orderId, [['wire.added', { target: 'B' }]]);
-  expect(await runtime.process(input)).toMatchObject({ status: 'terminal', reason: 'Projection handler must be synchronous.' });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  expect(late).toHaveBeenCalledTimes(1);
-  expect(afterEach).not.toHaveBeenCalled();
-  expect(write).not.toHaveBeenCalled();
-  expect(advance).not.toHaveBeenCalled();
-  const current = await snapshot(store, source, ['B']);
-  expect(current.targets[0]?.state).toBeNull();
-  expect(current.joinMemberships?.[0]).toMatchObject({ revision: null, targetDocumentIds: [] });
-  expect(current.ownRecordSequence).toBeNull();
-  expect(await fixtureCoverage(options, input)).toBeNull();
-  expect(readChanges()).toEqual([]);
-});
-
-test('over-budget routing fails before loading any view keys', async () => {
-  const { store } = makeStore();
-  const ids = Array.from({ length: 1024 }, (_, i) => `candidate-${i}`);
-  const projection = createProjection('boards', (id): State => ({ id, visits: [] }))
-    .from(root, {})
-    .join(order, { add() {} })
-    .joinRight(order, { add: () => ids })
-    .deduplication({ strategy: 'own_record' })
-    .buildCommitDefinition();
-  const options = fixtureOptions(store);
-  const loads = jest.spyOn(store, 'loadProjectionSourceCommitSnapshot');
-  const runtime = coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: projection }] });
-  const result = await runtime.process(
-    turn(
-      source,
-      0,
-      orderId,
-      Array.from({ length: 17 }, () => ['wire.added'])
-    )
-  );
-  expect(result).toMatchObject({ status: 'terminal', reason: 'Joined turn routing exceeds capacity.' });
-  expect(loads.mock.calls.every(([request]) => request.targetDocumentIds.length === 0)).toBe(true);
 });
 
 function oneShotThenable(onRead: () => void, onRejection: () => void, adopt: boolean) {
@@ -272,27 +124,9 @@ function oneShotThenable(onRead: () => void, onRejection: () => void, adopt: boo
   return result;
 }
 
-async function expectComposedRejection(
-  prepared: boolean,
-  recording: boolean,
-  pending: 'extension' | 'inherited' | 'bare' | 'hook',
-  kind: 'thenable' | 'promise' | 'adoption'
-) {
-  const { store, readChanges } = makeStore();
+async function expectComposedRejection(recording: boolean, pending: 'extension' | 'inherited' | 'bare' | 'hook', kind: 'thenable' | 'promise' | 'adoption') {
+  const store = new InMemoryGreenfieldProjectionStore();
   const write = jest.spyOn(store, 'commitProjectionSourceCommit');
-  const options = fixtureRecording(
-    fixtureOptions(
-      prepared
-        ? store
-        : {
-            joinMembershipCapability: store.joinMembershipCapability,
-            projectionChangesCapability: store.projectionChangesCapability,
-            loadProjectionSourceCommitSnapshot: store.loadProjectionSourceCommitSnapshot.bind(store),
-            commitProjectionSourceCommit: store.commitProjectionSourceCommit.bind(store)
-          }
-    ),
-    recording
-  );
   const late = jest.fn();
   const onRead = jest.fn();
   const invalid = () =>
@@ -320,7 +154,8 @@ async function expectComposedRejection(
     .deduplication({ strategy: 'own_record' })
     .buildCommitDefinition();
   const input = turn(source, 0, 'B', [['direct']], 'Board');
-  const runtime = coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition: projection }] });
+  const definitions = [{ generation: 'g1', definition: projection, ...(recording ? { projectionChanges: 'views' } : {}) }];
+  const runtime = createGreenfieldProjectionCommitCoordinator({ store, definitions });
   expect(await runtime.process(input)).toMatchObject({
     status: 'terminal',
     reason: `Projection ${pending === 'hook' ? 'afterEach' : 'handler'} must be synchronous.`
@@ -332,41 +167,51 @@ async function expectComposedRejection(
   expect(late).toHaveBeenCalledTimes(1);
   expect(afterEach).toHaveBeenCalledTimes(pending === 'hook' ? 1 : 0);
   expect(write).not.toHaveBeenCalled();
-  expect(await fixtureCoverage(options, input)).toBeNull();
-  expect(await snapshot(store, source, ['B'])).toMatchObject({
-    targets: [{ revision: null, state: null }],
-    ownRecordSequence: null,
-    joinMemberships: [{ revision: null }]
-  });
-  expect(readChanges()).toEqual([]);
+  expect(store.inspectHistory()).toEqual([]);
 }
 
-describe.each([true, false])('prepared=%s public composition', (prepared) => {
-  describe.each([true, false])('recording=%s', (recording) => {
-    test.each([
-      ['inherited', 'thenable'],
-      ['extension', 'thenable'],
-      ['bare', 'thenable'],
-      ['inherited', 'promise'],
-      ['extension', 'promise'],
-      ['inherited', 'adoption'],
-      ['extension', 'adoption'],
-      ['hook', 'adoption']
-    ] as const)('rejects invalid %s result (%s) without persistence or escaped rejection', (pending, kind) =>
-      expectComposedRejection(prepared, recording, pending, kind)
-    );
-  });
+describe.each([true, false])('recording=%s', (recording) => {
+  test.each([
+    ['inherited', 'thenable'],
+    ['extension', 'thenable'],
+    ['bare', 'thenable'],
+    ['inherited', 'promise'],
+    ['extension', 'promise'],
+    ['inherited', 'adoption'],
+    ['extension', 'adoption'],
+    ['hook', 'adoption']
+  ] as const)('rejects invalid %s result (%s) without persistence or escaped rejection', (pending, kind) => expectComposedRejection(recording, pending, kind));
 });
 
-test('charges repeated target IDs in different rows to one in-memory snapshot budget', async () => {
-  const { store } = makeStore();
-  const exact = fenceRequest(Array.from({ length: MAX_JOIN_TURN_KEYS / MAX_JOIN_TARGETS }, () => seedIds));
-  const extra = fenceRequest([seedIds.slice(0, 1)], 'extra');
-  expect((await applyFixtureTurn(store, exact)).status).toBe('committed');
-  expect((await applyFixtureTurn(store, extra)).status).toBe('committed');
-  const links = exact.joinMembershipFences!.map(({ aggregateType, aggregateId }) => ({ aggregateType, aggregateId }));
-  expect((await snapshot(store, source, [], links)).joinMemberships).toHaveLength(links.length);
-  await expect(snapshot(store, source, [], [...links, { aggregateType: 'Order', aggregateId: 'extra-0' }])).rejects.toThrow(
-    ProjectionJoinMembershipResultCapacityError
-  );
+test.each(['async', 'thenable'])('closes joined context before a late %s callback', async (kind) => {
+  const store = new InMemoryGreenfieldProjectionStore();
+  const write = jest.spyOn(store, 'commitProjectionSourceCommit');
+  const afterEach = jest.fn();
+  const late = jest.fn();
+  const definition = createProjection('boards', (id): State => ({ id, visits: [] }))
+    .from(root, {})
+    .join(order, {
+      add(draft, event, context) {
+        draft.visits.push('not persisted');
+        const attach = () => context.subscribeTo(order, event.aggregateId);
+        const resumed = () => {
+          expect(attach).toThrow('Projection handler context is closed.');
+          late();
+        };
+        if (kind === 'async') return Promise.resolve().then(resumed);
+        attach();
+        return oneShotThenable(jest.fn(), resumed, false);
+      }
+    })
+    .joinRight(order, { add: (event) => event.payload.target })
+    .hooks({ afterEach })
+    .deduplication({ strategy: 'own_record' })
+    .buildCommitDefinition();
+  const runtime = createGreenfieldProjectionCommitCoordinator({ store, definitions: [{ generation: 'g1', definition }] });
+  const input = turn(source, 0, orderId, [['wire.added', { target: 'B' }]]);
+  expect(await runtime.process(input)).toMatchObject({ status: 'terminal', reason: 'Projection handler must be synchronous.' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(late).toHaveBeenCalledTimes(1);
+  expect(afterEach).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
 });

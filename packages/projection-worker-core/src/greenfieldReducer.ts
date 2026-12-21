@@ -28,7 +28,6 @@ import { projectionVisitContext, runProjectionVisit } from './projectionVisit';
 type OwnedCapture = ReturnType<typeof createOwnedGreenfieldCapture>;
 export type TakeOwnedGreenfieldCapture = (snapshot: ProjectionGreenfieldSnapshot, target: ProjectionGreenfieldTarget) => OwnedCapture | undefined;
 type Capture = { state: ProjectionJsonValue; transition: ProjectionChangeTransition };
-const strictMembershipEdits = { failOnCaughtEdit: true } as const;
 type ReducedView = {
   original: ProjectionGreenfieldTarget | null;
   state: ProjectionJsonValue;
@@ -76,24 +75,19 @@ function visitContext<T>(
         target: id,
         seeds,
         initializers: definition.definition.joinInitializers ?? [],
-        edges: members.seedEdges(id, (binding, proof) => proofs.push(() => members.writeProof(binding, id, proof))),
-        order: 'surviving-attachment'
+        edges: members.seedEdges(id, (binding, proof) => proofs.push(() => members.writeProof(binding, id, proof)))
       },
       route.memberKey !== undefined
     );
-  const context = projectionVisitContext(
-    (aggregateType, aggregateId, attach, binding) => {
-      if (!definition.joins.has(aggregateType) || !isProjectionGreenfieldIdentifier(aggregateId)) {
-        throw new Error(`Invalid greenfield membership edit for ${aggregateType}.`);
-      }
-      if (seeds) members.chargeEdit({ aggregateType, aggregateId });
-      const stage = seedEvent?.prepareStage(aggregateType, aggregateId, attach, binding);
-      edits.push({ targetDocumentId: id, aggregateType, aggregateId, attach, eventIndex: route.source.eventIndex });
-      stage?.();
-    },
-    seedEvent,
-    strictMembershipEdits
-  );
+  const context = projectionVisitContext((aggregateType, aggregateId, attach, binding) => {
+    if (!definition.joins.has(aggregateType) || !isProjectionGreenfieldIdentifier(aggregateId)) {
+      throw new Error(`Invalid greenfield membership edit for ${aggregateType}.`);
+    }
+    if (seeds) members.chargeEdit({ aggregateType, aggregateId });
+    const stage = seedEvent?.prepareStage(aggregateType, aggregateId, attach, binding);
+    edits.push({ targetDocumentId: id, aggregateType, aggregateId, attach, eventIndex: route.source.eventIndex });
+    stage?.();
+  }, seedEvent);
   return {
     context,
     seedEvent,

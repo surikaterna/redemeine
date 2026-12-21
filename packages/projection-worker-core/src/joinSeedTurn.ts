@@ -2,7 +2,7 @@ import type { JoinSeedInput, JoinSeedInputs } from './joinSeedReduction';
 import { readJoinSeed, SEED_TIMEOUT_MS } from './readJoinSeed';
 import type { JoinSeedRead, JoinSeedReader } from './joinSeedReaders';
 
-export const MAX_JOIN_SEED_READS = 64;
+const MAX_JOIN_SEED_READS = 64;
 const MAX_TURN_SEED_BYTES = 8 * 1024 * 1024;
 
 type SeedFailure = { status: 'transient' | 'terminal'; reason: string };
@@ -11,7 +11,6 @@ type SeedFailure = { status: 'transient' | 'terminal'; reason: string };
 export class JoinSeedTurn implements JoinSeedInputs {
   readonly readers: ReadonlyMap<string, JoinSeedReader>;
   readonly loaded = new Map<string, JoinSeedRead<unknown>>();
-  private readonly failures = new Map<string, SeedFailure>();
   private providerReads = 0;
   private bytes = 0;
   private readonly deadline: number;
@@ -21,27 +20,18 @@ export class JoinSeedTurn implements JoinSeedInputs {
     this.readers = new Map(readers.map((reader) => [reader.deployment.aggregateType, reader]));
   }
 
-  get hasFailures(): boolean {
-    return this.failures.size !== 0;
-  }
   get expired(): boolean {
     return performance.now() >= this.deadline;
   }
 
-  async load(inputs: readonly JoinSeedInput[]): Promise<(SeedFailure & { phase: 'fresh' | 'confirmed' | 'planned_limit' }) | undefined> {
+  async load(inputs: readonly JoinSeedInput[]): Promise<SeedFailure | undefined> {
     const pending = new Map(inputs.map((input) => [input.key, input]));
-    for (const key of pending.keys()) {
-      const failure = this.failures.get(key);
-      if (failure) return { ...failure, phase: 'confirmed' };
-    }
     if (this.providerReads + pending.size > MAX_JOIN_SEED_READS) {
-      return { status: 'terminal', reason: 'Join seed read count exceeds capacity.', phase: 'planned_limit' };
+      return { status: 'terminal', reason: 'Join seed read count exceeds capacity.' };
     }
     for (const input of pending.values()) {
       const failure = await this.loadOne(input);
-      if (!failure) continue;
-      this.failures.set(input.key, failure);
-      return { ...failure, phase: 'fresh' };
+      if (failure) return failure;
     }
   }
 

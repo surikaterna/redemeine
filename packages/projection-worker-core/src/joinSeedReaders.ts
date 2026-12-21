@@ -1,4 +1,4 @@
-import { isDeepStrictEqual, types } from 'node:util';
+import { types } from 'node:util';
 import { isJoinSeedDeployment, type JoinSeedDeployment } from '@redemeine/projection-runtime-core';
 import { isJoinSeedBinding, validateJoinInitializers, type JoinSeedKey, type ReadonlySeed } from '@redemeine/projection/seed-contract';
 import type { JoinSeed, JoinSeedProvenance } from '@redemeine/projection';
@@ -37,23 +37,6 @@ export function bindJoinSeedReader<TSource extends { aggregateType: string }, TS
 
 export function joinSeedDeployments(readers: readonly JoinSeedReader[]): readonly JoinSeedDeployment[] {
   return readers.map((reader) => reader.deployment).sort((a, b) => (a.aggregateType < b.aggregateType ? -1 : a.aggregateType === b.aggregateType ? 0 : 1));
-}
-
-const manifestMismatch = 'Join seed bindings and readers must match the immutable manifest for this generation.';
-
-export function assertJoinSeedConfiguration<T>(
-  definition: ProjectionCommitDefinitionInput<T>,
-  readers: readonly JoinSeedReader[],
-  declared: readonly JoinSeedDeployment[] | undefined,
-  capable: boolean
-): void {
-  const initializers = definition.joinInitializers ?? [];
-  if (!initializers.length && !readers.length && declared === undefined) return;
-  if (definition.deduplication.strategy !== 'own_record') throw new Error('Indexed join initialization requires own_record deduplication.');
-  assertJoinSeedBindings(definition, readers, capable, manifestMismatch);
-  if (!initializers.length || !isDeepStrictEqual(joinSeedDeployments(readers), declared)) {
-    throw new Error(manifestMismatch);
-  }
 }
 
 export function assertJoinSeedBindings<T>(

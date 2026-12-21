@@ -27,7 +27,7 @@ The retired standalone router returned fanout envelopes with lane keys of the fo
 
 ## 4) Indexed reverse streams and join-link fanout expectations
 
-Indexed `reverseSubscribeStreams` handlers route through saved links or membership. The standalone router's warn-and-skip behavior for missing reverse targets and removals was not an indexed coordinator guarantee. For hosted membership failures, see the [operational runbook](projection-runtime-vnext-runbook.md).
+The retired indexed coordinator routed raw `reverseSubscribeStreams` through saved links or membership; hosted registration rejects them. The standalone router's warn-and-skip behavior for missing reverse targets and removals was not an indexed coordinator guarantee. For hosted membership failures, see the [operational runbook](projection-runtime-vnext-runbook.md).
 
 ## 5) Store write contract and atomicMany result
 

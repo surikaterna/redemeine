@@ -128,6 +128,19 @@ const retiredRuntimeTypes = [
 ];
 
 const retiredAdapterTypes = {
+  '@redemeine/projection-worker-core': [
+    'createProjectionCommitCoordinator',
+    'reduceProjectionSourceCommit',
+    'ProjectionCommitCoordinator',
+    'ProjectionCommitCoordinatorInput',
+    'ProjectionCommitCoordinatorOptions',
+    'ProjectionCommitCoordinatorOutcome',
+    'ProjectionCommitStoreBinding',
+    'ProjectionDefinitionCommitOutcome',
+    'ProjectionDefinitionCommitResult',
+    'ProjectionReductionResult',
+    'ProjectionStateValidation'
+  ],
   '@redemeine/projection-transport': [
     'ProjectionRabbitWorkerOptions',
     'ProjectionRabbitWorker',
@@ -462,6 +475,9 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
   );
   writeFileSync(join(temporaryDirectory, 'adapters.mts'), ['/// <reference types="node" />', ...adapterChecks].join('\n'));
   checkTypes(tsc, 'adapters.mts', 'index.d.ts');
+  copyFileSync(join(temporaryDirectory, 'adapters.mts'), join(temporaryDirectory, 'adapters.cts'));
+  // Adapter roots expose one declaration entry for both consumer modes.
+  checkTypes(tsc, 'adapters.cts', 'index.d.ts');
   checkTypes(tsc, 'join-initializer.mts', 'index.d.ts');
   checkTypes(tsc, 'join-initializer.cts', 'index.d.cts');
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd: temporaryDirectory });

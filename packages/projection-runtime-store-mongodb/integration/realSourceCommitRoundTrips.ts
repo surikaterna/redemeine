@@ -1,37 +1,16 @@
 import assert from 'node:assert/strict';
-import { createProjection } from '@redemeine/projection';
-import {
-  projectionUuidToBase64Url22,
-  replayProjectionChangeTransition,
-  type ProjectionSourceCommit,
-  type ProjectionSourceCommitSnapshot
-} from '@redemeine/projection-runtime-core';
+import { captureProjectionSourceEvent, replayProjectionChangeTransition, type ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import type { CommandStartedEvent, Db, MongoClient } from 'mongodb';
-import { executeProjectionDefinition } from '../../projection-worker-core/src/projectionDefinitionExecutor';
-import { reduceProjectionSourceCommit } from '../../projection-worker-core/src/projectionCommitReducer';
-import { createProjectionLaneScheduler } from '../../projection-worker-core/src/targetLaneScheduler';
-import { MongoProjectionStore, type MongoProjectionChangesRecord, type MongoSourceCommitPatchPlanEvent, type ProjectionDedupeRecord,
-  type ProjectionDocumentRecord, type ProjectionLinkRecord } from '../src';
+import {
+  MongoProjectionStore,
+  type MongoProjectionChangesRecord,
+  type MongoSourceCommitPatchPlanEvent,
+  type ProjectionDedupeRecord,
+  type ProjectionDocumentRecord,
+  type ProjectionLinkRecord
+} from '../src';
 
-type State = {
-  quantity: number;
-  lastUpdated?: string;
-  nested?: { quantity: number };
-  items?: Map<string, number> | Set<string> | null;
-  when?: Date;
-  lines?: { when: Date }[];
-};
-const sourceId = '00000000-0000-4000-8000-000000000001';
-const sourceKey = projectionUuidToBase64Url22(sourceId);
-const progressKey = (name: string) => `${name}\0g1\0${sourceId}`;
-
-function source(sequence: number): ProjectionSourceCommit {
-  const id = String(sequence + 1).padStart(12, '0');
-  return { streamId: sourceId, commitSequence: sequence, commitId: `00000000-0000-4000-8000-${id}`, events: [{
-    eventIndex: 0, eventId: `00000000-0000-4000-8001-${id}`, streamVersion: sequence, aggregateType: 'Order',
-    aggregateId: 'one', type: 'Change', payload: {}, timestamp: '2026-09-22T00:00:00.000Z'
-  }] };
-}
+import { source, sourceId, sourceKey, progressKey, quantityRequest, inlineRequest, inlineSnapshot, type State } from './sourceCommitRequests';
 
 function roundtripStore(db: Db, mongoClient: MongoClient) {
   const collection = db.collection<ProjectionDocumentRecord<State>>('rt_docs');
@@ -39,9 +18,23 @@ function roundtripStore(db: Db, mongoClient: MongoClient) {
   const dedupeCollection = db.collection<ProjectionDedupeRecord>('rt_progress');
   const linkCollection = db.collection<ProjectionLinkRecord>('rt_links');
   let lastPlan: MongoSourceCommitPatchPlanEvent | undefined;
-  return { collection, changeCollection, dedupeCollection, linkCollection, lastPlan: () => lastPlan,
-    store: new MongoProjectionStore({ collection, changeCollection, dedupeCollection, linkCollection, mongoClient,
-      onSourceCommitPatchPlan(plan) { lastPlan = plan; } }) };
+  return {
+    collection,
+    changeCollection,
+    dedupeCollection,
+    linkCollection,
+    lastPlan: () => lastPlan,
+    store: new MongoProjectionStore({
+      collection,
+      changeCollection,
+      dedupeCollection,
+      linkCollection,
+      mongoClient,
+      onSourceCommitPatchPlan(plan) {
+        lastPlan = plan;
+      }
+    })
+  };
 }
 
 function commandTrace(db: Db, mongoClient: MongoClient) {
@@ -53,100 +46,132 @@ function commandTrace(db: Db, mongoClient: MongoClient) {
   };
   mongoClient.on('commandStarted', listener);
   return {
-    begin() { rows = []; },
+    begin() {
+      rows = [];
+    },
     end() {
       const commands = rows ?? [];
       rows = undefined;
-      return { order: commands.map(({ command, commandName }) => typeof command[commandName] === 'string'
-        ? `${commandName}:${command[commandName]}` : commandName),
-      transactions: commands.filter(({ command }) => command.startTransaction === true).length,
-      writes: commands.reduce((sum, { command }) => sum + (Array.isArray(command.updates) ? command.updates.length : 0), 0),
-      singleMajority: commands.some(({ command, commandName }) => commandName === 'update'
-        && command.autocommit !== false && command.writeConcern?.w === 'majority') };
+      return {
+        order: commands.map(({ command, commandName }) => (typeof command[commandName] === 'string' ? `${commandName}:${command[commandName]}` : commandName)),
+        transactions: commands.filter(({ command }) => command.startTransaction === true).length,
+        writes: commands.reduce((sum, { command }) => sum + (Array.isArray(command.updates) ? command.updates.length : 0), 0),
+        singleMajority: commands.some(
+          ({ command, commandName }) => commandName === 'update' && command.autocommit !== false && command.writeConcern?.w === 'majority'
+        )
+      };
     },
-    close() { mongoClient.off('commandStarted', listener); }
+    close() {
+      mongoClient.off('commandStarted', listener);
+    }
   };
 }
 
-async function checkRoundtrip(
-  ctx: ReturnType<typeof roundtripStore>, trace: ReturnType<typeof commandTrace>,
-  strategy: 'own_record' | 'in_document', recording: boolean, targets: string[], cold = false, older = false
-) {
-  const { store, collection, dedupeCollection } = ctx;
+async function seedRoundtrip(ctx: ReturnType<typeof roundtripStore>, strategy: 'own_record' | 'in_document', targets: string[], older: boolean) {
+  const { collection, dedupeCollection } = ctx;
   const name = targets[0]!;
-  await collection.insertMany(targets.map((_id) => ({ _id, state: { quantity: 0 }, v2Revision: 1, updatedAt: 'seed',
-    ...(!older ? { v2WriteId: source(0).commitId } : {}),
-    ...(strategy === 'in_document' ? { sourceProgress: { [sourceKey]: 0 } } : {}) })));
-  if (strategy === 'own_record') await dedupeCollection.insertOne({ _id: progressKey(name), checkpoint: { sequence: 0 },
-    projectionName: name, projectionGeneration: 'g1', sourceId, commitSequence: 0, updatedAt: 'seed' });
-  const definition = createProjection<State>(name, () => ({ quantity: 0 }))
-    .from({ aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } }, { Change(draft) { draft.quantity++; } })
-    .identity(() => targets).hooks({ afterEach(draft, event) { draft.lastUpdated = event.timestamp; } })
-    .deduplication({ strategy }).buildCommitDefinition();
-  const run = (commit: ProjectionSourceCommit, alreadyCovered = false) => executeProjectionDefinition({
-    definition, generation: 'g1', store, lanes: createProjectionLaneScheduler(), maxConflictRetries: 0, alreadyCovered,
-    ...(recording ? { projectionChanges: 'views' } : {})
-  }, commit);
+  await collection.insertMany(
+    targets.map((_id) => ({
+      _id,
+      state: { quantity: 0 },
+      v2Revision: 1,
+      updatedAt: 'seed',
+      ...(!older ? { v2WriteId: source(0).commitId } : {}),
+      ...(strategy === 'in_document' ? { sourceProgress: { [sourceKey]: 0 } } : {})
+    }))
+  );
+  if (strategy === 'own_record')
+    await dedupeCollection.insertOne({
+      _id: progressKey(name),
+      checkpoint: { sequence: 0 },
+      projectionName: name,
+      projectionGeneration: 'g1',
+      sourceId,
+      commitSequence: 0,
+      updatedAt: 'seed'
+    });
+}
+
+async function checkRoundtrip(
+  ctx: ReturnType<typeof roundtripStore>,
+  trace: ReturnType<typeof commandTrace>,
+  strategy: 'own_record' | 'in_document',
+  recording: boolean,
+  targets: string[],
+  cold = false,
+  older = false
+) {
+  const { store } = ctx;
+  const name = targets[0]!;
+  await seedRoundtrip(ctx, strategy, targets, older);
+  const commit = source(1);
   trace.begin();
-  assert.equal((await run(source(1))).status, 'committed');
+  const snapshot = await store.loadProjectionSourceCommitSnapshot({
+    projectionName: name,
+    projectionGeneration: 'g1',
+    prepareSourceCommit: true,
+    progressStrategy: strategy,
+    targetDocumentIds: targets,
+    links: [],
+    ...(strategy === 'own_record' ? { sourceId } : {}),
+    ...(recording ? { changeIdentity: { sourceId, commitId: commit.commitId, commitSequence: 1, collection: 'views' } } : {})
+  });
+  const request = quantityRequest(name, snapshot, commit, strategy, { quantity: 1, lastUpdated: commit.events[0].timestamp }, recording);
+  assert.equal((await store.commitProjectionSourceCommit(request, snapshot)).status, 'committed');
   const observed = trace.end();
   const single = strategy === 'in_document' && targets.length === 1 && !recording && !older;
   const expected = [
     ...(cold ? ['createIndexes:rt_progress', 'listIndexes:rt_progress', 'find:rt_progress', 'commitTransaction'] : []),
-    ...targets.map(() => 'find:rt_docs'), ...(strategy === 'own_record' ? ['find:rt_progress'] : []),
+    ...targets.map(() => 'find:rt_docs'),
+    ...(strategy === 'own_record' ? ['find:rt_progress'] : []),
     ...(older ? ['find:rt_docs'] : []),
-    ...targets.map(() => 'update:rt_docs'), ...(strategy === 'own_record' ? ['update:rt_progress'] : []),
-    ...(recording ? ['update:rt_feed'] : []), ...(!single ? ['commitTransaction'] : [])
+    ...targets.map(() => 'update:rt_docs'),
+    ...(strategy === 'own_record' ? ['update:rt_progress'] : []),
+    ...(recording ? ['update:rt_feed'] : []),
+    ...(!single ? ['commitTransaction'] : [])
   ];
-  assert.deepEqual(observed, { order: expected, transactions: Number(cold) + Number(!single),
-    writes: targets.length + Number(strategy === 'own_record') + Number(recording), singleMajority: single });
+  assert.deepEqual(observed, {
+    order: expected,
+    transactions: Number(cold) + Number(!single),
+    writes: targets.length + Number(strategy === 'own_record') + Number(recording),
+    singleMajority: single
+  });
   for (const id of targets) assert.deepEqual(await store.load(id), { quantity: 1, lastUpdated: source(1).events[0].timestamp });
   if (recording) {
-    trace.begin();
-    assert.equal((await run(source(1), true)).status, 'deduplicated');
-    assert.deepEqual(trace.end().order, ['find:rt_feed']);
-    const mismatched = { ...source(1), commitId: source(2).commitId };
-    assert.equal((await run(mismatched, true)).status, 'terminal');
+    const receipt = await ctx.changeCollection.findOne({ projectionName: name, commitSequence: 1 });
+    assert.equal(receipt?.kind, 'projection_changes');
+    assert.deepEqual(
+      receipt.targets.map(({ targetDocumentId }) => targetDocumentId),
+      targets
+    );
   }
   return { strategy, recording, fanout: targets.length, cold, older, ...observed };
-}
-
-function captureQuantity(
-  id: string, snapshot: ProjectionSourceCommitSnapshot<State>, commit: ProjectionSourceCommit,
-  strategy: 'in_document' | 'own_record', quantity: number
-) {
-  const definition = createProjection<State>(id, () => ({ quantity: 0 }))
-    .from({ aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } }, { Change(draft) { draft.quantity = quantity; } })
-    .identity(() => id).deduplication({ strategy }).buildCommitDefinition();
-  const result = reduceProjectionSourceCommit(definition, 'g1', commit, snapshot);
-  assert.equal(result.status, 'planned');
-  return result.request;
 }
 
 async function checkPreparedRace(ctx: ReturnType<typeof roundtripStore>, trace: ReturnType<typeof commandTrace>) {
   const { store, collection } = ctx;
   const id = 'race';
-  const get = () => store.loadProjectionSourceCommitSnapshot({ prepareSourceCommit: true, projectionName: id,
-    projectionGeneration: 'g1', progressStrategy: 'in_document', targetDocumentIds: [id], links: [] });
+  const get = () => inlineSnapshot(store, id, false);
   const marker = '00000000-0000-4000-8000-000000000005';
-  await collection.insertOne({ _id: id, state: { quantity: 0 }, updatedAt: 'constant',
-    v2Revision: 1, v2WriteId: marker, sourceProgress: { [sourceKey]: 0 } });
+  await collection.insertOne({ _id: id, state: { quantity: 0 }, updatedAt: 'constant', v2Revision: 1, v2WriteId: marker, sourceProgress: { [sourceKey]: 0 } });
   const snapshot = await get();
-  const request = captureQuantity(id, snapshot, source(1), 'in_document', 4);
+  const request = quantityRequest(id, snapshot, source(1), 'in_document', { quantity: 4 });
   const fresh = await get();
   trace.begin();
-  assert.equal((await store.commitProjectionSourceCommit(captureQuantity(id, fresh, source(1), 'in_document', 4), fresh)).status, 'committed');
+  assert.equal((await store.commitProjectionSourceCommit(quantityRequest(id, fresh, source(1), 'in_document', { quantity: 4 }), fresh)).status, 'committed');
   const commitOnly = trace.end();
   assert.deepEqual(commitOnly.order, ['update:rt_docs']);
   assert.equal(commitOnly.transactions, 0);
   assert.equal((await store.commitProjectionSourceCommit(request, snapshot)).status, 'rejected');
-  await collection.replaceOne({ _id: id }, { state: { quantity: 7 }, updatedAt: 'constant', v2Revision: 1,
-    v2WriteId: '00000000-0000-4000-8000-000000000006', sourceProgress: { [sourceKey]: 0 } });
+  await collection.replaceOne(
+    { _id: id },
+    { state: { quantity: 7 }, updatedAt: 'constant', v2Revision: 1, v2WriteId: '00000000-0000-4000-8000-000000000006', sourceProgress: { [sourceKey]: 0 } }
+  );
   assert.equal((await store.commitProjectionSourceCommit(request, snapshot)).status, 'rejected');
   assert.deepEqual(await store.load(id), { quantity: 7 });
 
   const beforeLegacyWrite = await get();
-  const prepared = captureQuantity(id, beforeLegacyWrite, source(1), 'in_document', 9);
+  const prepared = quantityRequest(id, beforeLegacyWrite, source(1), 'in_document', { quantity: 9 });
   await store.save(id, { quantity: 8 }, { sequence: 99 });
   const afterLegacyWrite = await store.commitProjectionSourceCommit(prepared, beforeLegacyWrite);
   assert.equal(afterLegacyWrite.status, 'rejected');
@@ -160,14 +185,24 @@ async function checkEmptyReceipt(ctx: ReturnType<typeof roundtripStore>, trace: 
   const { store } = ctx;
   const scope = { projectionName: 'empty', projectionGeneration: 'g1' };
   const emptyTurn = (commit: ProjectionSourceCommit) => ({
-    ...scope, version: 1 as const, mode: 'atomic-all' as const, commit, stagedLinks: [], finalDocuments: [],
+    ...scope,
+    version: 1 as const,
+    mode: 'atomic-all' as const,
+    commit,
+    stagedLinks: [],
+    finalDocuments: [],
     progress: { strategy: 'in_document' as const, targets: [] },
     additionalWrites: [{ kind: 'projection_changes' as const, collection: 'views', targets: [] }] as const
   });
-  const get = (commit: ProjectionSourceCommit) => store.loadProjectionSourceCommitSnapshot({
-    ...scope, prepareSourceCommit: true, progressStrategy: 'in_document', targetDocumentIds: [], links: [],
-    changeIdentity: { sourceId, commitId: commit.commitId, commitSequence: commit.commitSequence, collection: 'views' }
-  });
+  const get = (commit: ProjectionSourceCommit) =>
+    store.loadProjectionSourceCommitSnapshot({
+      ...scope,
+      prepareSourceCommit: true,
+      progressStrategy: 'in_document',
+      targetDocumentIds: [],
+      links: [],
+      changeIdentity: { sourceId, commitId: commit.commitId, commitSequence: commit.commitSequence, collection: 'views' }
+    });
   const commit = source(1);
   const snapshot = await get(commit);
   const request = emptyTurn(commit);
@@ -180,7 +215,10 @@ async function checkEmptyReceipt(ctx: ReturnType<typeof roundtripStore>, trace: 
   assert.deepEqual(duplicate.order, ['update:rt_feed', 'abortTransaction', 'find:rt_feed']);
   const mismatch = { ...commit, commitId: source(2).commitId };
   assert.deepEqual(await store.commitProjectionSourceCommit(emptyTurn(mismatch), await get(mismatch)), {
-    version: 1, status: 'rejected', category: 'terminal', retryable: false,
+    version: 1,
+    status: 'rejected',
+    category: 'terminal',
+    retryable: false,
     reason: 'projection change source commit or collection identity mismatch'
   });
   return duplicate;
@@ -190,9 +228,15 @@ async function checkOwnProgressRace(ctx: ReturnType<typeof roundtripStore>, trac
   const { store, dedupeCollection } = ctx;
   const id = 'own-off';
   const scope = { projectionName: id, projectionGeneration: 'g1' };
-  const snapshot = await store.loadProjectionSourceCommitSnapshot({ ...scope, prepareSourceCommit: true,
-    targetDocumentIds: [id], links: [], progressStrategy: 'own_record', sourceId });
-  const request = captureQuantity(id, snapshot, source(2), 'own_record', 99);
+  const snapshot = await store.loadProjectionSourceCommitSnapshot({
+    ...scope,
+    prepareSourceCommit: true,
+    targetDocumentIds: [id],
+    links: [],
+    progressStrategy: 'own_record',
+    sourceId
+  });
+  const request = quantityRequest(id, snapshot, source(2), 'own_record', { quantity: 99 });
   await dedupeCollection.updateOne({ _id: progressKey(id) }, { $set: { commitSequence: 2 } });
   trace.begin();
   const raced = await store.commitProjectionSourceCommit(request, snapshot);
@@ -204,24 +248,24 @@ async function checkOwnProgressRace(ctx: ReturnType<typeof roundtripStore>, trac
   return race;
 }
 
-async function checkSignedZero(
-  ctx: ReturnType<typeof roundtripStore>, trace: ReturnType<typeof commandTrace>, recording: boolean, intermediate = false
-) {
+async function checkSignedZero(ctx: ReturnType<typeof roundtripStore>, trace: ReturnType<typeof commandTrace>, recording: boolean, intermediate = false) {
   const { store, collection, changeCollection } = ctx;
   const id = intermediate ? 'signed-zero-final-negative' : recording ? 'signed-zero-on' : 'signed-zero-off';
   const initial = { quantity: +0 };
-  await collection.insertOne({ _id: id, state: initial, updatedAt: 'seed', v2Revision: 1,
-    v2WriteId: source(0).commitId, sourceProgress: { [sourceKey]: 0 } });
-  const definition = createProjection<State>(id, () => initial)
-    .from({ aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } }, {
-      Change(draft) { if (intermediate) draft.quantity = 1; }
-    })
-    .identity(() => id).hooks({ afterEach(draft) { draft.quantity = -0; } })
-    .deduplication({ strategy: 'in_document' }).buildCommitDefinition();
+  await collection.insertOne({ _id: id, state: initial, updatedAt: 'seed', v2Revision: 1, v2WriteId: source(0).commitId, sourceProgress: { [sourceKey]: 0 } });
   trace.begin();
-  const result = await executeProjectionDefinition({ definition, generation: 'g1', store,
-    lanes: createProjectionLaneScheduler(), maxConflictRetries: 0, ...(recording ? { projectionChanges: 'views' } : {})
-  }, source(1));
+  const snapshot = await inlineSnapshot(store, id, recording);
+  const captured = captureProjectionSourceEvent(
+    snapshot.targets[0]!.state!,
+    source(1).events[0],
+    (draft) => {
+      if (intermediate) draft.quantity = 1;
+      draft.quantity = -0;
+    },
+    false,
+    { snapshot, targetId: id }
+  );
+  const result = await store.commitProjectionSourceCommit(inlineRequest(id, captured, recording), snapshot);
   assert.equal(result.status, 'committed');
   assert.deepEqual(trace.end().order, ['find:rt_docs', 'update:rt_docs', ...(recording ? ['update:rt_feed', 'commitTransaction'] : [])]);
   const row = await collection.findOne({ _id: id });
@@ -240,36 +284,36 @@ async function checkSignedZero(
   return 'passed';
 }
 
-async function checkRecordedStateBoundary(
-  ctx: ReturnType<typeof roundtripStore>, trace: ReturnType<typeof commandTrace>
-) {
+async function checkRecordedStateBoundary(ctx: ReturnType<typeof roundtripStore>, trace: ReturnType<typeof commandTrace>) {
   const { store, collection, changeCollection } = ctx;
   for (const kind of ['scalar-zero', 'replacement-zero', 'Map', 'Set', 'strict-opt-out']) {
     const id = `recorded-boundary-${kind}`;
     const initial = { quantity: 0, nested: { quantity: 0 }, items: null };
-    const seed = { _id: id, state: initial, updatedAt: 'seed', v2Revision: 1,
-      v2WriteId: source(0).commitId, sourceProgress: { [sourceKey]: 0 } };
+    const seed = { _id: id, state: initial, updatedAt: 'seed', v2Revision: 1, v2WriteId: source(0).commitId, sourceProgress: { [sourceKey]: 0 } };
     await collection.insertOne(seed);
-    const definition = createProjection<State>(id, () => initial)
-      .from({ aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } }, {
-        Change(draft) {
-          if (kind === 'scalar-zero' || kind === 'strict-opt-out') draft.quantity = 1;
-          if (kind === 'replacement-zero') draft.nested = { quantity: 0 };
-          if (kind === 'Map') draft.items = new Map();
-          if (kind === 'Set') draft.items = new Set();
-        }
-      }).identity(() => id).hooks({ afterEach(draft) {
-        if (kind === 'scalar-zero' || kind === 'strict-opt-out') draft.quantity = -0;
-        if (kind === 'replacement-zero') draft.nested!.quantity = -0;
-        if (draft.items instanceof Map) draft.items.set('orders', 4);
-        if (draft.items instanceof Set) draft.items.add('orders');
-      } }).deduplication({ strategy: 'in_document' }).buildCommitDefinition();
     trace.begin();
-    const result = await executeProjectionDefinition({ definition, generation: 'g1', store, stateValidation: { changes: true },
-      ...(kind === 'strict-opt-out' ? {} : { projectionChanges: 'views' }),
-      lanes: createProjectionLaneScheduler(), maxConflictRetries: 0 }, source(1));
-    assert.equal(result.status, 'terminal', kind);
-    assert.match(result.reason, /portable JSON/, kind);
+    const recording = kind !== 'strict-opt-out';
+    const snapshot = await inlineSnapshot(store, id, recording);
+    const captured = captureProjectionSourceEvent(
+      snapshot.targets[0]!.state!,
+      source(1).events[0],
+      (draft) => {
+        if (kind === 'Map') draft.items = new Map([['orders', 4]]);
+        else if (kind === 'Set') draft.items = new Set(['orders']);
+        else if (kind === 'replacement-zero') draft.nested = { quantity: -0 };
+        else {
+          draft.quantity = 1;
+          draft.quantity = -0;
+        }
+      },
+      false,
+      { snapshot, targetId: id }
+    );
+    const request = { ...inlineRequest(id, captured, recording), validateStateChanges: true as const };
+    const result = await store.commitProjectionSourceCommit(request, snapshot);
+    assert.equal(result.status, 'rejected', kind);
+    assert.equal(result.category, 'terminal', kind);
+    assert.match(result.reason, /portable JSON|Invalid projection state change hint|projection change patch/, kind);
     assert.equal(trace.end().writes, 0, kind);
     assert.deepEqual(await collection.findOne({ _id: id }), seed, kind);
     assert.equal(await changeCollection.findOne({ projectionName: id }), null, kind);
@@ -277,29 +321,28 @@ async function checkRecordedStateBoundary(
   return 'passed';
 }
 
-async function checkDateReplacement(
-  ctx: ReturnType<typeof roundtripStore>, trace: ReturnType<typeof commandTrace>, nested: boolean
-) {
+async function checkDateReplacement(ctx: ReturnType<typeof roundtripStore>, trace: ReturnType<typeof commandTrace>, nested: boolean) {
   const { store, collection, changeCollection } = ctx;
   const id = nested ? 'date-replacement-nested-with-scalar' : 'date-replacement';
   const when = new Date('2020-01-02T12:34:56.000Z');
   const initial: State = { quantity: 0, ...(nested ? { lines: [{ when }] } : { when }) };
-  await collection.insertOne({ _id: id, state: initial, updatedAt: 'seed', v2Revision: 1,
-    v2WriteId: source(0).commitId, sourceProgress: { [sourceKey]: 0 } });
-  const definition = createProjection<State>(id, () => initial)
-    .from({ aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } }, {
-      Change(draft) {
-        const target = nested ? draft.lines![0]! : draft;
-        const old = target.when!;
-        const next = new Date(old.getTime());
-        next.setUTCFullYear(2027);
-        target.when = next;
-        if (nested) draft.quantity++;
-      }
-    }).identity(() => id).deduplication({ strategy: 'in_document' }).buildCommitDefinition();
+  await collection.insertOne({ _id: id, state: initial, updatedAt: 'seed', v2Revision: 1, v2WriteId: source(0).commitId, sourceProgress: { [sourceKey]: 0 } });
   trace.begin();
-  const result = await executeProjectionDefinition({ definition, generation: 'g1', store,
-    lanes: createProjectionLaneScheduler(), maxConflictRetries: 0 }, source(1));
+  const snapshot = await inlineSnapshot(store, id, false);
+  const captured = captureProjectionSourceEvent(
+    snapshot.targets[0]!.state!,
+    source(1).events[0],
+    (draft) => {
+      const target = nested ? draft.lines![0]! : draft;
+      const next = new Date(target.when!.getTime());
+      next.setUTCFullYear(2027);
+      target.when = next;
+      if (nested) draft.quantity++;
+    },
+    false,
+    { snapshot, targetId: id }
+  );
+  const result = await store.commitProjectionSourceCommit(inlineRequest(id, captured, false), snapshot);
   const observed = trace.end();
   assert.equal(result.status, 'committed');
   assert.deepEqual(observed.order, ['find:rt_docs', 'update:rt_docs']);
@@ -336,10 +379,21 @@ export async function checkRealSourceCommitRoundTrips(db: Db, mongoClient: Mongo
       finalizedNegativeOff: await checkSignedZero(ctx, trace, false, true)
     };
     const recordedStateBoundary = await checkRecordedStateBoundary(ctx, trace);
-    const dateReplacement = { topLevel: await checkDateReplacement(ctx, trace, false),
-      nestedWithScalar: await checkDateReplacement(ctx, trace, true) };
-    return { inline, warmInline, olderInline, ownOff, ownOn, fanout, storeOnly, duplicateEmpty, ownProgressRace,
-      signedZero, recordedStateBoundary, dateReplacement };
+    const dateReplacement = { topLevel: await checkDateReplacement(ctx, trace, false), nestedWithScalar: await checkDateReplacement(ctx, trace, true) };
+    return {
+      inline,
+      warmInline,
+      olderInline,
+      ownOff,
+      ownOn,
+      fanout,
+      storeOnly,
+      duplicateEmpty,
+      ownProgressRace,
+      signedZero,
+      recordedStateBoundary,
+      dateReplacement
+    };
   } finally {
     trace.close();
   }

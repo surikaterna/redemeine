@@ -1,16 +1,8 @@
 import { expect, jest, test } from '@jest/globals';
 import { createAggregate, createEntity } from '@redemeine/aggregate';
 import { createProjection, type ProjectionCommitDefinition, type ProjectionHandler } from '@redemeine/projection';
-import { createInMemoryJoinedSourceCommitStore, InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
-import {
-  coordinator,
-  fixtureOptions,
-  joinedFixtureScope,
-  orderId,
-  snapshot,
-  turn,
-  type State
-} from '../../projection-transport/integration/joinMembershipFixture';
+import { InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
+import { joinedFixtureScope, orderId, turn, type State } from '../../projection-transport/integration/joinMembershipFixture';
 import { createGreenfieldProjectionCommitCoordinator } from '../src';
 
 const sourceId = '00000000-0000-4000-8000-000000000010';
@@ -21,15 +13,7 @@ const builder = () =>
     .from(root, {})
     .deduplication({ strategy: 'own_record' });
 
-function nativeFixture(engine: 'indexed' | 'greenfield', definition: ProjectionCommitDefinition<State>) {
-  if (engine === 'indexed') {
-    const { store } = createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope);
-    const options = fixtureOptions(store);
-    return {
-      process: coordinator({ ...options, definitions: [{ ...options.definitions[0]!, definition }] }).process,
-      load: async (id: string) => (await snapshot(store, sourceId, [id])).targets[0]?.state ?? null
-    };
-  }
+function nativeFixture(definition: ProjectionCommitDefinition<State>) {
   const store = new InMemoryGreenfieldProjectionStore();
   return {
     process: createGreenfieldProjectionCommitCoordinator({
@@ -46,27 +30,27 @@ const visit =
     draft.visits.push(alias);
   };
 
-test.each(['indexed', 'greenfield'] as const)('%s uses a structural public handler and selector with no event registry', async (engine) => {
+test('greenfield uses a structural public handler and selector with no event registry', async () => {
   const definition = builder()
     .join(order, { 'changed.event': visit('prefix-only') })
     .joinRight(order, { 'changed.event': () => 'chosen' })
     .build();
-  const runtime = nativeFixture(engine, definition);
+  const runtime = nativeFixture(definition);
   expect(await runtime.process(turn(sourceId, 0, orderId, [['Order.changed.event']]))).toMatchObject({ status: 'completed' });
   expect(await runtime.load('chosen')).toEqual({ id: 'chosen', visits: ['prefix-only'] });
 });
 
-test.each(['indexed', 'greenfield'] as const)('%s persists effects of a non-enumerable primary handler', async (engine) => {
+test('greenfield persists effects of a non-enumerable primary handler', async () => {
   const definition = builder().join(order, {}).joinRight(order, {}).build();
   const primary = jest.fn(visit('primary'));
   const handlers = Object.defineProperty({}, 'Board.changed.event', { value: primary });
-  const runtime = nativeFixture(engine, { ...definition, fromStream: { aggregate: root, handlers } });
+  const runtime = nativeFixture({ ...definition, fromStream: { aggregate: root, handlers } });
   expect(await runtime.process(turn(sourceId, 0, 'board', [['Board.changed.event']], 'Board'))).toMatchObject({ status: 'completed' });
   expect(await runtime.load('board')).toEqual({ id: 'board', visits: ['primary'] });
   expect(primary).toHaveBeenCalledTimes(1);
 });
 
-test.each(['indexed', 'greenfield'] as const)('%s snapshots hidden joined callbacks before alias fallback', async (engine) => {
+test('greenfield snapshots hidden joined callbacks before alias fallback', async () => {
   const definition = builder().join(order, {}).joinRight(order, {}).build();
   const joined = jest.fn(visit('joined'));
   const select = jest.fn(() => 'chosen');
@@ -74,7 +58,7 @@ test.each(['indexed', 'greenfield'] as const)('%s snapshots hidden joined callba
   const readSelector = jest.fn(() => select);
   const handlers = Object.defineProperty({ changed: visit('wrong') }, 'Order.changed.event', { get: readHandler });
   const candidateSelectors = Object.defineProperty({ changed: () => 'wrong' }, 'Order.changed.event', { get: readSelector });
-  const runtime = nativeFixture(engine, { ...definition, joinStreams: [{ aggregate: order, handlers, candidateSelectors }] });
+  const runtime = nativeFixture({ ...definition, joinStreams: [{ aggregate: order, handlers, candidateSelectors }] });
   readHandler.mockReturnValue(jest.fn(visit('drift')));
   readSelector.mockReturnValue(jest.fn(() => 'drift'));
   expect(await runtime.process(turn(sourceId, 0, orderId, [['Order.changed.event']]))).toMatchObject({ status: 'completed' });
@@ -83,11 +67,11 @@ test.each(['indexed', 'greenfield'] as const)('%s snapshots hidden joined callba
   for (const callback of [readHandler, readSelector, joined, select]) expect(callback).toHaveBeenCalledTimes(1);
 });
 
-test.each(['indexed', 'greenfield'] as const)('%s retains a hidden selector for an enumerable joined handler', async (engine) => {
+test('greenfield retains a hidden selector for an enumerable joined handler', async () => {
   const definition = builder().join(order, {}).joinRight(order, {}).build();
   const select = jest.fn(() => 'chosen');
   const candidateSelectors = Object.defineProperty({}, 'changed', { value: select });
-  const runtime = nativeFixture(engine, {
+  const runtime = nativeFixture({
     ...definition,
     joinStreams: [{ aggregate: order, handlers: { changed: visit('joined') }, candidateSelectors }]
   });
@@ -96,7 +80,7 @@ test.each(['indexed', 'greenfield'] as const)('%s retains a hidden selector for 
   expect(select).toHaveBeenCalledTimes(1);
 });
 
-test.each(['indexed', 'greenfield'] as const)('%s invokes only the winning own selector and handler', async (engine) => {
+test('greenfield invokes only the winning own selector and handler', async () => {
   const definition = builder().join(order, {}).joinRight(order, {}).build();
   const chosen = jest.fn(function (this: unknown) {
     expect(this).toBeUndefined();
@@ -117,7 +101,7 @@ test.each(['indexed', 'greenfield'] as const)('%s invokes only the winning own s
       };
     }
   } as unknown as Record<string, ProjectionHandler<State>>;
-  const runtime = nativeFixture(engine, {
+  const runtime = nativeFixture({
     ...definition,
     joinStreams: [{ aggregate: order, handlers, candidateSelectors: { changed: chosen, 'changed.event': lower } }]
   });
@@ -129,12 +113,12 @@ test.each(['indexed', 'greenfield'] as const)('%s invokes only the winning own s
   expect(reads).toBe(1);
 });
 
-test.each(['indexed', 'greenfield'] as const)('%s never falls through to another selector key or its prototype', async (engine) => {
+test('greenfield never falls through to another selector key or its prototype', async () => {
   const definition = builder().join(order, {}).joinRight(order, {}).build();
   const inherited = jest.fn(() => 'inherited');
   const lower = jest.fn(() => 'wrong');
   const candidateSelectors = Object.assign(Object.create({ changed: inherited }), { 'changed.event': lower });
-  const runtime = nativeFixture(engine, {
+  const runtime = nativeFixture({
     ...definition,
     joinStreams: [
       {
@@ -151,7 +135,7 @@ test.each(['indexed', 'greenfield'] as const)('%s never falls through to another
   expect(lower).not.toHaveBeenCalled();
 });
 
-test.each(['indexed', 'greenfield'] as const)('%s consumes an emitted mounted wire from the public builder', async (engine) => {
+test('greenfield consumes an emitted mounted wire from the public builder', async () => {
   const line = createEntity<{ id: string; qty: number }, 'line'>('line')
     .events({
       qtyUpdated: (state, event: { payload: { id: string; qty: number } }) => {
@@ -176,7 +160,7 @@ test.each(['indexed', 'greenfield'] as const)('%s consumes an emitted mounted wi
     })
     .joinRight(source, { 'lines:qtyUpdated': () => 'chosen' })
     .build();
-  const runtime = nativeFixture(engine, definition);
+  const runtime = nativeFixture(definition);
   expect(emitted?.payload).toMatchObject(payload);
   expect(await runtime.process(turn(sourceId, 0, orderId, [[emitted!.type, payload]]))).toMatchObject({ status: 'completed' });
   expect(await runtime.load('chosen')).toEqual({ id: 'chosen', visits: ['mounted:7'] });

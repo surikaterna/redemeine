@@ -1,5 +1,5 @@
-import { createProjection } from '@redemeine/projection';
 import {
+  captureProjectionSourceEvent,
   projectionUuidToBase64Url22,
   registerNativeProjectionCaptureSnapshot,
   sealProjectionCaptureRequest,
@@ -8,7 +8,6 @@ import {
   type ProjectionSourceCommitSnapshot
 } from '@redemeine/projection-runtime-core';
 import { changeSnapshotRequest, projectionChangesRequest } from '../../projection-runtime-core/test/projectionChangesStoreConformance';
-import { reduceProjectionSourceCommit } from '../../projection-worker-core/src/projectionCommitReducer';
 import { MongoProjectionStore, type MongoProjectionChangesRecord } from '../src';
 import { authoritativeMongoEdits } from '../src/store/authoritativeMongoEdits';
 import {
@@ -70,28 +69,27 @@ async function inlineFixture() {
   return { store, collection, changeCollection, get, request, key };
 }
 
-function capturedInline(commit: ProjectionSourceCommit, snapshot: ProjectionSourceCommitSnapshot<{ value: number }>) {
-  const definition = createProjection('orders', () => ({ value: 0 }))
-    .from(
-      { aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } },
-      {
-        Changed(draft) {
-          draft.value++;
-        }
-      }
-    )
-    .identity(() => 'one')
-    .deduplication({ strategy: 'in_document' })
-    .buildCommitDefinition();
-  const reduction = reduceProjectionSourceCommit(definition, 'g1', commit, snapshot);
-  if (reduction.status !== 'planned') throw new Error(`Expected plan: ${JSON.stringify(reduction)}`);
-  return reduction.request;
+function capturedInline(request: CommitProjectionSourceCommitRequest<{ value: number }>, snapshot: ProjectionSourceCommitSnapshot<{ value: number }>) {
+  const { state, transition } = captureProjectionSourceEvent(
+    snapshot.targets[0]!.state!,
+    request.commit.events[0],
+    (draft) => {
+      draft.value++;
+    },
+    false,
+    { snapshot, targetId: 'one' }
+  );
+  if (!transition) throw new Error('Expected captured update');
+  return sealProjectionCaptureRequest({
+    ...request,
+    finalDocuments: [{ ...request.finalDocuments[0]!, finalDocument: state, statePatch: { kind: 'ordered', transitions: [transition] } }]
+  });
 }
 
 test.each([true, false])('single-write lost acknowledgment, applied=%s', async (applied) => {
   const { store, collection, get, request } = await inlineFixture();
   const snapshot = await get();
-  const captured = capturedInline(request.commit, snapshot);
+  const captured = capturedInline(request, snapshot);
   const update = collection.updateOne.bind(collection);
   collection.updateOne = async (filter, updateDoc, options) => {
     expect(options).toMatchObject({ writeConcern: { w: 'majority' } });
@@ -147,9 +145,9 @@ test.each(['copy', 'foreign', 'other-load'] as const)('genuine capture from %s c
   const { store, collection, get, request } = await inlineFixture();
   const local = await get();
   const external = origin === 'foreign' ? await (await inlineFixture()).get() : origin === 'other-load' ? await get() : structuredClone(local);
-  // Even knowledge of the internal marker and invoking the reducer is not a store-local proof.
+  // Even knowledge of the internal marker and capturing a real update is not a store-local proof.
   registerNativeProjectionCaptureSnapshot(external);
-  const captured = capturedInline(request.commit, external);
+  const captured = capturedInline(request, external);
   const supplied = origin === 'other-load' ? local : external;
   expect(await store.commitProjectionSourceCommit(captured, supplied)).toMatchObject({ status: 'committed' });
   expect(await store.load('one')).toEqual({ value: 2, kept: 'yes' });
@@ -161,7 +159,7 @@ test('an independently marked baseline cannot authorize a partial write', async 
   const local = await get();
   const fabricated = { ...local, targets: [{ ...local.targets[0]!, state: { value: 90 } }] };
   registerNativeProjectionCaptureSnapshot(fabricated);
-  const captured = capturedInline(request.commit, fabricated);
+  const captured = capturedInline(request, fabricated);
   expect(await store.commitProjectionSourceCommit(captured, fabricated)).toMatchObject({ status: 'committed' });
   expect(collection.operationLog.filter(({ op }) => op === 'updateOne').at(-1)?.detail).toMatchObject({ update: { $set: { state: { value: 91 } } } });
   expect(await store.load('one')).toEqual({ value: 91 });
@@ -183,7 +181,7 @@ test.each([
 ] as const)('a prepared native delta is fenced by %s', async (_name, changedFence) => {
   const { store, collection, get, request, key } = await inlineFixture();
   const snapshot = await get();
-  const captured = capturedInline(request.commit, snapshot);
+  const captured = capturedInline(request, snapshot);
   await collection.updateOne({ _id: 'one' }, { $set: { ...changedFence, state: { value: 7 } } });
   expect(await store.commitProjectionSourceCommit(captured, snapshot)).toMatchObject({ status: 'rejected', category: 'conflict' });
   expect(collection.operationLog.filter(({ op }) => op === 'updateOne').at(-1)?.detail).toMatchObject({ update: { $set: { 'state.value': 2 } } });
@@ -202,127 +200,136 @@ test.each([
   [true, true, false],
   [false, false, true],
   [true, false, true]
-])('fresh native load and 32 edits do not scan untouched lines (recording=%s, hook=%s, array edit=%s)', async (recording, hook, arrayEdit) => {
-  const initial = { quantity: 0, timestamp: '', lines: Array.from({ length: 32_000 }, (_, lineProbe) => ({ lineProbe, count: 0 })) };
-  const collection = createProjectionDocumentCollection<typeof initial>();
-  const changeCollection = new InMemoryMongoCollection<MongoProjectionChangesRecord>();
-  const store = new MongoProjectionStore({
-    collection,
-    changeCollection,
-    linkCollection: createProjectionLinkCollection(),
-    dedupeCollection: createProjectionDedupeCollection(),
-    mongoClient: createFakeMongoClient()
-  });
-  const base = projectionChangesRequest(1).commit;
-  const commit = {
-    ...base,
-    events: Array.from({ length: 32 }, (_, eventIndex) => ({
-      ...base.events[0],
-      eventIndex,
-      eventId: `event-${eventIndex}`,
-      timestamp: `time-${eventIndex}`
-    })) as unknown as ProjectionSourceCommit['events']
-  };
-  await collection.updateOne(
-    { _id: 'one' },
-    {
-      $set: { state: initial, updatedAt: 'seed', v2Revision: 1, v2WriteId: base.commitId, sourceProgress: { [projectionUuidToBase64Url22(base.streamId)]: 0 } }
-    },
-    { upsert: true }
-  );
-  await store.initializeProjectionSourceCommitStore();
-  const definition = createProjection('orders', () => initial)
-    .from(
-      { aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } },
+])(
+  'fresh native load and 32 edits do not scan untouched lines (recording=%s, timestampEdit=%s, array edit=%s)',
+  async (recording, timestampEdit, arrayEdit) => {
+    const initial = { quantity: 0, timestamp: '', lines: Array.from({ length: 32_000 }, (_, lineProbe) => ({ lineProbe, count: 0 })) };
+    const collection = createProjectionDocumentCollection<typeof initial>();
+    const changeCollection = new InMemoryMongoCollection<MongoProjectionChangesRecord>();
+    const store = new MongoProjectionStore({
+      collection,
+      changeCollection,
+      linkCollection: createProjectionLinkCollection(),
+      dedupeCollection: createProjectionDedupeCollection(),
+      mongoClient: createFakeMongoClient()
+    });
+    const base = projectionChangesRequest(1).commit;
+    const commit = {
+      ...base,
+      events: Array.from({ length: 32 }, (_, eventIndex) => ({
+        ...base.events[0],
+        eventIndex,
+        eventId: `event-${eventIndex}`,
+        timestamp: `time-${eventIndex}`
+      })) as unknown as ProjectionSourceCommit['events']
+    };
+    await collection.updateOne(
+      { _id: 'one' },
       {
-        Changed(draft) {
-          if (!arrayEdit) {
-            draft.quantity++;
-            return;
-          }
-          void draft.lines[0]!.lineProbe;
-          draft.lines[1]!.count++;
+        $set: {
+          state: initial,
+          updatedAt: 'seed',
+          v2Revision: 1,
+          v2WriteId: base.commitId,
+          sourceProgress: { [projectionUuidToBase64Url22(base.streamId)]: 0 }
         }
+      },
+      { upsert: true }
+    );
+    await store.initializeProjectionSourceCommitStore();
+    const descriptor = Object.getOwnPropertyDescriptor;
+    const ownKeys = Reflect.ownKeys;
+    const entries = Object.entries;
+    const isUntouchedLine = (value: object) => {
+      const marker = descriptor(value, 'lineProbe')?.value;
+      return typeof marker === 'number' && marker > 1;
+    };
+    let lineVisits = 0;
+    let insideFakeWrite = false;
+    const updateOne = collection.updateOne.bind(collection);
+    collection.updateOne = async (...args) => {
+      // The mock clones the full stored row when it applies even a dotted update.
+      insideFakeWrite = true;
+      try {
+        return await updateOne(...args);
+      } finally {
+        insideFakeWrite = false;
       }
-    )
-    .identity(() => 'one')
-    .hooks(
-      hook
-        ? {
-            afterEach(draft, event) {
-              draft.timestamp = event.timestamp;
-            }
-          }
-        : {}
-    )
-    .deduplication({ strategy: 'in_document' })
-    .buildCommitDefinition();
-
-  const descriptor = Object.getOwnPropertyDescriptor;
-  const ownKeys = Reflect.ownKeys;
-  const entries = Object.entries;
-  const isUntouchedLine = (value: object) => {
-    const marker = descriptor(value, 'lineProbe')?.value;
-    return typeof marker === 'number' && marker > 1;
-  };
-  let lineVisits = 0;
-  let insideFakeWrite = false;
-  const updateOne = collection.updateOne.bind(collection);
-  collection.updateOne = async (...args) => {
-    // The mock clones the full stored row when it applies even a dotted update.
-    insideFakeWrite = true;
+    };
+    Object.getOwnPropertyDescriptor = (value, key) => {
+      if (!insideFakeWrite && key === 'lineProbe' && isUntouchedLine(value)) lineVisits++;
+      return descriptor(value, key);
+    };
+    Reflect.ownKeys = (value) => {
+      if (!insideFakeWrite && isUntouchedLine(value)) lineVisits++;
+      return ownKeys(value);
+    };
+    Object.entries = (value) => {
+      if (!insideFakeWrite && value && typeof value === 'object' && isUntouchedLine(value)) lineVisits++;
+      return entries(value);
+    };
     try {
-      return await updateOne(...args);
-    } finally {
-      insideFakeWrite = false;
-    }
-  };
-  Object.getOwnPropertyDescriptor = (value, key) => {
-    if (!insideFakeWrite && key === 'lineProbe' && isUntouchedLine(value)) lineVisits++;
-    return descriptor(value, key);
-  };
-  Reflect.ownKeys = (value) => {
-    if (!insideFakeWrite && isUntouchedLine(value)) lineVisits++;
-    return ownKeys(value);
-  };
-  Object.entries = (value) => {
-    if (!insideFakeWrite && value && typeof value === 'object' && isUntouchedLine(value)) lineVisits++;
-    return entries(value);
-  };
-  try {
-    const snapshot = await store.loadProjectionSourceCommitSnapshot({
-      ...changeSnapshotRequest,
-      links: [],
-      progressStrategy: 'in_document',
-      prepareSourceCommit: true,
-      ...(recording
-        ? {
-            changeIdentity: {
-              sourceId: commit.streamId,
-              commitId: commit.commitId,
-              commitSequence: 1,
-              collection: 'views'
+      const snapshot = await store.loadProjectionSourceCommitSnapshot({
+        ...changeSnapshotRequest,
+        links: [],
+        progressStrategy: 'in_document',
+        prepareSourceCommit: true,
+        ...(recording
+          ? {
+              changeIdentity: {
+                sourceId: commit.streamId,
+                commitId: commit.commitId,
+                commitSequence: 1,
+                collection: 'views'
+              }
             }
-          }
-        : {})
-    });
-    expect(lineVisits).toBe(0);
-    const result = reduceProjectionSourceCommit(definition, 'g1', commit, snapshot, undefined, recording ? 'views' : undefined);
-    if (result.status !== 'planned') throw new Error(`Expected plan: ${JSON.stringify(result)}`);
-    expect(result.request.finalDocuments[0]?.finalDocument.lines[2]).toBe(snapshot.targets[0]?.state?.lines[2]);
-    if (!arrayEdit) expect(result.request.finalDocuments[0]?.finalDocument.lines).toBe(snapshot.targets[0]?.state?.lines);
-    expect(lineVisits).toBe(0);
-    expect(await store.commitProjectionSourceCommit(result.request, snapshot)).toMatchObject({ status: 'committed' });
-    expect(lineVisits).toBe(0);
-    expect(collection.operationLog.filter(({ op }) => op === 'updateOne').at(-1)?.detail).toMatchObject({
-      update: { $set: { [arrayEdit ? 'state.lines.1.count' : 'state.quantity']: 32 } }
-    });
-    const persisted = await store.load('one');
-    expect(arrayEdit ? persisted?.lines[1]?.count : persisted?.quantity).toBe(32);
-    expect(changeCollection.snapshot()).toHaveLength(recording ? 1 : 0);
-  } finally {
-    Object.getOwnPropertyDescriptor = descriptor;
-    Reflect.ownKeys = ownKeys;
-    Object.entries = entries;
+          : {})
+      });
+      expect(lineVisits).toBe(0);
+      let state = snapshot.targets[0]!.state!;
+      const transitions = commit.events.map((event) => {
+        const captured = captureProjectionSourceEvent(
+          state,
+          event,
+          (draft) => {
+            if (arrayEdit) draft.lines[1]!.count++;
+            else draft.quantity++;
+            if (timestampEdit) draft.timestamp = event.timestamp;
+          },
+          false,
+          { snapshot, targetId: 'one' }
+        );
+        if (!captured.transition) throw new Error('Expected captured edit');
+        state = captured.state;
+        return captured.transition;
+      });
+      expect(state.lines[2]).toBe(snapshot.targets[0]?.state?.lines[2]);
+      if (!arrayEdit) expect(state.lines).toBe(snapshot.targets[0]?.state?.lines);
+      const key = projectionUuidToBase64Url22(base.streamId);
+      const request = sealProjectionCaptureRequest({
+        version: 1,
+        mode: 'atomic-all',
+        projectionName: 'orders',
+        projectionGeneration: 'g1',
+        commit,
+        stagedLinks: [],
+        progress: { strategy: 'in_document', targets: [{ targetDocumentId: 'one', expected: { [key]: 0 }, final: { [key]: 1 } }] },
+        finalDocuments: [{ targetDocumentId: 'one', expectedRevision: 1, finalDocument: state, statePatch: { kind: 'ordered', transitions } }],
+        ...(recording ? { additionalWrites: [{ kind: 'projection_changes', collection: 'views', targets: [{ targetDocumentId: 'one', transitions }] }] } : {})
+      });
+      expect(lineVisits).toBe(0);
+      expect(await store.commitProjectionSourceCommit(request, snapshot)).toMatchObject({ status: 'committed' });
+      expect(lineVisits).toBe(0);
+      expect(collection.operationLog.filter(({ op }) => op === 'updateOne').at(-1)?.detail).toMatchObject({
+        update: { $set: { [arrayEdit ? 'state.lines.1.count' : 'state.quantity']: 32 } }
+      });
+      const persisted = await store.load('one');
+      expect(arrayEdit ? persisted?.lines[1]?.count : persisted?.quantity).toBe(32);
+      expect(changeCollection.snapshot()).toHaveLength(recording ? 1 : 0);
+    } finally {
+      Object.getOwnPropertyDescriptor = descriptor;
+      Reflect.ownKeys = ownKeys;
+      Object.entries = entries;
+    }
   }
-});
+);

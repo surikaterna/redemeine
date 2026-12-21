@@ -45,14 +45,12 @@ assert.deepEqual(
   ]
 );
 assert.equal(indexed.reducedRegistryRejected, true);
-assert.deepEqual(indexed.joined, { covered: 7, recoveredGap: 4, coverageReconciled: true, approvalChangeRejected: true });
-assert.deepEqual(indexed.direct, { covered: 2 });
 assert.deepEqual(accepted.boundaries, {
   empty: -1,
   zero: 0,
-  noneCount: 4,
-  restartedThrough: 3,
-  mixed: { inlineCount: 5, noTargetSequence: 3, links: 2, observedHighWatermark: 3 }
+  nonzero: 1,
+  observedHighWatermark: 3,
+  direct: { covered: 3, coverageReconciled: true }
 });
 assert.deepEqual(accepted.history, { birthRejected: true, gapStatus: 'incomplete', missingB: true });
 assert.deepEqual(accepted.joined, {
@@ -65,38 +63,23 @@ assert.deepEqual(accepted.joined, {
   scopedRowsAfterSeed: 1,
   manuallySeededLink: ['joined-own', 'v1', 'Customer', 'customer-17'].join('\u0000'),
   targetDocumentId: 'Joined:one',
-  targetCount: 13,
-  v2Revision: 1,
-  ownRecordSequence: 4,
-  coveredSequence: 4,
-  restartReplayDeduplicated: true
+  coverage: { covered: 5, coverageReconciled: true },
+  approvalChangeRejected: true
 });
 assert.equal(memberships.mongo, mongo);
-assert.equal(memberships.memoryAndMongoMemberships, 'passed');
-assert.deepEqual(memberships.gap, {
-  name: 'set-gap-attach',
-  index: 'sourceRange',
-  receipts: [1, 2],
-  covered: 2,
-  views: [2, 2, 1],
-  membershipRevision: 2,
-  targets: ['A', 'B', 'C']
-});
+assert.deepEqual(memberships.fenceBudgets, ['memory', 'mongo']);
+assert.equal(memberships.rollback, true);
+assert.deepEqual(memberships.bindingChecks, [
+  { boundSet: true, recording: true },
+  { boundSet: true, recording: false },
+  { boundSet: false, recording: true },
+  { boundSet: false, recording: false }
+]);
+assert.equal(memberships.cutover, true);
+
 assert.equal(initialization.mongo, mongo);
-assert.equal(initialization.memoryAndMongoInitialization, 'passed');
-assert.deepEqual(initialization.seed, { name: 'native-seeded-attach', index: 'sourceRange', providerReads: 1, covered: 2, total: 37, receipts: [1, 2] });
-assert.deepEqual(initialization.retry, { name: 'seed-retry', providerReads: 2, rolledBack: true, replayDidNotReseed: true, covered: 2 });
-const bindings = ['two-joined-definition-bindings', 'mixed-definition-bindings'];
-assert.deepEqual(
-  initialization.bindings,
-  bindings.map((name) => ({
-    name,
-    prefixDeduplicated: true,
-    covered: 1,
-    nativeDelta: true,
-    portsReadyBeforeAdmission: true
-  }))
-);
+assert.deepEqual(initialization.seedStorage, ['history', 'ownership', 'metadata', 'envelopes']);
+assert.equal(initialization.committedAfterRollback, 0);
 
 const scenarios = [
   'writer-range',
@@ -109,10 +92,12 @@ const scenarios = [
   'retained-gap',
   'missing-B',
   'B3-joined-manual-seed',
-  'set-gap-attach',
-  'native-seeded-attach',
-  'seed-retry',
-  ...bindings
+  'membership-fence-budgets',
+  'membership-rollback',
+  'joined-binding-admission',
+  'membership-cutover',
+  'seed-storage-boundaries',
+  'seed-storage-rollback'
 ];
 await writeFile(
   required('REDEMEINE_EVIDENCE_PATH'),
