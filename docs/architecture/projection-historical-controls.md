@@ -98,7 +98,8 @@ The builds differ; this is a mixed graph, not an isolated all-base measurement.
 
 **[Source progress](projection-p1-qualification.md)** · root command only in the
 isolated `3f010ef3812f333785ed7d06cf7222074e0b94d5` checkout above. Both aliases
-are retired at current HEAD. Never substitute a Mongo-only run or splice rows:
+are retired at current HEAD. The synthetic CAS tests, admission setup and own-record
+benchmark helpers also belong only to that snapshot. Never substitute a Mongo-only run or splice rows:
 
 ```bash
 pnpm run bench:projection-source-progress -- --events-per-commit 1,10,100 --inline-source-counts 1000,1001 --own-record-source-cardinalities 10000,100000 --samples 30 --seed-batch-size 1000

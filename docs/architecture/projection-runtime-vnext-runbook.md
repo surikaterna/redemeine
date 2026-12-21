@@ -4,7 +4,7 @@ For hosted Rabbit/Mongo, follow the [single-owner ADR](projection-runtime-simpli
 
 Related references:
 
-- [Joined projection manual cutover (redemeine-zz6h)](/docs/architecture/joined-projection-cutover)
+- [Retired joined projection cutover (redemeine-zz6h)](/docs/architecture/joined-projection-cutover)
 
 - [Projection Runtime v3 Contracts and Invariants](/docs/architecture/projection-runtime-v3-contracts-and-invariants)
 - [Projection Runtime v3 Crash/Chaos Safety Matrix](/docs/architecture/projection-runtime-v3-crash-chaos-safety-matrix)

@@ -38,7 +38,7 @@ Bind `createMongoJoinedSourceCommitStore({ scope, ...resources })` to one projec
 
 Keep `initialize`, Mongo handles and credentials in the host. The standalone port does not provide generic load/save/delete, batch writes, checkpoint access, or a link writer. The old Mongo constructor rejects joined configuration even in JavaScript. This is a namespace ownership boundary, not protection against someone with the raw Mongo credentials; never point a legacy writer or operator tool at these live resources.
 
-Pre-create the native set document and membership collections with simple (binary) collation. The transport checks their options before admission and on startup against an existing approval; the worker needs permission to inspect those collection options. Keep the approved collections in place. This requirement does not change scalar cutover or collated approval lookups.
+Pre-create the native set document and membership collections with simple (binary) collation. Verify their options independently. The indexed transport no longer checks collection options or inventories. Explicit simple collation on snapshot reads is not an admission check.
 
 Provision `_redemeine_join_document_fences` in each database that hosts set-v1 view collections. Reserve it for the runtime with the default unique `_id` index, no TTL or additional validators/indexes, and allow workers to update and upsert into it. It holds one row per physical view namespace. View validators, indexes and raw change streams do not need to change. Mongo wrappers must expose the physical view `collection.namespace` and `mongoClient.db` at construction so workers derive the same row.
 
@@ -46,7 +46,7 @@ Before using the Mongo port, await the bootstrap's `initialize()` with the crede
 
 Witnessed set writes use `mode: 'atomic-all-joined-witnessed'`. Set snapshots carry the `read-bound-original-v2` capability and a unique opaque read ID. Forward the unchanged request **and the exact snapshot object** back to the same store instance, even on the fallback path. The joined port rejects nonwitnessed writes, missing/wrong-store/wrong-scope evidence and unregistered seed writes before I/O. An OCC retry starts from a new read. Unversioned view rows and revision-zero membership rows are not adopted. Direct and scalar turns still use `atomic-all` on a separate adapter.
 
-Run `pnpm run test:projection-real-stack` for real Mongo admission, membership fences, rollback and seed storage checks. This does not execute indexed handlers or repair gaps.
+Run `pnpm run test:projection-real-stack` for real Mongo range, membership fences, rollback and seed storage checks. This does not execute indexed handlers or repair gaps.
 
 ## Initialize a new membership
 

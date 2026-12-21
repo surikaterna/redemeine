@@ -18,36 +18,12 @@ export const joinedReceiptFileOps: JoinedReceiptFileOps = {
 
 // Keep the expected inventory independent of the cases the scenario runner actually completed.
 export function expectedJoinedCases(database: string): string[] {
-  const rejected = [
-    'missing approval',
-    'omitted scoped seed',
-    'unscoped ghost',
-    'missing scoped',
-    'wrong scoped type',
-    'unknown scoped',
-    'unknown unscoped',
-    'tombstoned link',
-    'malformed scoped',
-    'tombstone target',
-    'missing target',
-    'overflow',
-    'wrong physical link handle'
-  ];
-  return [
-    ...['A', 'B'].flatMap((projection) => [
-      `${projection}:new_link_progress_transport_collections_empty_before_seed`,
-      `${projection}:operator_insert_only_and_worker_approval_writes_denied_before_activation`,
-      ...rejected.map((reason) => `${database}.${projection}:${reason}:rejected_no_adoption_or_coverage`),
-      `${projection}:independent_clients_same_approval_one_adoption_conflicting_handle_rejected`,
-      `${projection}:post_B_joined_target_updated_by_worker_store`,
-      `${projection}:worker_approval_writes_denied_after_activation_unsubscribe_restart`,
-      `${projection}:changed_approval_digest_and_physical_handle_rejected_on_restart`
-    ]),
-    'multi:second_inventory_failure_snapshot_rolled_back_no_adoption_coverage_progress_or_approval_change',
-    'multi:independent_clients_same_inventory_single_adoption_conflicting_inventory_rejected',
-    'empty:unattested_inventory_rejected_no_adoption',
-    'empty:attested_code_domain_review_adopts_only_empty_new_links_without_progress_or_coverage'
-  ];
+  return ['A', 'B'].flatMap((projection) => [
+    `${database}.${projection}:new_link_progress_collections_empty_before_seed`,
+    `${database}.${projection}:operator_insert_only_worker_read_only_before_turn`,
+    `${database}.${projection}:joined_target_updated_by_worker_store`,
+    `${database}.${projection}:second_worker_read_only_after_turn_and_link_change`
+  ]);
 }
 
 function completeInventory(database: unknown, cases: unknown): boolean {
@@ -66,7 +42,7 @@ export async function finalizeJoinedReceipt(
   if (
     evidence.gitSha !== sha ||
     evidence.mongoUsersAndDatabaseCleaned !== true ||
-    evidence.scope !== 'mongo_joined_cutover' ||
+    evidence.scope !== 'mongo_joined_worker' ||
     !completeInventory(evidence.database, evidence.cases)
   ) {
     throw new Error('Incomplete focused evidence.');

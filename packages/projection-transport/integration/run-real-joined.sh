@@ -41,7 +41,7 @@ docker exec "$mongo" mongosh --port "$mongo_port" --quiet --eval \
 REDEMEINE_MONGO_URI="mongodb://zz6h-root:${root_password}@localhost:${mongo_port}/?authSource=admin&replicaSet=rs0" \
 REDEMEINE_GIT_SHA="$sha" \
 REDEMEINE_MONGO_DIGEST="$(docker image inspect mongo:8.0.14 --format '{{index .RepoDigests 0}}')" \
-  pnpm exec tsx integration/realJoinedCutover.ts | tee "$evidence"
+  pnpm exec tsx integration/realJoinedWorker.ts | tee "$evidence"
 docker rm -fv "$mongo" >/dev/null
 if docker inspect "$mongo" >/dev/null 2>&1; then
   printf 'Focused containers were not removed\n' >&2

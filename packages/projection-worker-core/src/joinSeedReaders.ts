@@ -35,10 +35,6 @@ export function bindJoinSeedReader<TSource extends { aggregateType: string }, TS
   return reader;
 }
 
-export function joinSeedDeployments(readers: readonly JoinSeedReader[]): readonly JoinSeedDeployment[] {
-  return readers.map((reader) => reader.deployment).sort((a, b) => (a.aggregateType < b.aggregateType ? -1 : a.aggregateType === b.aggregateType ? 0 : 1));
-}
-
 export function assertJoinSeedBindings<T>(
   definition: ProjectionCommitDefinitionInput<T>,
   readers: readonly JoinSeedReader[],
