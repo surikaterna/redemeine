@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {
   type ProjectionQueueRegistryManifest,
   createProjectionDispatchBindingProof,
-  matchesProjectionDispatchBinding
+  matchesProjectionDispatchBinding,
+  validateProjectionQueueRegistryManifest
 } from '@redemeine/projection-runtime-core';
 import { test } from '@jest/globals';
 
@@ -42,6 +43,28 @@ test('dispatch proof preserves scalar field order and isolates the original anch
   anchors[sourceA] = 3;
   assert.equal(proof.manifest.sourceStartAnchors[sourceA], 1);
   assert(!matchesProjectionDispatchBinding(createProjectionDispatchBindingProof(manifest), proof));
+});
+
+function assertDefinitionMismatch(original: ProjectionQueueRegistryManifest, definitions: ProjectionQueueRegistryManifest['definitions']) {
+  const bound = createProjectionDispatchBindingProof(original);
+  const changed = createProjectionDispatchBindingProof({ ...original, definitions });
+  assert.deepEqual(validateProjectionQueueRegistryManifest(changed.manifest), []);
+  assert(matchesProjectionDispatchBinding(createProjectionDispatchBindingProof(original), bound));
+  assert(!matchesProjectionDispatchBinding(changed, bound));
+}
+
+test('matching IDs and hashes cannot mask reversed sourceSelectors', () => {
+  const original = fixture();
+  const reversed = original.definitions.map((entry) => ({ ...entry, sourceSelectors: [...entry.sourceSelectors].reverse() }));
+  assertDefinitionMismatch(original, reversed);
+});
+
+test('matching IDs and hashes cannot mask a dropped final definition', () => {
+  const base = fixture();
+  const [first] = base.definitions;
+  assert(first);
+  const original = { ...base, definitions: [first, { ...first, projectionName: 'summaries' }] };
+  assertDefinitionMismatch(original, original.definitions.slice(0, -1));
 });
 
 test.each([true, false])('matching IDs cannot mask membership or recording policy differences (set: %s)', (set) => {
