@@ -1,5 +1,6 @@
-import { createProjection } from '@redemeine/projection';
 import {
+  captureProjectionSourceEvent,
+  sealProjectionCaptureRequest,
   replayProjectionChangeTransition,
   type ProjectionChangeTransition,
   type ProjectionJsonValue,
@@ -7,7 +8,6 @@ import {
   type ProjectionSourceCommitSnapshot,
   type ProjectionStoreCommitAtomicManyRequest
 } from '@redemeine/projection-runtime-core';
-import { reduceProjectionSourceCommit } from '../../projection-worker-core/src/projectionCommitReducer';
 
 type Line = { sku: string; quantity: number };
 export type Order = { lines: Line[]; shipping: { region: string; label?: string; zone?: string; priority?: boolean; 'tax.rate'?: number } };
@@ -109,57 +109,51 @@ export function orderSnapshotRequest(scenario: OrderCase) {
   };
 }
 
+const edits: Record<Edit, (draft: Order) => void> = {
+  Opened() {},
+  RemoveMiddle(draft) {
+    draft.lines.splice(1, 1);
+  },
+  InsertMiddle(draft) {
+    draft.lines.splice(1, 0, line('d'));
+  },
+  EditSecond(draft) {
+    draft.lines[1]!.quantity = 4;
+  },
+  ReplaceSecond(draft) {
+    draft.lines[1] = line('d');
+  },
+  RemoveLast(draft) {
+    draft.lines.pop();
+  },
+  Append(draft) {
+    draft.lines.push(line('d'));
+  },
+  Reverse(draft) {
+    draft.lines.reverse();
+  },
+  Ship(draft) {
+    draft.shipping.region = 'US';
+  },
+  UndoShip(draft) {
+    draft.shipping.region = 'EU';
+  },
+  Tax(draft) {
+    draft.shipping['tax.rate'] = 5;
+  },
+  AddZone(draft) {
+    draft.shipping.zone = '3';
+  },
+  RemoveLabel(draft) {
+    delete draft.shipping.label;
+  },
+  AddSiblings(draft) {
+    draft.shipping.zone = '3';
+    draft.shipping.priority = true;
+  }
+};
+
 export function orderTurn(scenario: OrderCase, sequence: 0 | 1, snapshot: ProjectionSourceCommitSnapshot<Order>, recording = true) {
-  const definition = createProjection(scenario.name, () => structuredClone(baselineOrder))
-    .from(
-      { aggregateType: 'Order', initialState: {}, pure: { eventProjectors: {} } },
-      {
-        Opened() {},
-        RemoveMiddle(draft) {
-          draft.lines.splice(1, 1);
-        },
-        InsertMiddle(draft) {
-          draft.lines.splice(1, 0, line('d'));
-        },
-        EditSecond(draft) {
-          draft.lines[1]!.quantity = 4;
-        },
-        ReplaceSecond(draft) {
-          draft.lines[1] = line('d');
-        },
-        RemoveLast(draft) {
-          draft.lines.pop();
-        },
-        Append(draft) {
-          draft.lines.push(line('d'));
-        },
-        Reverse(draft) {
-          draft.lines.reverse();
-        },
-        Ship(draft) {
-          draft.shipping.region = 'US';
-        },
-        UndoShip(draft) {
-          draft.shipping.region = 'EU';
-        },
-        Tax(draft) {
-          draft.shipping['tax.rate'] = 5;
-        },
-        AddZone(draft) {
-          draft.shipping.zone = '3';
-        },
-        RemoveLabel(draft) {
-          delete draft.shipping.label;
-        },
-        AddSiblings(draft) {
-          draft.shipping.zone = '3';
-          draft.shipping.priority = true;
-        }
-      }
-    )
-    .identity(() => scenario.name)
-    .deduplication({ strategy: 'own_record' })
-    .buildCommitDefinition();
   const types = sequence === 0 ? ['Opened'] : scenario.edits;
   const events = types.map((type, eventIndex) => ({
     type,
@@ -172,9 +166,25 @@ export function orderTurn(scenario: OrderCase, sequence: 0 | 1, snapshot: Projec
     timestamp: '2026-09-22T00:00:00.000Z'
   })) as unknown as ProjectionSourceCommit['events'];
   const source = { streamId: orderSourceId, commitSequence: sequence, events, commitId: `00000000-0000-4000-8000-${String(sequence + 10).padStart(12, '0')}` };
-  const reduction = reduceProjectionSourceCommit(definition, 'g1', source, snapshot, undefined, recording ? 'orders_view' : undefined);
-  if (reduction.status !== 'planned') throw new Error(`Expected a plan: ${JSON.stringify(reduction)}`);
-  return reduction.request;
+  const targetDocumentId = scenario.name;
+  let state = snapshot.targets[0]?.state ?? structuredClone(baselineOrder);
+  const transitions = events.map((event) => {
+    const result = captureProjectionSourceEvent(state, event, edits[event.type as Edit], sequence === 0, { snapshot, targetId: targetDocumentId });
+    if (!result.transition) throw new Error('Missing order edit');
+    state = result.state;
+    return result.transition;
+  });
+  return sealProjectionCaptureRequest<Order>({
+    version: 1,
+    mode: 'atomic-all',
+    projectionName: scenario.name,
+    projectionGeneration: 'g1',
+    commit: source,
+    stagedLinks: [],
+    finalDocuments: [{ targetDocumentId, expectedRevision: sequence || null, finalDocument: state, statePatch: { kind: 'ordered', transitions } }],
+    progress: { strategy: 'own_record', source: { sourceId: orderSourceId, expectedSequence: sequence ? 0 : null, finalSequence: sequence } },
+    ...(recording ? { additionalWrites: [{ kind: 'projection_changes', collection: 'orders_view', targets: [{ targetDocumentId, transitions }] }] } : {})
+  });
 }
 
 export function replayOrderEdits(transitions: readonly ProjectionChangeTransition[]): ProjectionJsonValue[] {
