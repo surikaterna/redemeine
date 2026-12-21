@@ -2,7 +2,7 @@ import { afterEach, expect, test } from '@jest/globals';
 import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { finalizeJoinedReceipt, joinedReceiptFileOps } from '../integration/joinedReceiptFinalizer';
+import { expectedJoinedCases, finalizeJoinedReceipt, joinedReceiptFileOps } from '../integration/joinedReceiptFinalizer';
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -22,8 +22,26 @@ const validEvidence = {
   gitSha: 'test-sha',
   mongoUsersAndDatabaseCleaned: true,
   scope: 'mongo_joined_cutover',
-  cases: Array.from({ length: 20 }, (_, index) => `scenario-${index}`)
+  database: 'zz6h_123',
+  cases: expectedJoinedCases('zz6h_123').reverse()
 };
+
+test('requires every named adoption, rollback and concurrency case exactly once in the same database', async () => {
+  const { cases } = validEvidence;
+  expect(new Set(cases).size).toBe(42);
+  for (const invalid of [
+    Array(20).fill(cases[0]),
+    cases.slice(1),
+    [...cases, 'extra'],
+    [cases[1], ...cases.slice(1)],
+    ['substitute', ...cases.slice(1)],
+    expectedJoinedCases('zz6h_456')
+  ]) {
+    const { input, output } = await paths({ ...validEvidence, cases: invalid });
+    await expect(finalizeJoinedReceipt(input, output, 'test-sha')).rejects.toThrow('Incomplete focused evidence');
+    await expect(access(output)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+});
 
 test('creates an exclusive immutable 0444 receipt only after complete evidence', async () => {
   const { input, output } = await paths(validEvidence);

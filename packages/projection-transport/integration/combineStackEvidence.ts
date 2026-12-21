@@ -47,7 +47,13 @@ assert.deepEqual(
 assert.equal(indexed.reducedRegistryRejected, true);
 assert.deepEqual(indexed.joined, { covered: 7, recoveredGap: 4, coverageReconciled: true, approvalChangeRejected: true });
 assert.deepEqual(indexed.direct, { covered: 2 });
-assert.deepEqual(accepted.boundaries, { empty: -1, zero: 0, noneCount: 4, restartedThrough: 3 });
+assert.deepEqual(accepted.boundaries, {
+  empty: -1,
+  zero: 0,
+  noneCount: 4,
+  restartedThrough: 3,
+  mixed: { inlineCount: 5, noTargetSequence: 3, links: 2, observedHighWatermark: 3 }
+});
 assert.deepEqual(accepted.history, { birthRejected: true, gapStatus: 'incomplete', missingB: true });
 assert.deepEqual(accepted.joined, {
   name: 'B3-joined-manual-seed',

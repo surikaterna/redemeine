@@ -10,17 +10,7 @@ import { createProjectionCommitCoordinator } from '@redemeine/projection-worker-
 import type { State } from './joinMembershipFixture';
 import { joinBindingConfiguration, seedJoinBinding } from './realJoinBinding';
 
-export async function runJoinGap(db: Db, client: MongoClient) {
-  const source = randomUUID();
-  const queue = `${db.databaseName}.set`;
-  const config = joinBindingConfiguration(true, true, source, queue, true);
-  const setup = await seedJoinBinding(db, client, true, config.manifest, source, true);
-  const {
-    indexed: { reader },
-    docs,
-    links,
-    sourceOrder
-  } = setup;
+function gapStore(db: Db, client: MongoClient) {
   const changeCollection = db.collection<MongoProjectionChangesRecord>('changes');
   const dedupeCollection = db.collection<ProjectionDedupeRecord>('progress');
   const { store, initialize } = createMongoJoinedSourceCommitStore<State>({
@@ -32,6 +22,17 @@ export async function runJoinGap(db: Db, client: MongoClient) {
     changeCollection,
     mongoClient: client
   });
+  return { store, initialize, changeCollection, dedupeCollection };
+}
+
+export async function runJoinGap(db: Db, client: MongoClient) {
+  const source = randomUUID();
+  const queue = `${db.databaseName}.set`;
+  const config = joinBindingConfiguration(true, true, source, queue, true);
+  const setup = await seedJoinBinding(db, client, true, config.manifest, source, true);
+  const { docs, links, sourceOrder } = setup;
+  const { reader } = setup.indexed;
+  const { store, initialize, changeCollection, dedupeCollection } = gapStore(db, client);
   const coordinator = createProjectionCommitCoordinator({
     ...config,
     queueBindingId: queue,

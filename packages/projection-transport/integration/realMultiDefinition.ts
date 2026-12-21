@@ -54,7 +54,7 @@ async function mongoStore(db: Db, mongoClient: MongoClient, scope: typeof firstS
 async function setup(db: Db, client: MongoClient, mixed: boolean) {
   const queue = `${db.databaseName}.multi`;
   const fixture = multiDefinitionFixture(queue, mixed);
-  const { definitions, manifest, sourceId, strategyScope } = fixture;
+  const { definitions, manifest } = fixture;
   const stores = [await mongoStore(db, client, firstScope, !mixed), await mongoStore(db, client, secondScope, true)] as const;
   const joinedInventories = stores.flatMap(({ inventory }) => (inventory ? [inventory] : []));
   const collection = db.collection<ProjectionTransportDocument>('transport');
@@ -79,13 +79,35 @@ async function setup(db: Db, client: MongoClient, mixed: boolean) {
     maxCommits: 4,
     maxBytes: 100_000
   });
-  const { manifestId, registryGeneration } = manifest;
   await source.createIndex({ streamId: 1, commitSequence: 1 }, { name: 'sourceRange', unique: true });
+  await installBaseline(transport, fixture);
+  const approval = {
+    _id: `joined_approval:${queue}`,
+    kind: 'joined_approval' as const,
+    queueBindingId: queue,
+    manifestId: manifest.manifestId,
+    registryGeneration: manifest.registryGeneration,
+    approvalNamespace: approvals.namespace,
+    transportNamespace: collection.namespace,
+    approvedBy: 'test',
+    approvedAt: new Date().toISOString(),
+    inventories: joinedInventories.map(nativeJoinedInventory)
+  };
+  await approvals.insertOne({ ...approval, digest: approvalDigest(approval) });
+  return { fixture, stores, transport, reader, source, queue, runtime };
+}
+
+async function installBaseline(transport: MongoProjectionTransportStore, fixture: ReturnType<typeof multiDefinitionFixture>) {
+  const {
+    manifest: { manifestId, registryGeneration, queueId },
+    sourceId,
+    strategyScope
+  } = fixture;
   const timestamp = new Date().toISOString();
   await transport.installAcceptedBaseline({
     version: 2,
     kind: 'existing',
-    queueBindingId: queue,
+    queueBindingId: queueId,
     manifestId,
     registryGeneration,
     sourceId,
@@ -99,20 +121,6 @@ async function setup(db: Db, client: MongoClient, mixed: boolean) {
     queueTailReadinessReference: 'empty native fixture',
     strategyScope
   });
-  const approval = {
-    _id: `joined_approval:${queue}`,
-    kind: 'joined_approval' as const,
-    queueBindingId: queue,
-    manifestId,
-    registryGeneration,
-    approvalNamespace: approvals.namespace,
-    transportNamespace: collection.namespace,
-    approvedBy: 'test',
-    approvedAt: timestamp,
-    inventories: joinedInventories.map(nativeJoinedInventory)
-  };
-  await approvals.insertOne({ ...approval, digest: approvalDigest(approval) });
-  return { fixture, stores, transport, reader, source, queue, runtime };
 }
 
 async function persist(f: Awaited<ReturnType<typeof setup>>, sequence: number) {

@@ -99,6 +99,12 @@ function assertSeedApplied(applied: Awaited<ReturnType<typeof durableSeedState>>
   assert.deepEqual(receipt.targets.find(({ targetDocumentId }) => targetDocumentId === 'C')?.transitions[0]?.joinSeeds, [proof]);
 }
 
+function decodeSeedCommit(wire: TapewormProjectionCommit) {
+  const decoded = decodeTapewormProjectionCommit(wire, wire.id);
+  assert(decoded.status === 'valid');
+  return decoded.commit;
+}
+
 export async function runSeedAttach(db: Db, client: MongoClient, retry: boolean) {
   const source = randomUUID();
   const queue = `${db.databaseName}.initialize`;
@@ -121,11 +127,7 @@ export async function runSeedAttach(db: Db, client: MongoClient, retry: boolean)
   await initialize();
   await sourceOrder.initialize();
   await collection.insertMany(tail, { writeConcern: { w: 'majority' } });
-  const process = (wire: TapewormProjectionCommit) => {
-    const decoded = decodeTapewormProjectionCommit(wire, wire.id);
-    assert(decoded.status === 'valid');
-    return coordinator.process(decoded.commit);
-  };
+  const process = (wire: TapewormProjectionCommit) => coordinator.process(decodeSeedCommit(wire));
   if (retry) {
     assert.equal((await process(tail[0]!)).status, 'completed');
     const before = await durableSeedState(bound, db, source);

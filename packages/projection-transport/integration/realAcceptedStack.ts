@@ -65,6 +65,27 @@ function createRuntime(ctx: StackContext, name: string, b: number) {
   return { queue, transport, coordinator, baseline: record(queue, manifest, b) };
 }
 
+async function assertMixedState(ctx: StackContext, coverage: number, expectedN: number) {
+  const docs = ctx.db.collection<{ _id: string; state: StackState }>('empty_documents');
+  strict.equal((await docs.findOne({ _id: 'P:one' }))?.state.count, coverage + 2);
+  const inlineCount = (await docs.findOne({ _id: 'Q:one' }))?.state.count;
+  strict.equal(inlineCount, coverage + 2);
+  strict.equal((await docs.findOne({ _id: 'N:one' }))?.state.count, expectedN);
+  const progress = await ctx.db.collection('empty_dedupe').findOne({ projectionName: 'O-own-no-target', sourceId: SOURCE_ID });
+  const noTargetSequence = progress?.commitSequence;
+  strict.equal(noTargetSequence, coverage);
+  const links = await ctx.db.collection('empty_links').countDocuments();
+  strict.equal(links, 2);
+  const transport = ctx.db.collection<ProjectionTransportDocument>('empty_transport');
+  const cursor = await transport.findOne({ kind: 'coverage', sourceId: SOURCE_ID });
+  strict(cursor?.kind === 'coverage');
+  strict.equal(cursor.sequence, coverage);
+  const probe = await transport.findOne({ _id: `probe:${ctx.db.databaseName}.empty:${SOURCE_ID}` });
+  strict(probe?.kind === 'source_probe');
+  strict.equal(probe.observedHighWatermark, coverage);
+  return { inlineCount, noTargetSequence, links, observedHighWatermark: probe.observedHighWatermark };
+}
+
 async function checkBoundaries(ctx: StackContext) {
   const empty = createRuntime(ctx, 'empty', -1);
   await empty.transport.installAcceptedBaseline(empty.baseline);
@@ -73,8 +94,7 @@ async function checkBoundaries(ctx: StackContext) {
   const first = tapewormCommit(0, [1, 1]);
   await ctx.partition.append([first]);
   strict.equal((await empty.coordinator.process(toProjectionCommit(first))).status, 'completed');
-  const docs = ctx.db.collection<{ _id: string; state: StackState }>('empty_documents');
-  strict.equal((await docs.findOne({ _id: 'P:one' }))?.state.count, 2);
+  await assertMixedState(ctx, 0, 2);
   const zero = createRuntime(ctx, 'from_zero', 0);
   await zero.transport.installAcceptedBaseline(zero.baseline);
   strict.equal(await ctx.reader.probeSource(SOURCE_ID, 0), 0);
@@ -87,8 +107,7 @@ async function checkBoundaries(ctx: StackContext) {
   }
   const zeroDocs = ctx.db.collection<{ _id: string; state: StackState }>('from_zero_documents');
   strict.equal((await zeroDocs.findOne({ _id: 'P:one' }))?.state.count, 1);
-  strict.equal((await docs.findOne({ _id: 'N:one' }))?.state.count, 4);
-  strict.equal((await docs.findOne({ _id: 'P:one' }))?.state.count, 3);
+  await assertMixedState(ctx, 1, 4);
   const last = tapewormCommit(3, [1]);
   await ctx.partition.append([tapewormCommit(2, [1]), last]);
   const nonzero = createRuntime(ctx, 'nonzero', 1);
@@ -99,7 +118,8 @@ async function checkBoundaries(ctx: StackContext) {
     strict.deepEqual(result.processedSequences, [2, 3]);
     strict.equal(await runtime.transport.loadCoveredThrough(runtime.queue, SOURCE_ID), 3);
   }
-  return { empty: -1, zero: 0, noneCount: 4, restartedThrough: 3 };
+  const mixed = await assertMixedState(ctx, 3, 6);
+  return { empty: -1, zero: 0, noneCount: 4, restartedThrough: 3, mixed };
 }
 
 async function rejectBadHistory(ctx: StackContext) {

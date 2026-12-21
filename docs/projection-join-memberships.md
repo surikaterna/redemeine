@@ -68,7 +68,7 @@ Transport does not route store operations. For multiple definitions on a queue t
 
 One definition may commit before another requires a retry. The coordinator advances queue coverage only after all definitions finish. On retry, reliably deduplicated definitions do not repeat already committed writes or seed reads; `none` still permits duplicate effects. The accepted source boundary **B** anchors standalone coverage. To build from the full source, use **B = -1** with retained complete commits starting at sequence 0; a later cutoff does not import history or view state.
 
-The former broker path for verified pre-B `none` redispatch is retired. Standalone coverage is not a hosted delivery checkpoint.
+The former broker path for verified pre-B `none` redispatch is retired. Manually calling the standalone coordinator's `process()` with a commit at or before **B** can still apply `none` effects without comparing the input to retained history. Standalone coverage is not a hosted delivery checkpoint.
 
 At dispatch the worker presents its immutable manifest in a versioned proof, and the source-order adapter compares its contents with the authoritative queue binding before creating a coverage row. The worker also verifies the returned proof before reducing any event. A missing proof is not interpreted as legacy scalar mode. Custom source-order adapters must implement both sides of this handshake; a caller-provided manifest ID alone does not establish a match.
 

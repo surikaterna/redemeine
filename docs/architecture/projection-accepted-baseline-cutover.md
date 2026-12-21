@@ -38,7 +38,10 @@ predecessor only after definitions complete. Neither probes nor coverage drive a
 
 There is no startup/reconnect catch-up, source polling, Rabbit registry/B/coverage admission or
 pre-ACK coverage gate. Optional indexed payload equality, verified pre-B `none` redispatch and
-durable delayed-retry confirmation were removed with the worker. Target-local hosted replay
+durable delayed-retry confirmation were removed with the worker. This does **not** suppress
+manual effects: the standalone coordinator's `process()` can still dispatch a `none` input
+at or before B without comparing it to the historical commit. Do not treat readiness probes
+as payload verification. Target-local hosted replay
 cannot repair an overtaken gap. Do not lower progress; follow the
 [operator recovery procedure](greenfield-projection-service.md#owner-lifecycle-and-proof).
 
