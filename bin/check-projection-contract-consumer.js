@@ -130,6 +130,11 @@ const retiredRuntimeTypes = [
 const retiredAdapterTypes = {
   '@redemeine/projection-transport': [
     'ProjectionRabbitWorkerOptions',
+    'ProjectionRabbitWorker',
+    'ProjectionRabbitChannel',
+    'ProjectionRabbitRetryReceipt',
+    'SourceTailPoller',
+    'SourceTailPollerOptions',
     'ProjectionDeploymentDefinition',
     'AcceptedBaselineReadiness',
     'ProjectionTransportBaselineDocument',

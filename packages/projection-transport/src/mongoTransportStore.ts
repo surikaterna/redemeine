@@ -24,7 +24,6 @@ import type { TapewormMongoRangeReader } from './tapewormMongoRangeReader';
 import type { JoinedApproval, JoinedInventory } from './joinedCutover';
 import { verifyJoinedAdoption } from './joinedAdoption';
 import { verifyJoinedSetResourceCollations } from './joinedSetResources';
-import { trustsRabbitCommit } from './trustedRabbitDispatch';
 
 export interface ProjectionTransportBindingDocument extends Document {
   _id: string;
@@ -194,14 +193,6 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     await this.recordSourceProbe(record, highWatermark, 'not_checked');
   }
 
-  async probeRegisteredSource(queueId: string, sourceId: string,
-    queueTopology: ProjectionTransportProbeDocument['queueTopology']): Promise<{ record: AcceptedBaseline; highWatermark: number }> {
-    await this.initialize();
-    const record = await this.readAcceptedBaseline(queueId, sourceId);
-    if (!record) throw new Error('Missing baseline or indexed source reader.');
-    return { record, highWatermark: await this.probeBaseline(record, queueTopology) };
-  }
-
   private async probeBaseline(record: AcceptedBaseline, queueTopology: ProjectionTransportProbeDocument['queueTopology']): Promise<number> {
     const reader = this.options.cutoverReadiness?.reader;
     if (!reader) throw new Error('Missing baseline or indexed source reader.');
@@ -252,9 +243,7 @@ export class MongoProjectionTransportStore implements ProjectionSourceOrderPort,
     const baseline = await this.readAcceptedBaseline(queueBindingId, commit.streamId);
     if (!baseline) throw new Error('Missing accepted-baseline cutover or source birth record.');
     await this.verifyAdoption();
-    if (!trustsRabbitCommit(this, queueBindingId, commit, baseline.lastAcceptedSequence)) {
-      await this.probeBaseline(baseline, 'not_checked');
-    }
+    await this.probeBaseline(baseline, 'not_checked');
     const coverage = await this.admitCoverage(baseline);
     return { dispatch: true, coverage, startAnchor: baseline.startAnchor, strategyScope: baseline.strategyScope, boundDispatchProof };
   }
