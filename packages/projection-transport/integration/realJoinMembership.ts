@@ -9,7 +9,6 @@ import {
   type ProjectionDocumentRecord,
   type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
-import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
 import { joinedFixtureScope, orderId, path, type State, snapshot, turn } from './joinMembershipFixture';
 import { applyFixtureTurn } from './witnessFixtureTurn';
 import { runJoinMembershipCutover } from './realJoinMembershipCutover';
@@ -122,7 +121,6 @@ async function main() {
     await runJoinMembershipCutover(db(), client);
     for (const collated of ['views', 'memberships', 'neither'] as const) await runSetCollationCutover(db(), client, commands, collated);
     for (const prepared of [false, true]) {
-      await runFenceWriteBudget(createInMemoryJoinedSourceCommitStore<State>(joinedFixtureScope).store, prepared);
       await runFenceWriteBudget(mongoResources(db(), client).bootstrap.store, prepared, commands);
     }
     await runLargeCutoverIdentity(db(), client);
@@ -133,7 +131,7 @@ async function main() {
     }
     await runJoinInvalidRows(db(), client);
     if (evidence) mongoVersion = (await client.db('admin').command({ buildInfo: 1 })).version;
-    console.log('Join membership scenarios passed in memory and on replica-set MongoDB.');
+    console.log('Join membership scenarios passed on replica-set MongoDB.');
   } finally {
     for (const database of dbs) assert(await database.dropDatabase());
     const remaining = await client.db('admin').admin().listDatabases();
@@ -149,7 +147,7 @@ async function main() {
         gitSha: process.env.REDEMEINE_GIT_SHA,
         logicalCleanupVerified: true,
         mongo: mongoVersion,
-        fenceBudgets: ['memory', 'mongo'],
+        fenceBudgets: ['mongo'],
         rollback: true,
         bindingChecks,
         cutover: true

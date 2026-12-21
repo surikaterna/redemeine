@@ -68,27 +68,27 @@ async function assertRejectedEnvelope(
   original: ProjectionSourceCommitSnapshot<State>,
   label: string,
   baseline: Awaited<ReturnType<typeof read>>,
-  client?: MongoClient
+  client: MongoClient
 ) {
   let commands = 0;
   const command = () => {
     commands++;
   };
-  client?.on('commandStarted', command);
+  client.on('commandStarted', command);
   try {
     const result = await store.commitProjectionSourceCommit(invalid, original);
     assert.equal(result.status, 'rejected', `${label}: ${JSON.stringify(result)}`);
     assert.equal(result.category, 'terminal', label);
     assert.equal(result.retryable, false, label);
   } finally {
-    client?.off('commandStarted', command);
+    client.off('commandStarted', command);
   }
   assert.equal(commands, 0, label);
   await assertNoReceipt(backend, invalid.commit);
   assert.deepEqual(await read(backend, invalid.commit.streamId, 'a'), baseline, label);
 }
 
-export async function writeEnvelopeRouting(backend: Backend, mode: 'ordinary' | 'versioned' | 'proxy' | 'proxy-ordinary-fields', client?: MongoClient) {
+export async function writeEnvelopeRouting(backend: Backend, mode: 'ordinary' | 'versioned' | 'proxy' | 'proxy-ordinary-fields', client: MongoClient) {
   const source = randomUUID();
   const proof = evidence(orderId, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 });
   const seeded = historyRequest(source, proof);
@@ -158,7 +158,7 @@ export async function writeEnvelopeRouting(backend: Backend, mode: 'ordinary' | 
       mode,
       rejected: cases.length + 1,
       getterReads,
-      rejectedMongoCommands: client ? 0 : undefined,
+      rejectedMongoCommands: 0,
       committed: result.status
     })
   );

@@ -1,17 +1,6 @@
-import type {
-  CommitProjectionSourceCommitRequest,
-  ProjectionSourceCommitProgress,
-  ProjectionSourceEvent,
-  ProjectionUuidBase64Url22
-} from '@redemeine/projection-runtime-core';
-import { projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
+import type { CommitProjectionSourceCommitRequest, ProjectionSourceCommitProgress, ProjectionSourceEvent } from '@redemeine/projection-runtime-core';
 
-export const sourceUuid = (value: number): string => `00000000-0000-4000-8000-${value.toString(16).padStart(12, '0')}`;
-
-export const inlineProgress = (count: number): Readonly<Record<ProjectionUuidBase64Url22, number>> => {
-  const entries = Array.from({ length: count }, (_, index) => [projectionUuidToBase64Url22(sourceUuid(index + 1)), 0] as const);
-  return Object.fromEntries(entries) as Readonly<Record<ProjectionUuidBase64Url22, number>>;
-};
+const sourceUuid = (value: number): string => `00000000-0000-4000-8000-${value.toString(16).padStart(12, '0')}`;
 
 const event = (index: number, count: number, sequence: number): ProjectionSourceEvent => ({
   eventId: sourceUuid(500_000 + sequence * 100 + index),

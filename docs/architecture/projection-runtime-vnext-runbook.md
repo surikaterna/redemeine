@@ -204,8 +204,8 @@ Run these focused suites to validate cross-package integration behavior before f
 |---|---|---|
 | Indexed reverse routing | `pnpm exec jest --runInBand commitCoordinator.test.ts` | Raw reverse events reach saved members |
 | Lane ordering | `pnpm --dir packages/projection-worker-core run test` | Overlapping target lanes serialize while independent lanes can proceed |
-| Watermark semantics | `pnpm --dir packages/projection-runtime-store-inmemory run test` and `pnpm --dir packages/projection-runtime-store-mongodb run test` | Conformance tests pass for `commitAtomicMany`, `highestWatermark`, `byLaneWatermark`, and rejection semantics |
-| Cross-package integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` and `pnpm run test:projection-mongo-real` | Authored fanout, replay and ordered commits in memory and on live MongoDB; separate store watermark checks |
+| Watermark semantics | `pnpm --dir packages/projection-runtime-store-mongodb run test` | Mongo conformance tests for `commitAtomicMany`, `highestWatermark`, `byLaneWatermark`, rejection and rollback |
+| Cross-package integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` and `pnpm run test:projection-mongo-real` | Three matrix cases with the replica set: unified authored fanout, replay and ordered commits in memory and on live MongoDB; separate Mongo fixture watermark and rejection checks |
 | Hosted replay and restart | `pnpm exec jest --runInBand greenfieldRestart` and `pnpm run test:projection-greenfield` | In-memory retry and replay across coordinator restarts; separate Rabbit/Mongo delivery and recovery checks. Progress is target-local, not a polling cutover checkpoint. |
 
 ## Release gate checklist (commands + evidence)

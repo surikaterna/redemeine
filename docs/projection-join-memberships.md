@@ -34,9 +34,9 @@ For a missing candidate-only target, the handler and `afterEach` run against `in
 
 The following details apply only to standalone source-commit store ports, not hosted startup or dispatch. See [accepted baseline limitations](./architecture/projection-accepted-baseline-cutover.md).
 
-Bind `createMongoJoinedSourceCommitStore({ scope, ...resources })` or `createInMemoryJoinedSourceCommitStore(scope)` to one projection name and generation. Include `joinSeedVersion: 1` in `scope` for registered typed initializers. Both return a `store` implementing `JoinedSourceCommitStorePort` for standalone snapshots and witnessed writes. Neither is a Greenfield coordinator input. For hosted Mongo execution use `MongoGreenfieldProjectionStore`.
+Bind `createMongoJoinedSourceCommitStore({ scope, ...resources })` to one projection name and generation. Include `joinSeedVersion: 1` in `scope` for registered typed initializers. The returned `store` implements `JoinedSourceCommitStorePort` for standalone snapshots and witnessed writes. It is not a Greenfield coordinator input. For hosted Mongo execution use `MongoGreenfieldProjectionStore`.
 
-Keep `initialize`, Mongo handles and credentials in the host. Neither standalone port provides generic load/save/delete, batch writes, checkpoint access, or a link writer. The old Mongo constructor rejects joined configuration even in JavaScript. This is a namespace ownership boundary, not protection against someone with the raw Mongo credentials; never point a legacy writer or operator tool at these live resources.
+Keep `initialize`, Mongo handles and credentials in the host. The standalone port does not provide generic load/save/delete, batch writes, checkpoint access, or a link writer. The old Mongo constructor rejects joined configuration even in JavaScript. This is a namespace ownership boundary, not protection against someone with the raw Mongo credentials; never point a legacy writer or operator tool at these live resources.
 
 Pre-create the native set document and membership collections with simple (binary) collation. The transport checks their options before admission and on startup against an existing approval; the worker needs permission to inspect those collection options. Keep the approved collections in place. This requirement does not change scalar cutover or collated approval lookups.
 
@@ -223,5 +223,5 @@ omit provenance); they must not read that generation. No rewrite, mixed-reader
 rollout guarantee, or downgrade after the first interned write is provided.
 
 Run `pnpm --dir packages/projection-transport run test:join-initialization`
-for in-memory seed history and metadata checks. With `REDEMEINE_MONGO_URI`
-the suite also exercises receipt decoding and transactional rollback on Mongo.
+with `REDEMEINE_MONGO_URI` pointing to a disposable replica set for seed history,
+metadata, receipt decoding and transactional rollback checks.

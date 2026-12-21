@@ -9,7 +9,6 @@ import {
   type ProjectionJoinMembershipRecord
 } from '@redemeine/projection-runtime-store-mongodb';
 import { MongoClient, type Db } from 'mongodb';
-import { createInMemoryJoinedSourceCommitStore } from '../../projection-runtime-store-inmemory/src';
 import { orderId } from './joinMembershipFixture';
 import { evidence, generation, read, type Backend, type State } from './joinSeedFixture';
 import { applyFixtureTurn } from './witnessFixtureTurn';
@@ -17,11 +16,6 @@ import { inheritedSeedHistoryField, historyRequest, seedHistoryBoundary, seedHis
 import { writeEnvelopeRouting } from './joinSeedWriteEnvelopes';
 
 const seedScope = { projectionName: 'boards', projectionGeneration: generation, joinSeedVersion: 1 } as const;
-
-function memory<TState = State>(): Backend<TState> {
-  const { store, readChanges } = createInMemoryJoinedSourceCommitStore<TState>(seedScope);
-  return { store: () => store, history: async () => readChanges() };
-}
 
 function mongo<TState = State>(db: Db, client: MongoClient): Backend<TState> {
   const changes = db.collection<MongoProjectionChangesRecord>('changes');
@@ -44,7 +38,7 @@ function mongo<TState = State>(db: Db, client: MongoClient): Backend<TState> {
   };
 }
 
-async function allCases(backend: () => Backend, client?: MongoClient) {
+async function allCases(backend: () => Backend, client: MongoClient) {
   await seedHistoryBoundary(backend());
   await seedHistoryOwnership(backend());
   for (const versioned of [false, true]) await inheritedSeedHistoryField(backend(), versioned);
@@ -77,10 +71,8 @@ async function rollback(db: Db, client: MongoClient) {
 }
 
 async function main() {
-  await allCases(memory);
-  console.log('Join seed storage: in-memory scenarios passed.');
   const uri = process.env.REDEMEINE_MONGO_URI;
-  if (!uri) return;
+  if (!uri) throw new Error('REDEMEINE_MONGO_URI required (replica set).');
   const client = new MongoClient(uri, { monitorCommands: true });
   const databases: Db[] = [];
   let mongoVersion: string | undefined;

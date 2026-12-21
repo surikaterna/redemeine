@@ -20,13 +20,13 @@ export interface MemorySummary {
 }
 
 export interface BenchmarkResult {
-  adapter: 'in_memory' | 'mongodb';
+  adapter: 'mongodb';
   scenario: string;
   parameters: Record<string, number | string>;
   latency: LatencySummary;
   memory: MemorySummary;
   bsonBytes: number;
-  databaseOperations: OperationCounts | 'not_applicable';
+  databaseOperations: OperationCounts;
   /** Requests actually submitted to the measured adapter. */
   logicalOperations: number;
   fenceOperations: number;
@@ -34,12 +34,4 @@ export interface BenchmarkResult {
   coverageOperations: number;
   warnings: number;
   setup?: Record<string, number | string>;
-}
-
-export interface BenchmarkParameters {
-  eventsPerCommit: number[];
-  inlineSourceCounts: number[];
-  ownRecordSourceCardinalities: number[];
-  samples: number;
-  seedBatchSize: number;
 }

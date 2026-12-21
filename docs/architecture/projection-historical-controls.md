@@ -51,8 +51,11 @@ For other pins change the Node and lock checks **before** install. Lock SHA-256 
 | P1 and synthetic CAS introduction | `74ee8d83b1011de86785ca90d9756e624ce88e3aa740851354b0a218e589b601` |
 
 Reject external symlinks or resolutions: from transport, realpath each dependency
-and `tsx` via ESM `import.meta.resolve`; projection entries must be this clone's
-`dist` files. Check both explicit runtime roots for cross-tree controls. Offline
+and `tsx` via plain Node ESM `import.meta.resolve`; projection entries must be this clone's
+`dist` files. Repeat under `node --import tsx`: transport's TypeScript aliases
+resolve runtime core, Mongo and worker to this clone's `src/index.ts`; the
+benchmark imports memory directly from the sibling source tree in the clone.
+Check both explicit runtime roots for cross-tree controls. Offline
 proof covered the indexed build/typecheck, 15 tests, shell syntax and a simulated
 leftover-container rejection, not live cleanup. Separately built #175 with
 `pnpm exec turbo run build --force --filter=@redemeine/projection-runtime-store-mongodb... --filter=@redemeine/projection-worker-core...`
@@ -93,7 +96,9 @@ Runtime labels are supplied, not proof of loader identity. Preserve that exact
 and store `dist` builds, the alias resolves runtime-core to **head source**.
 The builds differ; this is a mixed graph, not an isolated all-base measurement.
 
-**[Source progress](projection-p1-qualification.md)** · root command:
+**[Source progress](projection-p1-qualification.md)** · root command only in the
+isolated `3f010ef3812f333785ed7d06cf7222074e0b94d5` checkout above. Both aliases
+are retired at current HEAD. Never substitute a Mongo-only run or splice rows:
 
 ```bash
 pnpm run bench:projection-source-progress -- --events-per-commit 1,10,100 --inline-source-counts 1000,1001 --own-record-source-cardinalities 10000,100000 --samples 30 --seed-batch-size 1000
