@@ -74,7 +74,7 @@ Hooks follow the same draft and value semantics as handlers. Existing `Map` and 
 
 Handlers and hooks in this path must edit only the draft, synchronously. Treat `original(draft)` and `current(draft)` as read-only. Do not retain or mutate draft, baseline, result, or patch references after handoff. Once you assign an external mutable object to the draft, transfer ownership: finish edits within the recipe and do not mutate it through another alias afterward. Trusted callers must leave snapshot and request payloads unchanged. Adversarial plugins are not supported. These are caller obligations, not properties enforced by freezing.
 
-See the [Mongo store guide](../../packages/projection-runtime-store-mongodb/README.md) for mutation, capacity and transaction resolution limits.
+See the [hosted service guide](greenfield-projection-service.md#delivery-limits-and-settlement) for mutation, capacity and transaction resolution limits.
 
 ## Hosted recovery and incident evidence
 
