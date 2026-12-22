@@ -44,10 +44,10 @@ MONGO_DIGEST="$(docker image inspect "$MONGO_IMAGE" --format '{{index .RepoDiges
 REDEMEINE_MONGO_URI="mongodb://localhost:${PORT}/?replicaSet=rs0" \
   pnpm exec tsx integration/realReplicaSet.ts > "$EVIDENCE_PATH"
 REDEMEINE_MATRIX_MONGO_URI="mongodb://localhost:${PORT}/?replicaSet=rs0" \
-  pnpm --dir ../.. exec jest --config jest.config.js --runInBand --runTestsByPath \
+  pnpm --dir ../.. exec jest --config jest.config.js --runInBand --json --outputFile="$WORK_DIR/matrix.json" --runTestsByPath \
     packages/projection/test/runtime-v3-validation-matrix.integration.test.ts
 docker rm -fv "$CONTAINER" >/dev/null
-REDEMEINE_EVIDENCE_PATH="$EVIDENCE_PATH" REDEMEINE_RECEIPT_PATH="$RECEIPT_PATH" \
+REDEMEINE_MATRIX_RESULTS="$WORK_DIR/matrix.json" REDEMEINE_EVIDENCE_PATH="$EVIDENCE_PATH" REDEMEINE_RECEIPT_PATH="$RECEIPT_PATH" \
 REDEMEINE_MONGO_CONTAINER="$CONTAINER" REDEMEINE_MONGO_DIGEST="$MONGO_DIGEST" \
 REDEMEINE_EXPECTED_MONGO_VERSION="$MONGO_VERSION" \
   pnpm exec tsx integration/finalizeReplicaSetReceipt.ts

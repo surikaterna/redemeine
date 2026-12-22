@@ -1,5 +1,7 @@
 # Mongo source-turn retirement (#208)
 
+Historical snapshot at #208. See [Mongo V3 retirement](mongo-v3-retirement.md) for subsequent removals and current evidence.
+
 Disposition against #207 (`53950123`, both Mongo majors). This removes a protocol, not a migration or a compatibility layer. The independent CRUD/link and V3 atomic-many adapter and the unified Mongo adapter remain distinct. Neither promises source-wide replay, continuity, receipt lookup or candidate absence fencing.
 
 ## Direct replica evidence

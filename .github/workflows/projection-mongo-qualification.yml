@@ -38,7 +38,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec turbo run build --filter=@redemeine/projection-runtime-store-mongodb... --filter=@redemeine/projection-transport...
-      - name: Run real MongoDB CRUD, atomic writes and V3 matrix
+      - name: Run real unified MongoDB transactions and authored matrix
         env:
           REDEMEINE_ZYFY3_RECEIPT_PATH: ${{ runner.temp }}/replica-set.json
         run: |

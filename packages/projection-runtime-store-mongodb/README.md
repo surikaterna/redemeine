@@ -121,11 +121,9 @@ inside the same decision. Larger result sets and write batches may require
 driver `getMore` or wire batching; the direct point read specifies a single batch.
 These are store/dispatch gates, not Rabbit-to-ACK latency or throughput measurements.
 
-## Independent adapter
+## Retired adapters
 
-`MongoProjectionStore` exposes CRUD, scalar links, checkpoints, dedupe, atomic writes
-and V3 `commitAtomicMany` with patch-plan telemetry. Transactions use snapshot reads
-and majority writes. `MongoProjectionLinkStore` remains available separately.
-Neither adapter is a hosted coordinator input. Do not mix their namespaces with
-hosted collections. The [source-turn protocol](../../docs/architecture/mongo-source-turn-retirement.md)
-and its joined factory are retired; there is no startup index or receipt decoder.
+The [source-turn protocol](../../docs/architecture/mongo-source-turn-retirement.md)
+and [independent Mongo V3 adapter](../../docs/architecture/mongo-v3-retirement.md)
+are retired. The unified store does not expose CRUD, scalar links, batch watermarks,
+standalone patch planning or telemetry. There is no compatibility layer.
