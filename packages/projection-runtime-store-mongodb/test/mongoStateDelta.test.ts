@@ -1,3 +1,4 @@
+import { coalesceCapturedMongoEdits } from '../src/greenfield/capturedMongoEdits';
 import { compileMongoStateDelta, formatMongoStateUpdate, type MongoStateEdit } from '../src/store/mongoStateDelta';
 
 const original = { nested: { first: 1, last: 2 }, items: ['a', 'b', 'c'] };
@@ -46,7 +47,43 @@ test('lowers only named paths and does not walk even a replacement value', () =>
   if (delta.mode === 'delta') expect(delta.mutations.get('nested')?.value).toBe(unvisited);
 });
 
-test('a pure root key-order change requires full replacement', () => {
+test.each([
+  {
+    name: 'single array cell',
+    before: original.items,
+    after: ['a', 'B', 'c'],
+    edits: [replace('/items/1', 'B')],
+    fields: { 'state.items.1': 'B' }
+  },
+  {
+    name: 'array reorder',
+    before: original.items,
+    after: ['c', 'b', 'a'],
+    edits: [replace('/items/0', 'c'), replace('/items/2', 'a')],
+    fields: { 'state.items.0': 'c', 'state.items.2': 'a' }
+  },
+  {
+    name: 'nested array leaf',
+    before: [{ count: 1 }, { count: 2 }],
+    after: [{ count: 1 }, { count: 3 }],
+    edits: [replace('/items/1/count', 3)],
+    fields: { 'state.items.1.count': 3 }
+  }
+])('lowers $name to exact indexed fields', ({ before, after, edits, fields }) => {
+  const delta = compileMongoStateDelta([edits], { items: before }, { items: after });
+  if (delta.mode !== 'delta') throw new Error(delta.reason);
+  expect(formatMongoStateUpdate(delta.mutations, {})).toStrictEqual({ $set: fields });
+});
+
+test('only a real root key-order change coalesces an order witness into a full replacement', () => {
   const finalDocument = { items: original.items, nested: original.nested };
-  expect(compileMongoStateDelta([[replace('', finalDocument)]], original, finalDocument)).toEqual({ mode: 'full', reason: 'root-edit' });
+  const witness = [[{ op: 'order', path: '' }]] as const;
+  expect(coalesceCapturedMongoEdits(witness, original, { ...original })).toEqual([[]]);
+  const edits = coalesceCapturedMongoEdits(witness, original, finalDocument);
+  expect(edits).toEqual([[replace('', finalDocument)]]);
+  const root = edits?.[0]?.[0];
+  if (!edits || root?.op !== 'replace') throw new Error('Expected root replacement');
+  expect(root.value).toBe(finalDocument);
+  expect(Object.keys(finalDocument)).toEqual(['items', 'nested']);
+  expect(compileMongoStateDelta(edits, original, finalDocument)).toEqual({ mode: 'full', reason: 'root-edit' });
 });
