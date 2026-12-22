@@ -136,6 +136,7 @@ const retiredAdapterTypes = {
     'InMemoryJoinedSourceCommitBootstrap'
   ],
   '@redemeine/projection-worker-core': [
+    'joinSeedDeployments',
     'createProjectionCommitCoordinator',
     'reduceProjectionSourceCommit',
     'ProjectionCommitCoordinator',
@@ -149,6 +150,21 @@ const retiredAdapterTypes = {
     'ProjectionStateValidation'
   ],
   '@redemeine/projection-transport': [
+    'MongoProjectionTransportStore',
+    'MongoProjectionTransportStoreOptions',
+    'ProjectionTransportDocument',
+    'normalizeProjectionRegistryDefinitions',
+    'projectionDefinitionRegistryDigest',
+    'projectionDefinitionHash',
+    'projectionRuntimeConfigurationDigest',
+    'projectionQueueRegistryDigest',
+    'assertAcceptedBaseline',
+    'probeAcceptedTail',
+    'AcceptedBaseline',
+    'approvalDigest',
+    'JoinedApproval',
+    'JoinedInventory',
+    'ApprovedJoinedSetInventory',
     'ProjectionRabbitWorkerOptions',
     'ProjectionRabbitWorker',
     'ProjectionRabbitChannel',
@@ -429,6 +445,14 @@ assert.equal(typeof runtime.EventStoreCatchUpSubscription, 'function');
 assert.equal(typeof runtime.selectJoinTargets, 'function');
 
 const worker = await import('@redemeine/projection-worker-core');
+assert.equal(typeof worker.bindJoinSeedReader, 'function');
+assert.equal(typeof worker.assertJoinSeedBindings, 'function');
+const transport = await import('@redemeine/projection-transport');
+assert.equal(typeof transport.decodeTapewormProjectionCommit, 'function');
+const reader = transport.createTapewormMongoCompleteCommitRangeReader({ partitionId: 'orders', collection: {} });
+assert.equal(typeof reader.readCompleteRange, 'function');
+assert.ok(!('probeSource' in reader));
+assert.deepEqual(reader.getQueryObservation(), { cursorMethod: 'find.sort.hint.limit.batchSize.asyncIterator', maxReturnedDocuments: 0, maxReturnedBytes: 0 });
 assert.equal(typeof worker.createGreenfieldProjectionCommitCoordinator, 'function');
 assert.ok(!('createProjectionWorkerCore' in worker));
 assert.ok(!('createProjectionWorkerReplayPollingAdapter' in worker));
@@ -485,6 +509,15 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
     join(temporaryDirectory, 'adapters.mts'),
     [
       '/// <reference types="node" />',
+      "import type { ProjectionCommitRegistryInput, JoinSeedReader } from '@redemeine/projection-worker-core';",
+      "import type { TapewormMongoRangeReader, TapewormMongoRangeQueryObservation } from '@redemeine/projection-transport';",
+      'declare const range: TapewormMongoRangeReader;',
+      'const observation: TapewormMongoRangeQueryObservation = range.getQueryObservation();',
+      'const read = range.readCompleteRange;',
+      '// @ts-expect-error No accepted-boundary lookup',
+      'range.probeSource;',
+      '// @ts-expect-error No high-watermark observation',
+      'observation.sourceProbeMethod;',
       "import type { InMemoryGreenfieldProjectionStore, InMemoryGreenfieldProjectionStoreOptions } from '@redemeine/projection-runtime-store-inmemory';",
       ...adapterChecks
     ].join('\n')

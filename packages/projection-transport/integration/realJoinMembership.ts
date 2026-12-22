@@ -11,14 +11,9 @@ import {
 } from '@redemeine/projection-runtime-store-mongodb';
 import { joinedFixtureScope, orderId, path, type State, snapshot, turn } from './joinMembershipFixture';
 import { applyFixtureTurn, witnessFixtureTurn } from './witnessFixtureTurn';
-import { runJoinMembershipCutover } from './realJoinMembershipCutover';
-import { runJoinBinding } from './realJoinBinding';
 import { runJoinInvalidRows } from './realJoinInvalidRows';
-import { runScalarBindingOrder } from './realScalarBindingOrder';
-import { runScalarCutoverTargetPresence, runLargeCutoverIdentity } from './realJoinCutoverIdentity';
-import { runJoinApprovalCollation } from './realJoinApprovalCollation';
 import { runFenceWriteBudget } from './joinFenceWriteBudget';
-import { runSetCollationCutover } from './realJoinResourceCollation';
+import { checkSnapshotCollation } from './realJoinResourceCollation';
 
 function mongoResources(db: Db, client: MongoClient) {
   const collection = db.collection<ProjectionDocumentRecord<State>>('views');
@@ -132,7 +127,6 @@ async function main() {
   const dbs: Db[] = [];
   const evidence = process.env.REDEMEINE_MEMBERSHIP_EVIDENCE_PATH;
   let mongoVersion: unknown;
-  const bindingChecks = [];
   const db = () => {
     const value = client.db(`aan1_${randomUUID().replaceAll('-', '')}`);
     dbs.push(value);
@@ -141,17 +135,12 @@ async function main() {
   try {
     await runRollback(db(), client, commands);
     await checkCandidateAbsences(db(), client, commands);
-    await runScalarBindingOrder(db(), client);
-    await runJoinMembershipCutover(db(), client);
-    for (const collated of ['views', 'memberships', 'neither'] as const) await runSetCollationCutover(db(), client, commands, collated);
+    for (const collated of ['views', 'memberships', 'neither'] as const) {
+      const database = db();
+      await checkSnapshotCollation(database, mongoResources(database, client).bootstrap.store, commands, collated);
+    }
     for (const prepared of [false, true]) {
       await runFenceWriteBudget(mongoResources(db(), client).bootstrap.store, prepared, commands);
-    }
-    await runLargeCutoverIdentity(db(), client);
-    for (const insensitive of [false, true]) await runJoinApprovalCollation(db(), client, commands, insensitive);
-    await runScalarCutoverTargetPresence(db(), client);
-    for (const boundSet of [true, false]) {
-      for (const recording of [true, false]) bindingChecks.push(await runJoinBinding(db(), client, boundSet, recording));
     }
     await runJoinInvalidRows(db(), client);
     if (evidence) mongoVersion = (await client.db('admin').command({ buildInfo: 1 })).version;
@@ -173,8 +162,9 @@ async function main() {
         mongo: mongoVersion,
         fenceBudgets: ['mongo'],
         rollback: true,
-        bindingChecks,
-        cutover: true
+        snapshotCollation: true,
+        invalidRowsAndRetry: true,
+        candidateAbsences: true
       }),
       { flag: 'wx' }
     );

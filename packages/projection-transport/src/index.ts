@@ -1,14 +1,3 @@
-export {
-  normalizeProjectionRegistryDefinitions,
-  projectionDefinitionRegistryDigest,
-  projectionDefinitionHash,
-  projectionRuntimeConfigurationDigest,
-  projectionQueueRegistryDigest
-} from './registryIdentity';
-export { MongoProjectionTransportStore, type MongoProjectionTransportStoreOptions, type ProjectionTransportDocument } from './mongoTransportStore';
-export { assertAcceptedBaseline, probeAcceptedTail, type AcceptedBaseline } from './acceptedBaseline';
-export { approvalDigest, type JoinedApproval, type JoinedInventory } from './joinedCutover';
-export type { ApprovedJoinedSetInventory } from './joinedSetCutover';
 export { adaptLeanRabbitChannel } from './leanAmqpChannel';
 export type { RabbitDelivery, RabbitSettlementEvent, RabbitSettlementKind } from './rabbitContracts';
 export {

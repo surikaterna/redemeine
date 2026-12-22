@@ -21,14 +21,14 @@ async function paths(evidence: Record<string, unknown>) {
 const validEvidence = {
   gitSha: 'test-sha',
   mongoUsersAndDatabaseCleaned: true,
-  scope: 'mongo_joined_cutover',
+  scope: 'mongo_joined_worker',
   database: 'zz6h_123',
   cases: expectedJoinedCases('zz6h_123').reverse()
 };
 
-test('requires every named adoption, rollback and concurrency case exactly once in the same database', async () => {
+test('requires every authenticated seed, permission and worker case exactly once in the same database', async () => {
   const { cases } = validEvidence;
-  expect(new Set(cases).size).toBe(42);
+  expect(new Set(cases).size).toBe(8);
   for (const invalid of [
     Array(20).fill(cases[0]),
     cases.slice(1),

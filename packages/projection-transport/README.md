@@ -26,8 +26,7 @@ Use `openGreenfieldProjectionService` from `@redemeine/projection-transport/gree
 It composes the dedicated Rabbit consumer, ordered lean coordinator, and majority Mongo store;
 no legacy setup, routine source, or side store is required. The
 [greenfield runbook](../../docs/architecture/greenfield-projection-service.md) covers the host
-owner directory, exact conditions for restarting, and exceptional recovery. Do not use the
-standalone accepted-baseline controls for this service.
+owner directory, exact conditions for restarting, and exceptional recovery.
 
 All greenfield joins store target-owned sets. Plain `.join()` observes this membership;
 `.joinRight()` adds event candidates, and typed first attach may initialize an edge.
@@ -71,9 +70,11 @@ only for safe intervals. Rebuild in isolation when proof is lost.
 
 `createTapewormMongoCompleteCommitRangeReader` reads whole commits with a hint on the unique
 `(streamId, commitSequence)` index (Tapeworm `0.6.0`). `queryStream(fromEventSequence)` can
-slice the first commit and is not a fallback. The [accepted-baseline store](../../docs/architecture/projection-accepted-baseline-cutover.md)
-still verifies binding and adoption, probes readiness on every admission and advances coverage
-by compare-and-advance. These controls are not wired into the hosted consumer.
+slice the first commit and is not a fallback. Supply a known interval. The reader checks the
+partition, order, count and BSON budget; it no longer probes a boundary or discovers a high
+watermark. The [indexed Mongo protocol](../../docs/architecture/projection-p1-qualification.md)
+is retired, including the registry hashes, source admission and coverage store, inventory
+approval and adoption. No metadata is migrated or removed from deployed databases.
 
 This package does not implement shard queues, fanout, an inbox, a saga, or distributed ownership.
 

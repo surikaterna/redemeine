@@ -4,7 +4,6 @@ import { createProjection } from '@redemeine/projection';
 import type { ProjectionGreenfieldCommitStore, ProjectionGreenfieldSnapshotRequest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import { InMemoryGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-inmemory';
 import { MongoGreenfieldProjectionStore, type MongoGreenfieldProjectionRegistration } from '@redemeine/projection-runtime-store-mongodb';
-import type { ApprovedJoinedSetInventory } from '@redemeine/projection-transport';
 import { openGreenfieldProjectionService, type GreenfieldProjectionServiceOptions } from '@redemeine/projection-transport/greenfield';
 import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitRegistration } from '@redemeine/projection-worker-core';
 import type { MongoClient } from 'mongodb';
@@ -162,8 +161,6 @@ function checkContracts(options: Omit<ServiceOptions, 'definitions'>, store: Pro
   void store.loadProjectionSourceCommitSnapshot(request);
   // @ts-expect-error No blind upsert on the shared port.
   store.save;
-  // @ts-expect-error No set-v1 inventory import.
-  const imported: ApprovedJoinedSetInventory['expectedSets'] = [{ aggregateType: 'Order', aggregateId: 'live', targetDocumentIds: ['A'] }];
-  void [incomplete, imported];
+  void incomplete;
 }
 void checkContracts;

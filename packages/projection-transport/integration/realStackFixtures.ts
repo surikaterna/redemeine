@@ -1,24 +1,6 @@
-import type { ProjectionHandler } from '@redemeine/projection';
-import type { ProjectionQueueRegistryManifest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import type { IBaseEvent, ICommit } from 'tapeworm';
-import {
-  normalizeProjectionRegistryDefinitions,
-  projectionDefinitionRegistryDigest,
-  projectionDefinitionHash,
-  projectionRuntimeConfigurationDigest,
-  projectionQueueRegistryDigest
-} from '../src';
-import { identityConfigurations, runtimeDefinitions } from './realStackDefinitions';
-
 export const SOURCE_ID = '11111111-1111-4111-8111-111111111111';
 export const PARTITION_ID = 'orders';
-export const HASH = `sha256:${'1'.repeat(64)}` as const;
-
-export interface StackState {
-  count: number;
-  seen: number[];
-}
-
 export interface StackEvent extends IBaseEvent {
   aggregateType: string;
   aggregateId: string;
@@ -46,78 +28,5 @@ export function tapewormCommit(sequence: number, amounts: readonly number[]): IC
       headers: { event: index },
       metadata: { sequence }
     }))
-  };
-}
-
-export function stackDefinitions() {
-  return runtimeDefinitions('v1').map((entry) =>
-    entry.definition.name !== 'Q-inline'
-      ? entry
-      : {
-          ...entry,
-          definition: {
-            ...entry.definition,
-            fromStream: {
-              ...entry.definition.fromStream,
-              handlers: {
-                ...entry.definition.fromStream.handlers,
-                Changed: ((state, event) => {
-                  state.count += Number(event.payload.amount);
-                  state.seen.push(Number(event.payload.amount));
-                }) satisfies ProjectionHandler<StackState>
-              }
-            }
-          }
-        }
-  );
-}
-
-export function stackManifest(
-  queue: string,
-  generation = 'v1',
-  sourceStartAnchors: Readonly<Record<string, number>> = { [SOURCE_ID]: 0 },
-  artifactDigest: `sha256:${string}` = HASH
-): ProjectionQueueRegistryManifest {
-  const configurations = normalizeProjectionRegistryDefinitions(runtimeDefinitions(generation), identityConfigurations);
-  const definitions = configurations.map((configuration) => ({
-    projectionName: configuration.projectionName,
-    generation,
-    definitionHash: projectionDefinitionHash(configuration, artifactDigest),
-    sourceSelectors: [configuration.from.aggregateType]
-  }));
-  const payload = {
-    version: 1 as const,
-    queueId: queue,
-    registryGeneration: generation,
-    identity: {
-      version: 1 as const,
-      normalizedDefinitionRegistryDigest: projectionDefinitionRegistryDigest(definitions),
-      normalizedRuntimeConfigurationDigest: projectionRuntimeConfigurationDigest(configurations),
-      executableCodeArtifactDigest: artifactDigest
-    },
-    definitions,
-    sourceStartAnchors
-  };
-  return { ...payload, manifestId: projectionQueueRegistryDigest(payload) };
-}
-
-export function toProjectionCommit(commit: ICommit<StackEvent>): ProjectionSourceCommit {
-  const mapped = commit.events.map((event, eventIndex) => ({
-    eventId: event.id,
-    eventIndex,
-    streamVersion: event.version ?? -1,
-    aggregateType: event.aggregateType,
-    aggregateId: event.aggregateId,
-    type: event.type,
-    payload: event.payload,
-    timestamp: event.timestamp
-  }));
-  const first = mapped[0];
-  if (!first) throw new Error('A Tapeworm commit must contain at least one event.');
-  return {
-    streamId: commit.streamId,
-    commitId: commit.id,
-    commitSequence: commit.commitSequence,
-    events: [first, ...mapped.slice(1)]
   };
 }

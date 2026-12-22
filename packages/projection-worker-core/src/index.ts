@@ -11,7 +11,7 @@ export type {
 } from './commitDispatchContracts';
 export { createGreenfieldProjectionCommitCoordinator } from './createGreenfieldProjectionCommitCoordinator';
 export type { GreenfieldProjectionCommitCoordinatorOptions, GreenfieldProjectionCommitRegistration } from './createGreenfieldProjectionCommitCoordinator';
-export { assertJoinSeedBindings, bindJoinSeedReader, joinSeedDeployments } from './joinSeedReaders';
+export { assertJoinSeedBindings, bindJoinSeedReader } from './joinSeedReaders';
 export type { JoinSeedReader, JoinSeedRead } from './joinSeedReaders';
 export { createProjectionLaneScheduler } from './targetLaneScheduler';
 export type { ProjectionLaneScheduler } from './targetLaneScheduler';
