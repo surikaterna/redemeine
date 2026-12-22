@@ -5,7 +5,6 @@ const uri = process.env.REDEMEINE_MONGO_URI;
 if (!uri) throw new Error('REDEMEINE_MONGO_URI required');
 const root = new MongoClient(uri);
 const name = `zz6h_${Date.now()}`;
-const sourceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const cases: string[] = [];
 function assert(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
@@ -23,13 +22,13 @@ async function prepare(auth: JoinedAuthFixture, db: Db, projectionName: string):
   const links = db.collection<Document & { _id: string }>(`${projectionName}_links`);
   const documents = db.collection<Document & { _id: string }>(`${projectionName}_documents`);
   await documents.insertOne({ _id: 'target', state: { count: 0 } });
-  const scopedId = [projectionName, 'g1', 'Order', 'one'].join('\0');
+  const scopedId = 'Order:one';
   const scope = `${db.databaseName}.${projectionName}`;
   assert(
     (await links.countDocuments()) === 0 && (await auth.workerDb.collection(`${projectionName}_dedupe`).countDocuments()) === 0,
-    'Fresh link and progress collections required'
+    'Fresh link and dedupe collections required'
   );
-  cases.push(`${scope}:new_link_progress_collections_empty_before_seed`);
+  cases.push(`${scope}:new_link_dedupe_collections_empty_before_seed`);
   const marker = { _id: scope, approvedBy: 'operator' };
   const records = auth.operatorDb.collection<PermissionRecord>('joined_approvals');
   await records.insertOne(marker);
@@ -41,31 +40,10 @@ async function prepare(auth: JoinedAuthFixture, db: Db, projectionName: string):
     aggregateType: 'Order',
     aggregateId: 'one',
     targetDocId: 'target',
-    createdAt: new Date().toISOString(),
-    v2Revision: 0
+    createdAt: new Date().toISOString()
   });
   assert((await links.countDocuments()) === 1, 'Only the scoped seed may exist');
   return { auth, projectionName, links, documents, scopedId };
-}
-
-function sourceCommit() {
-  return {
-    streamId: sourceId,
-    commitSequence: 1,
-    commitId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-    events: [
-      {
-        eventId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-        eventIndex: 0,
-        streamVersion: 1,
-        aggregateType: 'Order',
-        aggregateId: 'one',
-        type: 'Changed',
-        payload: {},
-        timestamp: new Date().toISOString()
-      }
-    ]
-  } as const;
 }
 
 async function commitSeededTarget(s: Scenario): Promise<void> {
@@ -77,52 +55,32 @@ async function commitSeededTarget(s: Scenario): Promise<void> {
     dedupeCollection: db.collection(`${projectionName}_dedupe`),
     mongoClient: auth.worker
   });
-  await store.initializeProjectionSourceCommitStore();
-  const snapshot = await store.loadProjectionSourceCommitSnapshot({
-    projectionName,
-    projectionGeneration: 'g1',
-    targetDocumentIds: ['target'],
-    links: [{ aggregateType: 'Order', aggregateId: 'one' }],
-    progressStrategy: 'own_record',
-    sourceId
+  const id = await store.resolveTarget('Order', 'one');
+  assert(id === 'target', 'Missing seeded scalar link');
+  const state = await store.load(id);
+  assert(state?.count === 0, 'Missing seeded document');
+  const checkpoint = { sequence: 1 };
+  await store.commitAtomic({
+    documents: [{ documentId: id, state: { count: state.count + 1 }, checkpoint }],
+    cursorKey: 'cursor',
+    cursor: checkpoint,
+    links: [],
+    dedupe: { upserts: [{ key: 'one', checkpoint }] }
   });
-  assert(snapshot.links[0]?.targetDocumentId === 'target' && snapshot.links[0]?.revision === 0, 'Seeded link was not read by sourceCommitV2');
-  const target = snapshot.targets[0];
-  assert(target?.state?.count === 0, 'Existing target missing from snapshot');
-  const result = await store.commitProjectionSourceCommit({
-    version: 1,
-    mode: 'atomic-all',
-    projectionName,
-    projectionGeneration: 'g1',
-    commit: sourceCommit(),
-    finalDocuments: [
-      {
-        targetDocumentId: 'target',
-        expectedRevision: target.revision,
-        finalDocument: { count: 1 },
-        ...(target.legacyOriginal ? { legacyOriginal: target.legacyOriginal } : {})
-      }
-    ],
-    stagedLinks: [],
-    progress: { strategy: 'own_record', source: { sourceId, expectedSequence: null, finalSequence: 1 } }
-  });
-  assert(
-    result.status === 'committed' && (await documents.findOne({ _id: 'target' }))?.state?.count === 1,
-    'Seeded joined update did not reach existing target'
-  );
-  cases.push(`${db.databaseName}.${projectionName}:joined_target_updated_by_worker_store`);
+  assert((await store.getDedupeCheckpoint('one'))?.sequence === 1, 'Worker dedupe write missing');
+  assert((await documents.findOne({ _id: id }))?.state?.count === 1, 'Worker update missing');
+  cases.push(`${db.databaseName}.${projectionName}:scalar_target_updated_by_worker_store`);
 }
 
 async function verifyAfterTurn({ links, scopedId, auth, projectionName }: Scenario) {
-  const removed = await links.updateOne({ _id: scopedId }, { $set: { targetDocId: null, v2Revision: 1 } });
+  const removed = await links.updateOne({ _id: scopedId }, { $set: { targetDocId: null } });
   assert(removed.modifiedCount === 1, 'Expected the original scoped link');
   await links.insertOne({
-    _id: [projectionName, 'g1', 'Order', 'new'].join('\u0000'),
+    _id: 'Order:new',
     aggregateType: 'Order',
     aggregateId: 'new',
     targetDocId: 'target',
-    createdAt: new Date().toISOString(),
-    v2Revision: 0
+    createdAt: new Date().toISOString()
   });
   const scope = `${auth.workerDb.databaseName}.${projectionName}`;
   await verifyWorkerApprovalRights(auth.workerDb.collection('joined_approvals'), scope);

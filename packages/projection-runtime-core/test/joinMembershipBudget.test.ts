@@ -30,6 +30,13 @@ const fence = (aggregateId: string, targetDocumentIds: readonly string[] = []): 
   targetDocumentIds
 });
 
+test.each(['entries', 'bytes'])('fence writes charge repeated target %s across rows', (limit) => {
+  const targets = limit === 'entries' ? Array.from({ length: MAX_JOIN_TARGETS }, (_, index) => String(index)).sort() : ['é'.repeat(MAX_JOIN_TURN_BYTES / 32)];
+  const exact = Array.from({ length: 16 }, (_, index) => fence(String(index), targets));
+  expect(validateJoinMembershipFences(exact, scope)).toBeNull();
+  expect(validateJoinMembershipFences([...exact, fence('extra', ['x'])], scope)).toBe(JOIN_MEMBERSHIP_FENCE_CAPACITY);
+});
+
 test('counts raw UTF-8 and the exact JSON row boundary, including Unicode and escapes', () => {
   const escapes = '\0\b\t\n\f\r"\\\u001fé🦄';
   const space = MAX_JOIN_TARGET_BYTES - Buffer.byteLength(JSON.stringify([escapes]));

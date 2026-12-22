@@ -8,14 +8,10 @@ import type {
   TransactionOptions,
   UpdateOptions
 } from 'mongodb';
-import type {
-  MongoCollectionLike,
-  ProjectionDocumentRecord,
-  ProjectionDedupeRecord,
-  ProjectionLinkRecord,
-} from '../src';
+import type { MongoCollectionLike, ProjectionDocumentRecord, ProjectionDedupeRecord, ProjectionLinkRecord } from '../src';
 
 type AnyRecord = Record<string, unknown>;
+const isPipeline = (update: AnyRecord | readonly AnyRecord[]): update is readonly AnyRecord[] => Array.isArray(update);
 
 const isRecord = (value: unknown): value is AnyRecord => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -176,8 +172,7 @@ const unsetByPath = (doc: AnyRecord, path: string, strict = false): void => {
   delete (current as AnyRecord)[leaf];
 };
 
-const isExpressionObject = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const isExpressionObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 const evaluateExpression = (expression: unknown, root: AnyRecord): unknown => {
   if (Array.isArray(expression)) {
@@ -328,10 +323,7 @@ const evaluateExpression = (expression: unknown, root: AnyRecord): unknown => {
   return expression;
 };
 
-const matches = <TDocument extends AnyRecord>(
-  doc: TDocument,
-  filter: Record<string, unknown>
-): boolean => {
+const matches = <TDocument extends AnyRecord>(doc: TDocument, filter: Record<string, unknown>): boolean => {
   const keys = Object.keys(filter);
   for (const key of keys) {
     if (key === '$expr') {
@@ -364,17 +356,11 @@ const matches = <TDocument extends AnyRecord>(
  *
  * It implements only the methods consumed by Mongo adapters.
  */
-export class InMemoryMongoCollection<TDocument extends { _id: string }>
-  implements MongoCollectionLike<TDocument>
-{
+export class InMemoryMongoCollection<TDocument extends { _id: string }> implements MongoCollectionLike<TDocument> {
   private static readonly allCollections = new Set<InMemoryMongoCollection<{ _id: string }>>();
   private readonly records = new Map<string, TDocument>();
-  private readonly indexes = new Map<string, Record<string, unknown>>([
-    ['_id_', { name: '_id_', key: { _id: 1 }, unique: true }]
-  ]);
   readonly operationLog: Array<{ op: 'bulkWrite' | 'updateOne' | 'deleteOne' | 'deleteMany' | 'findOne'; detail?: unknown }> = [];
   readonly sessionLog: Array<{ method: string; session: unknown }> = [];
-  private updateFailure: { id: string; error: Error } | undefined;
 
   constructor(private readonly strictUpdates = false) {
     InMemoryMongoCollection.allCollections.add(this as unknown as InMemoryMongoCollection<{ _id: string }>);
@@ -429,21 +415,16 @@ export class InMemoryMongoCollection<TDocument extends { _id: string }>
   ): Promise<unknown> {
     this.operationLog.push({ op: 'updateOne', detail: { filter, update } });
     this.sessionLog.push({ method: 'updateOne', session: options?.session });
-    if (filter._id === this.updateFailure?.id) {
-      const error = this.updateFailure.error;
-      this.updateFailure = undefined;
-      throw error;
-    }
     const current = await this.findOne(filter);
 
     if (!current && !options?.upsert) {
       return { matchedCount: 0, modifiedCount: 0 };
     }
 
-    const base = current ?? (({ _id: filter._id }) as TDocument);
+    const base = current ?? ({ _id: filter._id } as TDocument);
     const next = cloneValue(base) as AnyRecord;
 
-    if (Array.isArray(update)) {
+    if (isPipeline(update)) {
       if (this.strictUpdates) throw new Error('Pipeline updates are not supported by strict fake Mongo.');
       for (const stage of update) {
         const set = (stage.$set as Record<string, unknown> | undefined) ?? {};
@@ -459,8 +440,7 @@ export class InMemoryMongoCollection<TDocument extends { _id: string }>
       const unset = (update.$unset as Record<string, unknown> | undefined) ?? {};
       const push = (update.$push as Record<string, unknown> | undefined) ?? {};
       const pop = (update.$pop as Record<string, unknown> | undefined) ?? {};
-      const setOnInsert =
-        !current ? ((update.$setOnInsert as Partial<TDocument> | undefined) ?? {}) : {};
+      const setOnInsert = !current ? ((update.$setOnInsert as Partial<TDocument> | undefined) ?? {}) : {};
 
       Object.assign(next, setOnInsert);
 
@@ -515,10 +495,7 @@ export class InMemoryMongoCollection<TDocument extends { _id: string }>
     };
   }
 
-  async bulkWrite(
-    operations: ReadonlyArray<AnyBulkWriteOperation<TDocument>>,
-    options?: Pick<BulkWriteOptions, 'ordered' | 'session'>
-  ): Promise<unknown> {
+  async bulkWrite(operations: ReadonlyArray<AnyBulkWriteOperation<TDocument>>, options?: Pick<BulkWriteOptions, 'ordered' | 'session'>): Promise<unknown> {
     this.operationLog.push({ op: 'bulkWrite', detail: { count: operations.length } });
     this.sessionLog.push({ method: 'bulkWrite', session: options?.session });
 
@@ -529,13 +506,9 @@ export class InMemoryMongoCollection<TDocument extends { _id: string }>
 
     for (const operation of operations) {
       if ('updateOne' in operation && operation.updateOne) {
-        const result = (await this.updateOne(
-          operation.updateOne.filter as Record<string, unknown>,
-          operation.updateOne.update as Record<string, unknown>,
-          {
-            upsert: operation.updateOne.upsert
-          }
-        )) as { matchedCount?: number; modifiedCount?: number; upsertedCount?: number };
+        const result = (await this.updateOne(operation.updateOne.filter as Record<string, unknown>, operation.updateOne.update as Record<string, unknown>, {
+          upsert: operation.updateOne.upsert ?? false
+        })) as { matchedCount?: number; modifiedCount?: number; upsertedCount?: number };
         matchedCount += result.matchedCount ?? 0;
         modifiedCount += result.modifiedCount ?? 0;
         upsertedCount += result.upsertedCount ?? 0;
@@ -591,22 +564,6 @@ export class InMemoryMongoCollection<TDocument extends { _id: string }>
     return { deletedCount: deleted };
   }
 
-  async createIndex(
-    keys: Record<string, 1 | -1>,
-    options: { name: string; unique: boolean; partialFilterExpression?: Record<string, unknown> }
-  ): Promise<string> {
-    this.indexes.set(options.name, { name: options.name, key: keys, ...options });
-    return options.name;
-  }
-
-  listIndexes(): { toArray(): Promise<Array<Record<string, unknown>>> } {
-    return { toArray: async () => Array.from(this.indexes.values()) };
-  }
-
-  failNextUpdateForId(id: string, error: Error): void {
-    this.updateFailure = { id, error };
-  }
-
   snapshot(): TDocument[] {
     return Array.from(this.records.values());
   }
@@ -615,26 +572,25 @@ export class InMemoryMongoCollection<TDocument extends { _id: string }>
 export const createProjectionDocumentCollection = <TState = unknown>(): InMemoryMongoCollection<ProjectionDocumentRecord<TState>> =>
   new InMemoryMongoCollection<ProjectionDocumentRecord<TState>>();
 
-export const createProjectionLinkCollection = (): InMemoryMongoCollection<ProjectionLinkRecord> =>
-  new InMemoryMongoCollection<ProjectionLinkRecord>();
+export const createProjectionLinkCollection = (): InMemoryMongoCollection<ProjectionLinkRecord> => new InMemoryMongoCollection<ProjectionLinkRecord>();
 
-export const createProjectionDedupeCollection = (): InMemoryMongoCollection<ProjectionDedupeRecord> =>
-  new InMemoryMongoCollection<ProjectionDedupeRecord>();
+export const createProjectionDedupeCollection = (): InMemoryMongoCollection<ProjectionDedupeRecord> => new InMemoryMongoCollection<ProjectionDedupeRecord>();
 
 type FakeMongoClientOptions = {
   failWithTransactionError?: Error & { code?: number; name?: string };
   unknownAfterCommitOnTransaction?: number;
 };
 
-class FakeClientSession {
+type SessionMethods = Pick<ClientSession, 'withTransaction' | 'endSession'>;
+class FakeClientSession implements SessionMethods {
   readonly transactionOptionsLog: Array<TransactionOptions | undefined> = [];
 
-  constructor(private readonly options?: FakeMongoClientOptions, private readonly transactionNumber = 0) {}
+  constructor(
+    private readonly options?: FakeMongoClientOptions,
+    private readonly transactionNumber = 0
+  ) {}
 
-  async withTransaction<T>(
-    work: (session: ClientSession) => Promise<T>,
-    transactionOptions?: TransactionOptions
-  ): Promise<T> {
+  async withTransaction<T>(work: (session: ClientSession) => Promise<T>, transactionOptions?: TransactionOptions): Promise<T> {
     this.transactionOptionsLog.push(transactionOptions);
     if (this.options?.failWithTransactionError) {
       throw this.options.failWithTransactionError;
@@ -643,7 +599,8 @@ class FakeClientSession {
     const snapshots = InMemoryMongoCollection.captureAllSnapshots();
 
     try {
-      const result = await work(this as ClientSession);
+      const session: SessionMethods = this;
+      const result = await work(session as ClientSession);
       if (this.options?.unknownAfterCommitOnTransaction === this.transactionNumber) {
         const error = new Error('unknown commit result') as Error & { hasErrorLabel(label: string): boolean };
         error.hasErrorLabel = (label) => label === 'UnknownTransactionCommitResult';
@@ -673,7 +630,8 @@ export class FakeMongoClient {
     this.transactionNumber += 1;
     const session = new FakeClientSession(this.options, this.transactionNumber);
     this.sessions.push(session);
-    return session as ClientSession;
+    const methods: SessionMethods = session;
+    return methods as ClientSession;
   }
 }
 

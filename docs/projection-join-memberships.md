@@ -30,23 +30,10 @@ For each joined event the hosted coordinator takes the sorted unique union of st
 
 For a missing candidate-only target, the handler and `afterEach` run against `initialState(id)`. Listing the ID does not create it. The handler can create a document through a meaningful state change on its first visit, without subscribing it. It can also explicitly subscribe the target without changing state; if that intent is not canceled during the visit, the initial document is written so the edge has a target. Returning without either, including a veto, creates no placeholder or document transition. The runtime has no domain-specific rule about which other event must create the view first. An existing candidate uses the ordinary handler/no-op transition semantics. Handlers and hooks must be synchronous and deterministic. Use the [hosted service](./architecture/greenfield-projection-service.md) and its [registration and replay contract](./architecture/greenfield-projection-contract.md). Hosted registration does not support `none` or raw reverse streams. There is no indexed coordinator or per-definition `storeBindings` execution path.
 
-## Standalone Mongo store startup
-
-The following details apply only to standalone source-commit store ports, not hosted startup or dispatch. See [accepted baseline limitations](./architecture/projection-accepted-baseline-cutover.md).
-
-Bind `createMongoJoinedSourceCommitStore({ scope, ...resources })` to one projection name and generation. Include `joinSeedVersion: 1` in `scope` for registered typed initializers. The returned `store` implements `JoinedSourceCommitStorePort` for standalone snapshots and witnessed writes. It is not a Greenfield coordinator input. For hosted Mongo execution use `MongoGreenfieldProjectionStore`.
-
-Keep `initialize`, Mongo handles and credentials in the host. The standalone port does not provide generic load/save/delete, batch writes, checkpoint access, or a link writer. The old Mongo constructor rejects joined configuration even in JavaScript. This is a namespace ownership boundary, not protection against someone with the raw Mongo credentials; never point a legacy writer or operator tool at these live resources.
-
-Pre-create the native set document and membership collections with simple (binary) collation. Verify their options independently. The indexed transport no longer checks collection options or inventories. Explicit simple collation on snapshot reads is not an admission check.
-
-Provision `_redemeine_join_document_fences` in each database that hosts set-v1 view collections. Reserve it for the runtime with the default unique `_id` index, no TTL or additional validators/indexes, and allow workers to update and upsert into it. It holds one row per physical view namespace. View validators, indexes and raw change streams do not need to change. Mongo wrappers must expose the physical view `collection.namespace` and `mongoClient.db` at construction so workers derive the same row.
-
-Before using the Mongo port, await the bootstrap's `initialize()` with the credentials used for writes. It probes the actual sidecar upsert in a transaction and aborts even on success. See [MongoDB joined-fence preflight](./projection-mongo-join-fence-preflight.md) for the separate read-only deployment check.
-
-Witnessed set writes use `mode: 'atomic-all-joined-witnessed'`. Set snapshots carry the `read-bound-original-v2` capability and a unique opaque read ID. Forward the unchanged request **and the exact snapshot object** back to the same store instance, even on the fallback path. The joined port rejects nonwitnessed writes, missing/wrong-store/wrong-scope evidence and unregistered seed writes before I/O. An OCC retry starts from a new read. Unversioned view rows and revision-zero membership rows are not adopted. Direct and scalar turns still use `atomic-all` on a separate adapter.
-
-Run `pnpm run test:projection-real-stack` for real Mongo range, membership fences, rollback and seed storage checks. This does not execute indexed handlers or repair gaps.
+For Mongo use the hosted registration with fresh, exclusive collections and simple default collation.
+The [standalone source-turn adapter](./architecture/mongo-source-turn-retirement.md) is retired.
+Run `pnpm run test:projection-real-stack` for real Mongo range, membership, provenance and rollback checks.
+These checks do not repair gaps or certify a cutover.
 
 ## Initialize a new membership
 
@@ -174,54 +161,3 @@ atomically persists the winning target changes,
 membership and provenance, source progress, and configured change history.
 Recorded history identifies the actual trigger and applied provenance without
 re-reading today's seed.
-
-### Store write ownership
-
-For the standalone source-commit ports, handlers and
-hooks write only through the draft; they must not retain and mutate values
-installed in it. Transparent wrappers should forward the original request
-and snapshot to preserve native prepared execution. Raw callers must not mutate the submitted request, snapshot, or reachable
-values (including final documents, patch values and membership IDs) while
-the store's promise is pending. Stores may retain finalized values they take
-ownership of.
-
-The public source-commit port does not promise a full call-time copy. On raw
-requests, `joinSeedVersion`, `additionalWrites` and `joinMembershipFences`
-must be omitted or supplied as own enumerable data fields, even when the
-seed version is absent. A versioned write still requires membership fences.
-Inherited, hidden and accessor fields are rejected
-without calling getters on ordinary records. An outer proxy that
-transparently forwards descriptors, prototype and reads can still submit an
-unversioned request without seed metadata. Inspection of an outer proxy can
-execute traps; changing or inconsistent trap results are unsupported.
-Versioned writes and seed metadata must use ordinary data records, not
-proxies. Native adapters capture bounded raw seed metadata.
-Mongo's witnessed fallback still uses transactional reads and existing
-history checks; those checks are not a defense against concurrent mutation
-of caller-owned values. The prepared store path does not deep-copy or
-certify the entire target to enforce this ownership rule. The seed reader
-state and recorded patches remain subject to their existing portable JSON
-requirements. Other target values still follow each store's existing
-capabilities (for example `Date` on MongoDB with recording and diagnostics
-off), not a new cross-store BSON type policy.
-
-### Mongo receipt encoding
-
-MongoDB stores new receipts with seed provenance as `seedEncoding.kind:
-'interned-v1'`: one descriptor per distinct provenance and ordered indexes
-on the transitions that applied it. Public receipts keep ordered inline
-`joinSeeds` (up to 64 descriptors per transition, independent of the provider
-call limit); `decodeMongoProjectionChangesReceipt` expands stored rows and
-also accepts older inline rows. The 16 MiB check applies to the exact
-physical BSON receipt including `_id` and outcome metadata, before any
-turn mutations. A prepared over-limit result is checked against a coherent
-read of its fences before it can settle as terminal. It does not waive the
-separate Mongo limit on target documents.
-Upgrade every raw receipt reader before writing initialized receipts in a new
-generation. Old readers cannot interpret interned rows (they may silently
-omit provenance); they must not read that generation. No rewrite, mixed-reader
-rollout guarantee, or downgrade after the first interned write is provided.
-
-Run `pnpm --dir packages/projection-transport run test:join-initialization`
-with `REDEMEINE_MONGO_URI` pointing to a disposable replica set for seed history,
-metadata, receipt decoding and transactional rollback checks.

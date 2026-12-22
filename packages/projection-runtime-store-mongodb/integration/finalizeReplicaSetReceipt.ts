@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
 import { chmod, readFile, writeFile } from 'node:fs/promises';
 
 const required = (name: string): string => {
@@ -12,6 +13,9 @@ const receiptPath = required('REDEMEINE_RECEIPT_PATH');
 const container = required('REDEMEINE_MONGO_CONTAINER');
 const evidence = JSON.parse(await readFile(evidencePath, 'utf8')) as Record<string, unknown>;
 const expectedMongoVersion = required('REDEMEINE_EXPECTED_MONGO_VERSION');
+assert.equal(evidence.cleanup, 'database-dropped');
+assert.equal(evidence.driverUnknownCommitRetries, 1);
+assert.deepEqual(evidence.checks, ['guarded-array-write', 'atomic-many-rollback', 'bson-crud', 'atomic-link-cursor-dedupe', 'oversized-batch-rejection']);
 if (evidence.mongoVersion !== expectedMongoVersion) {
   throw new Error(`Expected MongoDB ${expectedMongoVersion}; replica set reported ${evidence.mongoVersion}.`);
 }

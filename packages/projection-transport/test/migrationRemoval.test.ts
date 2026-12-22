@@ -8,7 +8,9 @@ const files = [
   'packages/projection-worker-core/src/createGreenfieldProjectionCommitCoordinator.ts',
   'packages/projection-worker-core/src/greenfieldDefinitionTurn.ts',
   'packages/projection-runtime-store-inmemory/src/InMemoryGreenfieldProjectionStore.ts',
-  'packages/projection-runtime-store-mongodb/src/store/sourceCommitV2.ts',
+  'packages/projection-runtime-store-mongodb/src/MongoProjectionStore.ts',
+  'packages/projection-runtime-store-mongodb/src/MongoGreenfieldProjectionStore.ts',
+  'packages/projection-runtime-store-mongodb/src/greenfield/writes.ts',
   'packages/projection-transport/src/index.ts'
 ];
 

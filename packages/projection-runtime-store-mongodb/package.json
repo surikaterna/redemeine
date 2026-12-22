@@ -39,7 +39,6 @@
   },
   "private": true,
   "dependencies": {
-    "@redemeine/projection": "workspace:*",
     "@redemeine/projection-runtime-core": "workspace:*",
     "mongodb": "^6.18.0"
   },

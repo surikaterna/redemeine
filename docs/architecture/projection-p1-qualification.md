@@ -8,13 +8,13 @@ The single-coordinator, all-target atomic P1 implementation is retired. This pag
 | --- | --- | --- |
 | `.1` contracts | UUID22, sequence zero, complete commit envelopes, all three dedupe strategies, scalar checkpoints, registry validation, installed declarations | `pnpm run test:projection-consumer-types`; workspace tests and boundaries |
 | `.2` reducer/coordinator | Indexed reduction and P/N/Q mixed execution retired; independent lane serialization and cleanup retained | worker package tests |
-| `.3` stores | Mongo conformance, snapshot/majority transactions, none zero dedupe operations, inline warning/capacity rejection, unknown outcomes | Mongo store package tests; `pnpm run test:projection-mongo-real` |
+| `.3` stores | Mongo conformance, snapshot/majority transactions, guarded array updates, conflict rollback, scalar links, driver retry | Mongo store package tests; `pnpm run test:projection-mongo-real` |
 | `.4` ordering/transport | Tapeworm complete writer, hinted range and incomplete history | `pnpm run test:projection-real-stack` |
 | `.5` store controls | Scoped manual seed, seed storage rollback and membership controls, not adoption | `pnpm run test:projection-real-stack`; `pnpm run test:projection-mongo-real` |
 
 ## Indexed executor retirement
 
-`6cbccc77` had **15 transport cases**. The following table maps the **16** standalone labels at `5a776384` (#206) to the current **10**, plus five earlier retirements. The `indexed` receipt section now means indexed range access only.
+`6cbccc77` had **15 transport cases**. The following table maps the **16** standalone labels at `5a776384` (#206) to the **10 at #207**, plus five earlier retirements. The `indexed` receipt section now means indexed range access only.
 
 | Predecessor | Current scope |
 | --- | --- |
@@ -30,7 +30,7 @@ The single-coordinator, all-target atomic P1 implementation is retired. This pag
 | `seed-storage-boundaries`, `seed-storage-rollback` | Retained history, ownership, metadata, envelopes and transaction rollback. |
 | `set-gap-attach`, `native-seeded-attach`, `seed-retry`, `two-joined-definition-bindings`, `mixed-definition-bindings` | Retired. No indexed seed sequencing, committed-prefix replay, store readiness orchestration or queue coverage after all definitions. |
 
-The [authenticated worker receipt](joined-projection-cutover.md) is separate. The Mongo store receipt's **15 round-trip outputs** exercise direct requests and captures (cold/warm/legacy, recording, fanout, write races, empty receipt identity, own progress, signed zero, strict boundaries and Date replacement), not executor plans.
+The [authenticated worker receipt](joined-projection-cutover.md) is separate. The [#208 disposition](mongo-source-turn-retirement.md) maps the 15 source-turn outputs, ten standalone cases and eight authenticated cases. The current standalone receipt has **eight** scenarios: writer, gap, manual seed, membership rollback, collation, invalid rows/retry, provenance and seed rollback. Core budgets, malformed absences and raw seed envelopes are separate contract tests, not Mongo evidence.
 
 No compatibility path remains for manual or polled dispatch, registry-driven definition selection, source-order repair, `none` redelivery, scalar/reverse routing, whole-source replay suppression, indexed discovery/conflict retries, seed failure reconfirmation or worker state diagnostics. Remaining core ports and manifest validators are not a hosted admission or continuity guarantee. Keep [historical controls](projection-historical-controls.md) isolated, including the native `bf7b198` modifier arm. No performance, rollout or recovery parity is inferred.
 
@@ -76,7 +76,7 @@ Default receipt names under `${TMPDIR:-/tmp}` include the Git SHA and MongoDB ve
 
 ## In-memory storage retirement
 
-The V3, source-turn, link and witnessed joined memory stores and their test instances are retired. The unified store and test depot remain. The matrix now has three cases, not four: authored execution in memory and on live Mongo, plus Mongo fixture watermarks and rejection. Membership fence budgets and seed storage now exercise Mongo only. They do not establish unified memory fence or seed parity.
+The V3, source-turn, link and witnessed joined memory stores and their test instances are retired. The unified store and test depot remain. The matrix now has three cases, not four: authored execution in memory and on live Mongo, plus Mongo fixture watermarks and rejection. The matrix does not establish source-turn or memory fence parity.
 
 ## Historical source-progress benchmark
 

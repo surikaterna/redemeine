@@ -38,10 +38,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec turbo run build --filter=@redemeine/projection-runtime-store-mongodb... --filter=@redemeine/projection-transport...
-      - name: Run real MongoDB replica-set suite
+      - name: Run real MongoDB CRUD, atomic writes and V3 matrix
         env:
           REDEMEINE_ZYFY3_RECEIPT_PATH: ${{ runner.temp }}/replica-set.json
-        run: pnpm run test:projection-mongo-real
+        run: |
+          pnpm run test:projection-mongo-real
+          test -s "$REDEMEINE_ZYFY3_RECEIPT_PATH"
       - name: Run real MongoDB writer, range, membership and seed storage suites
         env:
           REDEMEINE_ZYFY4_RECEIPT_PATH: ${{ runner.temp }}/transport.json

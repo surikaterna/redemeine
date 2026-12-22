@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createProjection, joinInitializer, type JoinSeedPosition, type JoinSeedProvenance } from '@redemeine/projection';
-import type { ProjectionChangesRecord, ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
 import { bindJoinSeedReader, type JoinSeedRead } from '@redemeine/projection-worker-core';
 import { orderId } from './joinMembershipFixture';
 import { createProjection as createPublicProjection } from '../../projection/src';
@@ -114,23 +113,4 @@ export function evidence(aggregateId: string, from: 'projection' | 'snapshot', p
     seedGeneration: 'producer-g1',
     position
   };
-}
-
-export interface Backend<TState = State> {
-  store(): ProjectionSourceCommitStorePort<TState>;
-  history(): Promise<readonly ProjectionChangesRecord[]>;
-}
-
-export async function read(backend: Backend, sourceId: string, ...targetDocumentIds: string[]) {
-  const result = await backend.store().loadProjectionSourceCommitSnapshot({
-    projectionName: 'boards',
-    projectionGeneration: generation,
-    joinMembership: 'set-v1',
-    joinSeedVersion: 1,
-    targetDocumentIds,
-    links: [path],
-    progressStrategy: 'own_record',
-    sourceId
-  });
-  return { row: result.joinMemberships![0]!, progress: result.ownRecordSequence, states: result.targets.map((target) => target.state) };
 }
