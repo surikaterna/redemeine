@@ -83,6 +83,14 @@ function checkStandalone(tsc, projectionTarball) {
 }
 
 const retiredRuntimeValues = [
+  'matchesProjectionChangeRecordingScope',
+  'ProjectionChangeRecordingPolicyMismatchError',
+  'hasMatchingProjectionRegistryIdentity',
+  'isProjectionSha256Digest',
+  'validateProjectionQueueRegistryManifest',
+  'ProjectionDispatchBindingMismatchError',
+  'matchesProjectionDispatchBinding',
+  'createProjectionDispatchBindingProof',
   'DEFAULT_PROJECTION_POISON_CLASSIFICATION_MODEL',
   'classifyProjectionEnvelopeCandidate',
   'evaluateCutoverReadiness',
@@ -96,6 +104,48 @@ const retiredRuntimeValues = [
 
 const retiredRuntimeTypes = [
   ...retiredRuntimeValues,
+  'IProjectionStore',
+  'ProjectionAtomicWrite',
+  'ProjectionDocumentWrite',
+  'ProjectionLinkWrite',
+  'ProjectionDedupeWrite',
+  'ProjectionDedupeKeyEncoded',
+  'ProjectionDedupeRetentionCleanupPolicy',
+  'ProjectionDedupeRetentionPolicy',
+  'ProjectionStoreAtomicManyCommittedResult',
+  'ProjectionStoreAtomicManyRejectedResult',
+  'ProjectionStoreAtomicManyResult',
+  'ProjectionDocumentWriteMode',
+  'ProjectionStoreRfc6902Operation',
+  'ProjectionStoreFailureCategory',
+  'ProjectionStoreWriteFailure',
+  'ProjectionStoreWritePrecondition',
+  'ProjectionStoreFullDocumentWrite',
+  'ProjectionStorePatchDocumentWrite',
+  'ProjectionStoreDocumentWrite',
+  'ProjectionStoreDedupeWrite',
+  'ProjectionStoreAtomicWrite',
+  'ProjectionStoreCommitAtomicManyRequest',
+  'ProjectionStoreContract',
+  'ProjectionStoreDurableDedupeContract',
+  'ProjectionStoreAtomicManyContract',
+  'ProjectionStoreDedupeRetentionContract',
+  'ProjectionStoreWriteWatermark',
+  'ProjectionChangeRecordingScope',
+  'ProjectionSourceCoverage',
+  'ProjectionSourceDispatchAdmission',
+  'ProjectionCutoverStrategyScope',
+  'ProjectionSourceCoverageAdvance',
+  'ProjectionSourceOrderPort',
+  'ProjectionSha256Digest',
+  'ProjectionRegistryDefinitionManifest',
+  'ProjectionRegistryManifestIdentity',
+  'ProjectionQueueRegistryManifest',
+  'ProjectionQueueRegistryBinding',
+  'ProjectionQueueRegistryBindResult',
+  'ProjectionQueueRegistryBindingPort',
+  'IProjectionLinkStore',
+  'ProjectionDispatchBindingProof',
   ...`IngressPriority ResumeToken EnvelopeMetadata IngressEnvelope RoutingKey RouterFanoutEnvelope RouterDecision
     PoisonClass PoisonHandlingAction PoisonClassificationModel PoisonClassifier EnvelopeValidationCandidate
     EnvelopeValidValidationResult EnvelopePoisonValidationResult EnvelopeValidationResult EnvelopeValidator
@@ -128,6 +178,7 @@ const retiredRuntimeTypes = [
 ];
 
 const retiredAdapterTypes = {
+  '@redemeine/projection-runtime-core': retiredRuntimeTypes,
   '@redemeine/projection-runtime-store-inmemory': [
     'InMemoryProjectionStore',
     'InMemoryProjectionLinkStore',
@@ -290,10 +341,8 @@ import {
 } from '@redemeine/projection';
 import {
   projectionUuidToBase64Url22,
-  type ProjectionDedupeKeyEncoded,
-  type ProjectionDedupeRetentionCleanupPolicy,
-  type ProjectionDedupeRetentionPolicy,
-  type ProjectionStoreDurableDedupeContract,
+  type Checkpoint,
+  type Cursor,
   type IEventSubscription,
   type EventStoreCatchUpReader,
   EventStoreCatchUpSubscription,
@@ -301,11 +350,9 @@ import {
   type ProjectionCommitDefinition as RuntimeCommitDefinition,
   type ProjectionCompleteCommitRangeRequest,
   type ProjectionNoCommitProgress,
-  type ProjectionQueueRegistryManifest,
   type ProjectionSourceCheckpoint,
   type ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
-${retiredRuntimeTypes.map((name) => `// @ts-expect-error Retired runtime type\nimport type { ${name} } from '@redemeine/projection-runtime-core';`).join('\n')}
 import {
   createGreenfieldProjectionCommitCoordinator, type ProjectionCommitDispatch, type ProjectionCommitDispatchOutcome
 } from '@redemeine/projection-worker-core';
@@ -452,12 +499,6 @@ const unboundedRange: ProjectionCompleteCommitRangeRequest = {
 // The runtime validator tests cannot detect widened declarations.
 // @ts-expect-error none carries no projection checkpoint
 const invalidNone = { strategy: 'none', source: { finalSequence: 0 } } satisfies ProjectionNoCommitProgress;
-// @ts-expect-error manifest identity is mandatory
-const missingIdentity: Pick<ProjectionQueueRegistryManifest, 'identity'> = {};
-// @ts-expect-error selectors cannot be null
-const invalidSelectors: ProjectionQueueRegistryManifest['definitions'][number]['sourceSelectors'] = null;
-// @ts-expect-error anchors are a UUID-to-sequence record
-const invalidAnchors: ProjectionQueueRegistryManifest['sourceStartAnchors'] = [];
 void [wrongPartialState, unsafePartialNarrowState, wrongExtended, wrongExplicitEvent, unsafeWideEventSource, unsafeNarrowStateSource, invalidCheckpoint, unboundedRange];
 `
   );
@@ -489,7 +530,6 @@ for (const [pkg, names] of Object.entries(${JSON.stringify(retiredAdapterTypes)}
   const adapter = await import(pkg);
   for (const name of names) assert.ok(!(name in adapter), name);
 }
-for (const name of ${JSON.stringify(retiredRuntimeValues)}) assert.ok(!(name in runtime), name);
 assert.equal(typeof runtime.EventStoreCatchUpSubscription, 'function');
 assert.equal(typeof runtime.selectJoinTargets, 'function');
 
@@ -544,6 +584,14 @@ const input = {
     eventIndex: 0, streamVersion: 1, type: 'counter.incremented.event',
     payload: { nested: JSON.parse('['.repeat(4000) + '0' + ']'.repeat(4000)) }, timestamp: '2026-12-02T00:00:00Z' }]
 };
+assert.equal(runtime.isProjectionJsonValue(input), true);
+assert.equal(runtime.isProjectionJsonValue({ nested: Object.create(null) }), false);
+const bounds = { sourceId, afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 100000 };
+const encodedByteLength = Buffer.byteLength(JSON.stringify(input));
+const page = { status: 'complete', commits: [{ commit: input, encodedByteLength }],
+  encodedByteLength, continuationAfterSequence: 0, hasMore: false };
+assert.equal(runtime.validateCompleteCommitRange(bounds, page).valid, true);
+assert.deepEqual(runtime.validateCompleteCommitRange({ ...bounds, maxBytes: encodedByteLength - 1 }, page).issues, ['max_bytes']);
 assert.equal((await dispatch.process(input)).status, 'completed');
 assert.equal((await dispatch.process(input)).status, 'completed');
 const view = greenfieldStore.inspectTarget({
@@ -563,13 +611,15 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
     join(temporaryDirectory, 'adapters.mts'),
     [
       '/// <reference types="node" />',
+      "import type { ProjectionCompleteCommitRangeReader, ProjectionGreenfieldCommitStore } from '@redemeine/projection-runtime-core';",
+      "type UnifiedCommit = ProjectionGreenfieldCommitStore['commitProjectionSourceCommit'];",
       "import type { MongoGreenfieldProjectionStore, MongoGreenfieldProjectionStoreOptions, MongoGreenfieldCommitResolution, MongoGreenfieldProjectionRegistration } from '@redemeine/projection-runtime-store-mongodb';",
       "type Unified = MongoGreenfieldProjectionStore['commitProjectionSourceCommit'];",
       "import type { ProjectionCommitRegistryInput, JoinSeedReader } from '@redemeine/projection-worker-core';",
       "import type { TapewormMongoRangeReader, TapewormMongoRangeQueryObservation } from '@redemeine/projection-transport';",
       'declare const range: TapewormMongoRangeReader;',
       'const observation: TapewormMongoRangeQueryObservation = range.getQueryObservation();',
-      'const read = range.readCompleteRange;',
+      'const bounded: ProjectionCompleteCommitRangeReader = range;',
       '// @ts-expect-error No accepted-boundary lookup',
       'range.probeSource;',
       '// @ts-expect-error No high-watermark observation',
@@ -589,6 +639,12 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
       '--eval',
       `
     const assert = require('node:assert/strict');
+    const core = '@redemeine/projection-runtime-core';
+    assert.throws(() => require(core), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    import(core).then((runtime) => {
+      for (const name of ${JSON.stringify(retiredRuntimeValues)}) assert.ok(!(name in runtime), name);
+      assert.equal(typeof runtime.validateCompleteCommitRange, 'function');
+    });
     const name = '@redemeine/projection-runtime-store-mongodb';
     assert.throws(() => require(name), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
     import(name).then((adapter) => {
