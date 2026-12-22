@@ -19,10 +19,10 @@ export const joinedReceiptFileOps: JoinedReceiptFileOps = {
 // Keep the expected inventory independent of the cases the scenario runner actually completed.
 export function expectedJoinedCases(database: string): string[] {
   return ['A', 'B'].flatMap((projection) => [
-    `${database}.${projection}:new_link_dedupe_collections_empty_before_seed`,
+    `${database}.${projection}:unified_views_engine_empty_before_seed`,
     `${database}.${projection}:operator_insert_only_worker_read_only_before_turn`,
-    `${database}.${projection}:scalar_target_updated_by_worker_store`,
-    `${database}.${projection}:second_worker_read_only_after_turn_and_link_change`
+    `${database}.${projection}:unified_member_updated_with_own_progress`,
+    `${database}.${projection}:both_workers_read_only_after_unsubscribe`
   ]);
 }
 

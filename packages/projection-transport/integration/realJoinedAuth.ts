@@ -24,7 +24,7 @@ export async function createJoinedUsers(root: MongoClient, rootUri: string, data
   const operatorPassword = randomBytes(24).toString('hex');
   const workerPassword = randomBytes(24).toString('hex');
   const collectionActions = ['find', 'insert', 'update', 'remove', 'createIndex', 'listIndexes'];
-  const collections = ['A_documents', 'A_links', 'A_dedupe', 'B_documents', 'B_links', 'B_dedupe'];
+  const collections = ['A_documents', 'A_engine', 'B_documents', 'B_engine'];
   await db.createCollection('joined_approvals');
   for (const collection of collections) await db.createCollection(collection);
   await db.command({
@@ -32,10 +32,10 @@ export async function createJoinedUsers(root: MongoClient, rootUri: string, data
     privileges: [
       { resource: { db: database, collection: 'joined_approvals' }, actions: ['find', 'insert'] },
       ...collections
-        .filter((collection) => collection.endsWith('_links'))
+        .filter((collection) => collection.endsWith('_engine'))
         .map((collection) => ({
           resource: { db: database, collection },
-          actions: ['find', 'insert', 'update']
+          actions: ['insert']
         })),
       ...collections
         .filter((collection) => collection.endsWith('_documents'))

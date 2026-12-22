@@ -15,14 +15,29 @@ const evidence = JSON.parse(await readFile(evidencePath, 'utf8')) as Record<stri
 const expectedMongoVersion = required('REDEMEINE_EXPECTED_MONGO_VERSION');
 assert.equal(evidence.cleanup, 'database-dropped');
 assert.equal(evidence.driverUnknownCommitRetries, 1);
-assert.deepEqual(evidence.checks, ['guarded-array-write', 'atomic-many-rollback', 'bson-crud', 'atomic-link-cursor-dedupe', 'oversized-batch-rejection']);
+assert.deepEqual(evidence.checks, [
+  'unified-same-transaction-commit-retry',
+  'unified-history-rejection-rolls-back-view-and-progress',
+  'unified-portable-bson-after-repair',
+  'unified-negative-zero-rejected-before-write'
+]);
 if (evidence.mongoVersion !== expectedMongoVersion) {
   throw new Error(`Expected MongoDB ${expectedMongoVersion}; replica set reported ${evidence.mongoVersion}.`);
 }
+const matrix = JSON.parse(await readFile(required('REDEMEINE_MATRIX_RESULTS'), 'utf8'));
+assert.equal(matrix.success, true);
+assert.equal(matrix.testResults.length, 1);
+const suite = 'RT3-13 unified authored fanout, replay and ordered commits';
+const matrixCases = matrix.testResults[0].assertionResults.map(({ fullName, status }: { fullName: string; status: string }) => {
+  assert.equal(status, 'passed');
+  return fullName;
+});
+assert.deepEqual(matrixCases, [`${suite} inmemory`, `${suite} live MongoDB (REDEMEINE_MATRIX_MONGO_URI)`]);
 const listed = execFileSync('docker', ['ps', '-a', '--format', '{{.Names}}'], { encoding: 'utf8' });
 if (listed.split('\n').includes(container)) throw new Error('Mongo container cleanup was not completed.');
 const receipt = {
   ...evidence,
+  matrixCases,
   gitSha: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   scenario: 'projection-store-real-replica-set',
   image: { mongo: required('REDEMEINE_MONGO_DIGEST') },

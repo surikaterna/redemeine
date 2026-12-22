@@ -127,13 +127,6 @@ const retiredRuntimeTypes = [
   'ProjectionCatchupPollingAdapter'
 ];
 
-const retiredMongoMembers = [
-  'projectionChangesCapability',
-  'sourceCommitSnapshotCapability',
-  'initializeProjectionSourceCommitStore',
-  'loadProjectionSourceCommitSnapshot',
-  'commitProjectionSourceCommit'
-];
 const retiredAdapterTypes = {
   '@redemeine/projection-runtime-store-inmemory': [
     'InMemoryProjectionStore',
@@ -187,6 +180,43 @@ const retiredAdapterTypes = {
     'JoinedLinkTuple'
   ],
   '@redemeine/projection-runtime-store-mongodb': [
+    'Checkpoint',
+    'ProjectionAtomicWrite',
+    'ProjectionDedupeWrite',
+    'IProjectionStore',
+    'IProjectionLinkStore',
+    'ProjectionStoreAtomicManyCommittedResult',
+    'ProjectionStoreAtomicManyRejectedResult',
+    'ProjectionStoreAtomicManyResult',
+    'ProjectionStoreRfc6902Operation',
+    'ProjectionStoreFailureCategory',
+    'ProjectionStoreWriteFailure',
+    'ProjectionStoreWritePrecondition',
+    'ProjectionStoreFullDocumentWrite',
+    'ProjectionStorePatchDocumentWrite',
+    'ProjectionStoreDocumentWrite',
+    'ProjectionStoreDedupeWrite',
+    'ProjectionStoreAtomicWrite',
+    'ProjectionStoreCommitAtomicManyRequest',
+    'MongoCollectionLike',
+    'MongoProjectionStoreOptions',
+    'MongoPatchPlanTelemetryEvent',
+    'MongoPatchPlanMode',
+    'MongoProjectionLinkStoreOptions',
+    'ProjectionDocumentRecord',
+    'ProjectionDedupeRecord',
+    'ProjectionLinkRecord',
+    'MongoProjectionStore',
+    'MongoProjectionLinkStore',
+    'toLinkId',
+    'patch6902ToMongoUpdatePlan',
+    'createPatchPlanTelemetryReport',
+    'MongoPatchPlanTelemetryReport',
+    'MongoPatchPlanModeSummary',
+    'MongoPatchLengthStats',
+    'MongoPatchCompiledPlan',
+    'MongoPatchFallbackPlan',
+    'MongoPatchUpdatePlan',
     'MongoJoinedSourceCommitBootstrap',
     'MongoProjectionDedupeWarning',
     'MongoSourceCommitReconciliation',
@@ -481,12 +511,7 @@ const require = createRequire(import.meta.url);
 const mongoName = '@redemeine/projection-runtime-store-mongodb';
 assert.throws(() => require(mongoName), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
 const mongo = await import(mongoName);
-for (const key of ['MongoProjectionStore', 'MongoProjectionLinkStore', 'MongoGreenfieldProjectionStore', 'patch6902ToMongoUpdatePlan', 'createPatchPlanTelemetryReport']) {
-  assert.equal(typeof mongo[key], 'function');
-}
-const direct = new mongo.MongoProjectionStore({});
-for (const key of ${JSON.stringify(retiredMongoMembers)}) assert.ok(!(key in direct), key);
-for (const key of ['save', 'load', 'resolveTarget', 'commitAtomicMany', 'getCheckpoint', 'getDedupeCheckpoint']) assert.equal(typeof direct[key], 'function');
+assert.deepEqual(Object.keys(mongo), ['MongoGreenfieldProjectionStore']);
 assert.equal(typeof mongo.MongoGreenfieldProjectionStore.prototype.commitProjectionSourceCommit, 'function');
 const dist = new URL('./node_modules/@redemeine/projection/dist/', import.meta.url);
 assert.equal(import.meta.resolve(name), new URL('index.js', dist).href);
@@ -538,19 +563,7 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
     join(temporaryDirectory, 'adapters.mts'),
     [
       '/// <reference types="node" />',
-      "import type { MongoProjectionStore, MongoProjectionStoreOptions, MongoGreenfieldProjectionStore, MongoProjectionLinkStore } from '@redemeine/projection-runtime-store-mongodb';",
-      "type Options = 'collection' | 'linkCollection' | 'dedupeCollection' | 'mongoClient' | 'transactionOptions' | 'now' | 'patchPlanTelemetry' | 'patchPlanCacheMaxEntries';",
-      'type Absent<T extends never> = T;',
-      "import type { ProjectionDocumentRecord, ProjectionLinkRecord, ProjectionDedupeRecord, MongoCollectionLike } from '@redemeine/projection-runtime-store-mongodb';",
-      "type DocumentFields = Absent<Exclude<keyof ProjectionDocumentRecord, '_id' | 'state' | 'checkpoint' | 'updatedAt'>>;",
-      "type LinkFields = Absent<Exclude<keyof ProjectionLinkRecord, '_id' | 'aggregateType' | 'aggregateId' | 'targetDocId' | 'createdAt'>>;",
-      "type DedupeFields = Absent<Exclude<keyof ProjectionDedupeRecord, '_id' | 'checkpoint' | 'updatedAt'>>;",
-      "type Collection = Absent<Extract<keyof MongoCollectionLike, 'find' | 'namespace' | 'createIndex' | 'listIndexes'>>;",
-      "type Scalar = MongoProjectionLinkStore['resolveTarget'];",
-      'type Extra = Absent<Exclude<keyof MongoProjectionStoreOptions, Options>>;',
-      'type Missing = Absent<Exclude<Options, keyof MongoProjectionStoreOptions>>;',
-      `type Retired = Absent<Extract<keyof MongoProjectionStore, ${retiredMongoMembers.map((key) => `'${key}'`).join(' | ')}>>;`,
-      "type Batch = MongoProjectionStore['commitAtomicMany'];",
+      "import type { MongoGreenfieldProjectionStore, MongoGreenfieldProjectionStoreOptions, MongoGreenfieldCommitResolution, MongoGreenfieldProjectionRegistration } from '@redemeine/projection-runtime-store-mongodb';",
       "type Unified = MongoGreenfieldProjectionStore['commitProjectionSourceCommit'];",
       "import type { ProjectionCommitRegistryInput, JoinSeedReader } from '@redemeine/projection-worker-core';",
       "import type { TapewormMongoRangeReader, TapewormMongoRangeQueryObservation } from '@redemeine/projection-transport';",
@@ -569,6 +582,23 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
   copyFileSync(join(temporaryDirectory, 'adapters.mts'), join(temporaryDirectory, 'adapters.cts'));
   // Adapter roots expose one declaration entry for both consumer modes.
   checkTypes(tsc, 'adapters.cts', 'index.d.ts');
+  run(
+    process.execPath,
+    [
+      '--input-type=commonjs',
+      '--eval',
+      `
+    const assert = require('node:assert/strict');
+    const name = '@redemeine/projection-runtime-store-mongodb';
+    assert.throws(() => require(name), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    import(name).then((adapter) => {
+      assert.deepEqual(Object.keys(adapter), ['MongoGreenfieldProjectionStore']);
+      assert.equal(typeof adapter.MongoGreenfieldProjectionStore.prototype.commitProjectionSourceCommit, 'function');
+    });
+  `
+    ],
+    { cwd: temporaryDirectory }
+  );
   checkTypes(tsc, 'join-initializer.mts', 'index.d.ts');
   checkTypes(tsc, 'join-initializer.cts', 'index.d.cts');
   run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit', 'false'], { cwd: temporaryDirectory });

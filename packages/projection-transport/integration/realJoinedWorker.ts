@@ -1,5 +1,10 @@
-import { MongoClient, type Collection, type Db, type Document } from 'mongodb';
-import { MongoProjectionStore, type ProjectionDocumentRecord, type ProjectionLinkRecord } from '@redemeine/projection-runtime-store-mongodb';
+import { randomUUID } from 'node:crypto';
+import { MongoClient, type Db, type Document } from 'mongodb';
+import { projectionGreenfieldMemberKey, projectionGreenfieldCursorKey } from '@redemeine/projection-runtime-core';
+import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
+import { createGreenfieldProjectionCommitCoordinator } from '@redemeine/projection-worker-core';
+import { orderId, turn } from './joinMembershipFixture';
+import { path, viewFixture } from './joinSeedFixture';
 import { createJoinedUsers, verifyOperatorWriteOnce, verifyWorkerApprovalRights, type JoinedAuthFixture, type PermissionRecord } from './realJoinedAuth';
 const uri = process.env.REDEMEINE_MONGO_URI;
 if (!uri) throw new Error('REDEMEINE_MONGO_URI required');
@@ -10,82 +15,59 @@ function assert(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
 
-interface Scenario {
-  readonly projectionName: string;
-  readonly auth: JoinedAuthFixture;
-  readonly links: Collection<Document & { _id: string }>;
-  readonly documents: Collection<Document & { _id: string }>;
-  readonly scopedId: string;
-}
+type Row = Document & { _id: string };
 
-async function prepare(auth: JoinedAuthFixture, db: Db, projectionName: string): Promise<Scenario> {
-  const links = db.collection<Document & { _id: string }>(`${projectionName}_links`);
-  const documents = db.collection<Document & { _id: string }>(`${projectionName}_documents`);
-  await documents.insertOne({ _id: 'target', state: { count: 0 } });
-  const scopedId = 'Order:one';
-  const scope = `${db.databaseName}.${projectionName}`;
-  assert(
-    (await links.countDocuments()) === 0 && (await auth.workerDb.collection(`${projectionName}_dedupe`).countDocuments()) === 0,
-    'Fresh link and dedupe collections required'
-  );
-  cases.push(`${scope}:new_link_dedupe_collections_empty_before_seed`);
+async function prepare(auth: JoinedAuthFixture, db: Db, generation: string) {
+  const scope = `${db.databaseName}.${generation}`;
+  const viewCollection = `${generation}_documents`;
+  const engineCollection = `${generation}_engine`;
+  const views = db.collection<Row>(viewCollection);
+  const engine = db.collection<Row>(engineCollection);
+  assert((await views.countDocuments()) === 0 && (await engine.countDocuments()) === 0, 'Fresh collections required');
+  cases.push(`${scope}:unified_views_engine_empty_before_seed`);
   const marker = { _id: scope, approvedBy: 'operator' };
   const records = auth.operatorDb.collection<PermissionRecord>('joined_approvals');
   await records.insertOne(marker);
   await verifyOperatorWriteOnce(records, marker);
   await verifyWorkerApprovalRights(auth.workerDb.collection('joined_approvals'), scope);
   cases.push(`${scope}:operator_insert_only_worker_read_only_before_turn`);
-  await links.insertOne({
-    _id: scopedId,
-    aggregateType: 'Order',
-    aggregateId: 'one',
-    targetDocId: 'target',
-    createdAt: new Date().toISOString()
+  const { definition, reader } = viewFixture(async () => {
+    throw new Error('Unexpected seed read');
   });
-  assert((await links.countDocuments()) === 1, 'Only the scoped seed may exist');
-  return { auth, projectionName, links, documents, scopedId };
+  const registration = { projectionName: definition.name, projectionGeneration: generation };
+  const member = projectionGreenfieldMemberKey(registration, path);
+  await views.insertOne({ _id: 'target', revision: 1, incarnation: randomUUID(), state: { total: 0, effects: [] } });
+  await auth.operatorDb.collection<Row>(engineCollection).insertOne({ _id: member, kind: 'members', targetDocumentIds: ['target'] });
+  assert((await engine.countDocuments()) === 1, 'Only the scoped seed may exist');
+  const store = new MongoGreenfieldProjectionStore({
+    client: auth.worker,
+    database: db.databaseName,
+    engineCollection,
+    projections: [{ ...registration, directOnly: false, viewCollection }]
+  });
+  return { scope, registration, definition, reader, store, views, engine, member };
 }
 
-async function commitSeededTarget(s: Scenario): Promise<void> {
-  const { auth, projectionName, documents } = s;
-  const db = auth.workerDb;
-  const store = new MongoProjectionStore<{ count: number }>({
-    collection: db.collection<ProjectionDocumentRecord<{ count: number }>>(`${projectionName}_documents`),
-    linkCollection: db.collection<ProjectionLinkRecord>(`${projectionName}_links`),
-    dedupeCollection: db.collection(`${projectionName}_dedupe`),
-    mongoClient: auth.worker
-  });
-  const id = await store.resolveTarget('Order', 'one');
-  assert(id === 'target', 'Missing seeded scalar link');
-  const state = await store.load(id);
-  assert(state?.count === 0, 'Missing seeded document');
-  const checkpoint = { sequence: 1 };
-  await store.commitAtomic({
-    documents: [{ documentId: id, state: { count: state.count + 1 }, checkpoint }],
-    cursorKey: 'cursor',
-    cursor: checkpoint,
-    links: [],
-    dedupe: { upserts: [{ key: 'one', checkpoint }] }
-  });
-  assert((await store.getDedupeCheckpoint('one'))?.sequence === 1, 'Worker dedupe write missing');
-  assert((await documents.findOne({ _id: id }))?.state?.count === 1, 'Worker update missing');
-  cases.push(`${db.databaseName}.${projectionName}:scalar_target_updated_by_worker_store`);
-}
-
-async function verifyAfterTurn({ links, scopedId, auth, projectionName }: Scenario) {
-  const removed = await links.updateOne({ _id: scopedId }, { $set: { targetDocId: null } });
-  assert(removed.modifiedCount === 1, 'Expected the original scoped link');
-  await links.insertOne({
-    _id: 'Order:new',
-    aggregateType: 'Order',
-    aggregateId: 'new',
-    targetDocId: 'target',
-    createdAt: new Date().toISOString()
-  });
-  const scope = `${auth.workerDb.databaseName}.${projectionName}`;
-  await verifyWorkerApprovalRights(auth.workerDb.collection('joined_approvals'), scope);
-  await verifyWorkerApprovalRights(auth.secondWorkerDb.collection('joined_approvals'), scope);
-  cases.push(`${scope}:second_worker_read_only_after_turn_and_link_change`);
+async function exerciseWorker(auth: JoinedAuthFixture, db: Db, generation: string) {
+  const { scope, registration, definition, reader, store, views, engine, member } = await prepare(auth, db, generation);
+  try {
+    const { process } = createGreenfieldProjectionCommitCoordinator({ store, definitions: [{ definition, generation, joinSeedReaders: [reader] }] });
+    const source = randomUUID();
+    const cursor = { _id: projectionGreenfieldCursorKey(registration, 'target', source) };
+    const delta = turn(source, 0, orderId, [['delta', { amount: 1 }]]);
+    assert((await process(delta)).status === 'completed', 'Worker failed to apply delta');
+    assert((await views.findOne({ _id: 'target' }))?.state.total === 1, 'Worker update missing');
+    assert((await engine.findOne(cursor))?.sequence === 0, 'Worker progress missing');
+    cases.push(`${scope}:unified_member_updated_with_own_progress`);
+    assert((await process(turn(source, 1, orderId, [['unlink']]))).status === 'completed', 'Worker failed to unsubscribe');
+    assert(!(await engine.findOne({ _id: member })), 'Membership not removed');
+    assert((await engine.findOne(cursor))?.sequence === 1, 'Unsubscribe progress missing');
+    await verifyWorkerApprovalRights(auth.workerDb.collection('joined_approvals'), scope);
+    await verifyWorkerApprovalRights(auth.secondWorkerDb.collection('joined_approvals'), scope);
+    cases.push(`${scope}:both_workers_read_only_after_unsubscribe`);
+  } finally {
+    await store.close();
+  }
 }
 
 async function cleanup(auth: JoinedAuthFixture, adminDb: Db): Promise<void> {
@@ -108,9 +90,7 @@ async function run(): Promise<void> {
   const mongoVersion = (await root.db('admin').admin().command({ buildInfo: 1 })).version;
   try {
     for (const projectionName of ['A', 'B']) {
-      const scenario = await prepare(auth, adminDb, projectionName);
-      await commitSeededTarget(scenario);
-      await verifyAfterTurn(scenario);
+      await exerciseWorker(auth, adminDb, projectionName);
     }
   } finally {
     await cleanup(auth, adminDb);

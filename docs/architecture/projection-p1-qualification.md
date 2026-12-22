@@ -8,7 +8,7 @@ The single-coordinator, all-target atomic P1 implementation is retired. This pag
 | --- | --- | --- |
 | `.1` contracts | UUID22, sequence zero, complete commit envelopes, all three dedupe strategies, scalar checkpoints, registry validation, installed declarations | `pnpm run test:projection-consumer-types`; workspace tests and boundaries |
 | `.2` reducer/coordinator | Indexed reduction and P/N/Q mixed execution retired; independent lane serialization and cleanup retained | worker package tests |
-| `.3` stores | Mongo conformance, snapshot/majority transactions, guarded array updates, conflict rollback, scalar links, driver retry | Mongo store package tests; `pnpm run test:projection-mongo-real` |
+| `.3` stores | [Unified Mongo](mongo-v3-retirement.md) transactions, history rollback, commit retry and portable values | Mongo store package tests; `pnpm run test:projection-mongo-real` |
 | `.4` ordering/transport | Tapeworm complete writer, hinted range and incomplete history | `pnpm run test:projection-real-stack` |
 | `.5` store controls | Scoped manual seed, seed storage rollback and membership controls, not adoption | `pnpm run test:projection-real-stack`; `pnpm run test:projection-mongo-real` |
 
@@ -76,7 +76,7 @@ Default receipt names under `${TMPDIR:-/tmp}` include the Git SHA and MongoDB ve
 
 ## In-memory storage retirement
 
-The V3, source-turn, link and witnessed joined memory stores and their test instances are retired. The unified store and test depot remain. The matrix now has three cases, not four: authored execution in memory and on live Mongo, plus Mongo fixture watermarks and rejection. The matrix does not establish source-turn or memory fence parity.
+The V3, source-turn, link and witnessed joined memory stores and their test instances are retired. The unified store and test depot remain. The matrix retains two authored cases in memory and on live Mongo. Mongo V3 watermarks and rejection are retired. The matrix does not establish source-turn or memory fence parity.
 
 ## Historical source-progress benchmark
 
