@@ -242,9 +242,6 @@ importers:
 
   packages/projection-runtime-store-mongodb:
     dependencies:
-      '@redemeine/projection':
-        specifier: workspace:*
-        version: link:../projection
       '@redemeine/projection-runtime-core':
         specifier: workspace:*
         version: link:../projection-runtime-core

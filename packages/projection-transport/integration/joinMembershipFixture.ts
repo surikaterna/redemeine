@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { type ProjectionJsonObject, type ProjectionSourceCommit, type ProjectionSourceCommitStorePort } from '@redemeine/projection-runtime-core';
+import { type ProjectionJsonObject, type ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 
 export const orderId = 'order-42';
 export type State = { id: string; visits: string[] };
@@ -28,16 +28,4 @@ export function turn(
       timestamp: '2026-11-19T00:00:00.000Z'
     })) as unknown as ProjectionSourceCommit['events']
   };
-}
-
-export function snapshot(store: ProjectionSourceCommitStorePort<State>, sourceId: string, targetDocumentIds: readonly string[] = [], links = [path]) {
-  return store.loadProjectionSourceCommitSnapshot({
-    projectionName: 'boards',
-    projectionGeneration: 'set-generation',
-    joinMembership: 'set-v1',
-    targetDocumentIds,
-    links,
-    progressStrategy: 'own_record',
-    sourceId
-  });
 }

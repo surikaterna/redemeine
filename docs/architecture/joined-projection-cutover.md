@@ -11,8 +11,7 @@ successful replay is not proof of complete history, a safe cutoff or ownership. 
 From `packages/projection-transport`, `bash integration/run-real-joined.sh` runs against
 MongoDB 8 with collection-scoped roles. A marker in the fixture's `joined_approvals`
 collection tests Mongo permissions only. It has no runtime approval semantics. For
-both A and B the worker reads a scoped revision-zero link and commits a direct source
-turn against an existing target. The receipt requires eight distinct database-qualified
+both A and B the worker resolves a seeded scalar link and updates its existing target through the independent Mongo store. The receipt requires eight distinct database-qualified
 cases and cleanup of fixture users, database and container. This is not an adoption,
 concurrent cutover, rollback or broker test.
 
@@ -23,7 +22,7 @@ assertions; no such metadata is produced now.
 
 | Previous case | Current disposition |
 | --- | --- |
-| `new_link_progress_transport_collections_empty_before_seed` | `new_link_progress_collections_empty_before_seed`; no transport collection. |
+| `new_link_progress_transport_collections_empty_before_seed` | `new_link_dedupe_collections_empty_before_seed`; no transport collection. |
 | `missing approval:rejected_no_adoption_or_coverage` | Retired inventory or approval rejection. |
 | `operator_insert_only_and_worker_approval_writes_denied_before_activation` | `operator_insert_only_worker_read_only_before_turn`; includes duplicate insert and denied update/delete. |
 | `omitted scoped seed:rejected_no_adoption_or_coverage` | Retired inventory or approval rejection. |
@@ -39,7 +38,7 @@ assertions; no such metadata is produced now.
 | `overflow:rejected_no_adoption_or_coverage` | Retired inventory or approval rejection. |
 | `wrong physical link handle:rejected_no_adoption_or_coverage` | Retired inventory or approval rejection. |
 | `independent_clients_same_approval_one_adoption_conflicting_handle_rejected` | Retired concurrent approval and handle conflict. |
-| `post_B_joined_target_updated_by_worker_store` | `joined_target_updated_by_worker_store`; direct commit, no B. |
+| `post_B_joined_target_updated_by_worker_store` | `scalar_target_updated_by_worker_store`; independent CRUD, no B. |
 | `worker_approval_writes_denied_after_activation_unsubscribe_restart` | `second_worker_read_only_after_turn_and_link_change`; both clients checked, no adoption restart. |
 | `changed_approval_digest_and_physical_handle_rejected_on_restart` | Retired restart identity checks. |
 | `multi:second_inventory_failure_snapshot_rolled_back_no_adoption_coverage_progress_or_approval_change` | Retired inventory transaction rollback, not source-turn rollback. |

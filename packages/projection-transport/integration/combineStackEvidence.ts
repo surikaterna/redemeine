@@ -37,22 +37,18 @@ assert.deepEqual(indexed.history, {
   seed: { manuallySeededLink: ['joined-own', 'v1', 'Customer', 'customer-17'].join('\0'), sequences: [4, 5] }
 });
 assert.equal(memberships.mongo, mongo);
-assert.deepEqual(memberships.fenceBudgets, ['mongo']);
 assert.equal(memberships.rollback, true);
 assert.equal(memberships.snapshotCollation, true);
 assert.equal(memberships.invalidRowsAndRetry, true);
-assert.equal(memberships.candidateAbsences, true);
 assert.equal(initialization.mongo, mongo);
-assert.deepEqual(initialization.seedStorage, ['history', 'ownership', 'metadata', 'envelopes']);
+assert.deepEqual(initialization.seedStorage, ['invalid-no-writes', 'membership', 'history']);
 assert.equal(initialization.committedAfterRollback, 0);
 
 const scenarios = [
   'writer-range',
   'retained-gap',
   'joined-manual-seed',
-  'membership-fence-budgets',
   'membership-rollback',
-  'candidate-absences',
   'snapshot-collation',
   'invalid-membership-and-retry',
   'seed-storage-boundaries',

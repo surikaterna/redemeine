@@ -1,45 +1,18 @@
-import type {
-  CommitProjectionSourceCommitRequest,
-  LoadProjectionSourceCommitSnapshotRequest,
-  ProjectionSourceCommitSnapshot
-} from '@redemeine/projection-runtime-core';
 import type { Checkpoint, IProjectionStore, ProjectionStoreCommitAtomicManyRequest } from './contracts';
-import { MongoSourceCommitEngine } from './MongoSourceCommitEngine';
 import { commitAtomicMany } from './store/commitAtomicMany';
 import { buildDocumentWriteOperation } from './store/documentWriteOperationBuilder';
 import { persistCommitAtomicWithBulkWrite } from './store/persistCommitAtomicWithBulkWrite';
 import { mongoProjectionTransactions, type TransactionExecutor } from './store/transactionExecutor';
 import type { MongoProjectionStoreOptions, MongoPatchPlanMode } from './types';
 
-/** Direct, scalar-link and legacy projection storage. Use the closed port for set-v1. */
 export class MongoProjectionStore<TState = unknown> implements IProjectionStore<TState> {
-  readonly #source: MongoSourceCommitEngine<TState>;
   readonly #execute: TransactionExecutor;
   readonly #now: () => string;
   readonly #patchPlanCache = new Map<string, { mode: MongoPatchPlanMode; fallbackReason?: string }>();
 
   constructor(private readonly options: MongoProjectionStoreOptions<TState>) {
-    if ('joinMembershipCollection' in options) {
-      throw new Error('Use createMongoJoinedSourceCommitStore for set-v1 joined storage.');
-    }
-    this.#source = new MongoSourceCommitEngine(options);
     this.#execute = mongoProjectionTransactions(options);
     this.#now = options.now ?? (() => new Date().toISOString());
-  }
-
-  get projectionChangesCapability() { return this.#source.projectionChangesCapability; }
-  readonly sourceCommitSnapshotCapability = 'revision-cas-v1' as const;
-
-  initializeProjectionSourceCommitStore() {
-    return this.#source.initializeProjectionSourceCommitStore();
-  }
-
-  loadProjectionSourceCommitSnapshot(request: LoadProjectionSourceCommitSnapshotRequest) {
-    return this.#source.loadProjectionSourceCommitSnapshot(request);
-  }
-
-  commitProjectionSourceCommit(request: CommitProjectionSourceCommitRequest<TState>, snapshot?: ProjectionSourceCommitSnapshot<TState>) {
-    return this.#source.commitProjectionSourceCommit(request, snapshot);
   }
 
   async load(documentId: string): Promise<TState | null> {
@@ -68,11 +41,19 @@ export class MongoProjectionStore<TState = unknown> implements IProjectionStore<
   commitAtomicMany(request: ProjectionStoreCommitAtomicManyRequest<TState>) {
     const { collection, dedupeCollection, patchPlanTelemetry, patchPlanCacheMaxEntries = 512 } = this.options;
     return commitAtomicMany({
-      execute: this.#execute, request, collection, dedupeCollection, now: this.#now,
-      buildDocumentWriteOperation: (write) => buildDocumentWriteOperation({
-        write, now: this.#now, patchPlanCache: this.#patchPlanCache, patchPlanCacheMaxEntries,
-        ...(patchPlanTelemetry !== undefined ? { patchPlanTelemetry } : {})
-      })
+      execute: this.#execute,
+      request,
+      collection,
+      dedupeCollection,
+      now: this.#now,
+      buildDocumentWriteOperation: (write) =>
+        buildDocumentWriteOperation({
+          write,
+          now: this.#now,
+          patchPlanCache: this.#patchPlanCache,
+          patchPlanCacheMaxEntries,
+          ...(patchPlanTelemetry !== undefined ? { patchPlanTelemetry } : {})
+        })
     });
   }
 

@@ -8,8 +8,7 @@ one database name and a registration per projection/generation. Match `changesCo
 to the coordinator's `projectionChanges` setting. Set `directOnly: true` **only** for
 definitions with no joined aggregate bindings. A primary handler on a joined definition
 can discover a membership edit while reducing an event; all reads in that decision
-must observe coherent state. No startup collection command is needed; do
-not call the older store's initialization API for this path.
+must observe coherent state. No startup collection command is needed.
 
 Use fresh collections with simple default collation and ordinary unique `_id` indexes.
 Each generation has an exclusive view collection: `_id` is the target ID, `state` is the
@@ -122,33 +121,11 @@ inside the same decision. Larger result sets and write batches may require
 driver `getMore` or wire batching; the direct point read specifies a single batch.
 These are store/dispatch gates, not Rabbit-to-ACK latency or throughput measurements.
 
-## Legacy commit-native store
+## Independent adapter
 
-Commit-native projection writes require a transaction-capable MongoDB replica set or sharded deployment. Call
-`initializeProjectionSourceCommitStore()` during startup. Initialization creates and verifies the unique, non-TTL
-own-record progress index and proves that snapshot/majority transactions are available; startup fails closed otherwise.
-
-For standalone set-v1 use `createMongoJoinedSourceCommitStore({ scope, ...resources })` instead. Await `initialize()`
-before using its `store`. This is not a Greenfield coordinator input; use `MongoGreenfieldProjectionStore` for hosted
-execution. The standalone port accepts only scoped snapshots and
-witnessed definition turns; it has no legacy save, delete, cursor, or batch methods. Start from dedicated empty namespaces
-and apply complete source commits, not imported view rows. See [native join membership sets](../../docs/projection-join-memberships.md).
-
-## Source progress strategies
-
-- `in_document` stores the complete UUID22-to-commit-sequence map beside each target's user state. Reads remain `_id`
-  point reads and user state returned to reducers never contains this metadata. Use this strategy only when both user
-  state and per-target source cardinality are operationally bounded with margin below MongoDB's physical BSON limit.
-  Deleting and recreating a target deletes its inline marker history, so a later redelivery can apply again.
-- `own_record` stores one scalar sequence per projection name, generation, and source stream. Prefer it for unbounded
-  source fan-in. Target deletion does not delete this record, and the record suppresses redelivery rather than rebuilding
-  deleted target state. It does not make oversized user state valid.
-- `none` performs no projection dedupe collection reads or writes and can reapply effects after an ambiguous outcome.
-
-`warnAtSourceCount` and `warnAtMetadataBytes` are observational only. Byte warnings use BSON serialization of the
-actual stored document, including store-owned metadata. Warning thresholds and callback failures never reject, spill,
-evict, downgrade, or otherwise change a commit. Warnings are rate-limited per projection generation, target, and kind.
-
-There is no automatic spill, backing progress collection, placement state, or progress scan. A known physical
-document-capacity failure is returned as terminal and nonretryable, and the transaction rolls back every target, link,
-and progress write. No universal safe byte ceiling is promised because BSON overhead and server/driver behavior vary.
+`MongoProjectionStore` exposes CRUD, scalar links, checkpoints, dedupe, atomic writes
+and V3 `commitAtomicMany` with patch-plan telemetry. Transactions use snapshot reads
+and majority writes. `MongoProjectionLinkStore` remains available separately.
+Neither adapter is a hosted coordinator input. Do not mix their namespaces with
+hosted collections. The [source-turn protocol](../../docs/architecture/mongo-source-turn-retirement.md)
+and its joined factory are retired; there is no startup index or receipt decoder.

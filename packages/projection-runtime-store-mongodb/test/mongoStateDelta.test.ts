@@ -1,6 +1,4 @@
-import { authoritativeMongoEdits } from '../src/store/authoritativeMongoEdits';
 import { compileMongoStateDelta, formatMongoStateUpdate, type MongoStateEdit } from '../src/store/mongoStateDelta';
-import { planSourceDocumentWrite } from '../src/store/sourceCommitDelta';
 
 const original = { nested: { first: 1, last: 2 }, items: ['a', 'b', 'c'] };
 const replace = (path: string, value: unknown): MongoStateEdit => ({ op: 'replace', path, value });
@@ -48,17 +46,7 @@ test('lowers only named paths and does not walk even a replacement value', () =>
   if (delta.mode === 'delta') expect(delta.mutations.get('nested')?.value).toBe(unvisited);
 });
 
-test('authoritative edits retain a pure root key-order change and legacy telemetry maps it to unsafe-delta', () => {
+test('a pure root key-order change requires full replacement', () => {
   const finalDocument = { items: original.items, nested: original.nested };
-  const authoritative = authoritativeMongoEdits(original, finalDocument);
-  expect(compileMongoStateDelta([authoritative], original, finalDocument)).toEqual({ mode: 'full', reason: 'root-edit' });
-  const metadata = { v2Revision: 2 };
-  const write = planSourceDocumentWrite(
-    { targetDocumentId: 'target', expectedRevision: 1, finalDocument },
-    { unchanged: false, captured: true, transitions: [] },
-    original,
-    metadata
-  );
-  expect(write.decision).toEqual({ mode: 'full', reason: 'unsafe-delta' });
-  expect(Object.keys((write.update.$set as { state: typeof finalDocument }).state)).toEqual(['items', 'nested']);
+  expect(compileMongoStateDelta([[replace('', finalDocument)]], original, finalDocument)).toEqual({ mode: 'full', reason: 'root-edit' });
 });
