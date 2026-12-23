@@ -171,15 +171,15 @@ pnpm run check:projection-runtime-boundaries
 
 ## Validation matrix (RT3-13)
 
-Run these focused suites to validate cross-package integration behavior before full workspace verification.
+Run these focused suites from the repository root before full workspace verification.
 
 | Matrix area | Command | Expected evidence |
 |---|---|---|
-| Indexed reverse routing | `pnpm exec jest --runInBand commitCoordinator.test.ts` | Raw reverse events reach saved members |
+| Hosted membership and replay | `pnpm exec jest --runInBand greenfieldRestart greenfieldMembership greenfieldOutcomes` | Target-specific detach, rejection of raw reverse streams, failed publication and target-local retry across restarts |
 | Lane ordering | `pnpm --dir packages/projection-worker-core run test` | Overlapping target lanes serialize while independent lanes can proceed |
 | Unified transactions | `pnpm run test:projection-mongo-real` | Commit retry, history rollback, portable BSON and rejection before mutation. [Mongo V3 watermarks retired](mongo-v3-retirement.md). |
 | Cross-package integration | `pnpm exec jest packages/projection/test/runtime-v3-validation-matrix.integration.test.ts --config jest.config.js` and `pnpm run test:projection-mongo-real` | Two matrix cases with the replica set: unified authored fanout, replay and ordered commits in memory and on live MongoDB |
-| Hosted replay and restart | `pnpm exec jest --runInBand greenfieldRestart` and `pnpm run test:projection-greenfield` | In-memory retry and replay across coordinator restarts; separate Rabbit/Mongo delivery and recovery checks. Progress is target-local, not a polling cutover checkpoint. |
+| Hosted delivery and recovery | `pnpm run test:projection-greenfield` | Real Rabbit/Mongo delivery and recovery checks. Progress is target-local, not a polling cutover checkpoint. |
 
 ## Release gate checklist (commands + evidence)
 
@@ -249,7 +249,7 @@ pnpm exec jest packages/projection/test --config jest.config.js
 Evidence to capture:
 
 - Total tests passed/failed.
-- Confirmation reverse semantics contract coverage remains green.
+- Confirmation that the projection builder accepts both progress placements and requires acknowledgement and a reason for `none`.
 
 ### Gate F: Mongo store runtime validation
 
