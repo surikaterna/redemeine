@@ -240,16 +240,17 @@ Evidence to capture:
 
 ### Gate E: Projection package validation
 
-Command:
+Commands from the repository root:
 
 ```bash
 pnpm exec jest packages/projection/test --config jest.config.js
+pnpm run test:projection-consumer-types
 ```
 
 Evidence to capture:
 
-- Total tests passed/failed.
-- Confirmation that the projection builder accepts both progress placements and requires acknowledgement and a reason for `none`.
+- Jest totals and runtime behavior: the builder accepts both progress placements and rejects a blank reason for `none`.
+- `pnpm run test:projection-consumer-types` checks the installed declarations: `none` requires `duplicateEffects: 'acknowledged'`. Jest does not enforce this type constraint.
 
 ### Gate F: Mongo store runtime validation
 
