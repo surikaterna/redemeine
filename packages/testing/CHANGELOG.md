@@ -1,5 +1,56 @@
 # @redemeine/testing
 
+## 0.2.0-pre.13
+
+### Minor Changes
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`517ef77`](https://github.com/surikaterna/redemeine/commit/517ef774b52b7d2514f6cd3be2368ed225a1b656) Thanks [@spralle](https://github.com/spralle)! - Run test depot projections through the hosted commit coordinator in memory. Each command projects its events together with per-stream sequences. Primary events without a matching handler no longer create a view or run `afterEach`; querying a missing view returns `null`. Register a handler for each event that should trigger the hook.
+
+  Unsupported registrations fail at setup. After event application starts, a failed dispatch invalidates the depot, including queued commands and reads. Create a fresh depot instead of retrying against potentially partial state. Clean command decision rejections remain recoverable.
+
+### Patch Changes
+
+- [#178](https://github.com/surikaterna/redemeine/pull/178) [`10b582a`](https://github.com/surikaterna/redemeine/commit/10b582a40cdbc95b8875a459f20dd0b5b2629ed8) Thanks [@spralle](https://github.com/spralle)! - Initialize an explicitly attached native projection join from either a typed aggregate snapshot or a named projection document. Keep live aggregate events, ordinary forward-only subscriptions, and membership controls unchanged. Deployment-bound readers choose exact inclusive source-commit proof or explicit unknown coverage; both native stores persist initialized membership provenance atomically with the target, progress, and configured change history.
+
+  Prepared native turns reuse a fenced read set across seed waits, and recorded turns recover exact durable receipts after a seed provider failure. New Mongo receipts with seed provenance intern repeated descriptors on disk without changing public ordered transitions. Upgrade raw readers before using the new encoding; forward-only cutover and seed reads do not bridge pre-activation events.
+
+  An initialized attach resolves unknown membership after the handler returns, before `afterEach` or the next event can observe an uninitialized draft. Membership discovery can batch keys from sibling handlers on the same event without applying their edits, initializers, or hooks.
+
+  Growing the validated required membership set no longer consumes the ordinary replan allowance. This lets retained fanout with non-portable state complete even when sibling probing cannot batch it; snapshot counts are not reduced.
+
+  Reject inherited or accessor seed write metadata without invoking it. A reader must return `null` to request a retry for an unavailable seed; `undefined` is malformed. Do not mutate in-flight source-commit inputs; the coordinator path does not add a full-target copy.
+
+  Validate optional write-envelope fields even on raw requests without a seed version. Transparent outer proxies can still forward ordinary unversioned requests.
+
+- [#177](https://github.com/surikaterna/redemeine/pull/177) [`b3bd3b9`](https://github.com/surikaterna/redemeine/commit/b3bd3b92462cfffd7fd835ae065e4ef660750fa6) Thanks [@spralle](https://github.com/spralle)! - Add opt-in native projection join membership sets. `.joinRight()` selects candidate targets from typed events; joined handlers receive the deduplicated union with saved members and explicitly attach or detach their current target. Registration rejects selector maps without set-mode opt-in. Native stores fence even empty membership observations atomically with document writes, source progress and change receipts. Existing singleton generations stay unchanged; set generations require an explicit forward cutover and dedicated Mongo collections.
+
+  After explicit `.deduplication(...)`, `.build()` infers a commit-native definition through subsequent fluent calls; `.buildCommitDefinition()` remains available. MongoDB confirms an unknown set-turn outcome only from its durable receipt or an attempt-specific progress witness with matching document and membership writes.
+
+  Source-order ports now require an authoritative, versioned dispatch binding proof before admitting coverage. Set-mode writes reject malformed Unicode identifiers, and deterministic persisted membership validation failures are terminal.
+
+  Matching durable receipts take precedence over capacity errors from a stale membership snapshot. Final staged sets are validated at event boundaries; idempotent edge operations do not rebuild the set. Scalar manifest field order is preserved on disk for compatibility with older binders.
+
+  Public authored join definitions register with the native coordinator without a cast. Raw selector output is bounded before deduplication. After native admission, workers check durable approval identity without reading the view or membership collections.
+
+  Native set startup verifies empty document and membership collections with simple collation. Aggregate final membership fence budgets match the snapshot read budgets in both stores.
+
+  Native workers replan from the original event keys and candidates after a write conflict. They also retry an over-capacity discovery once from the original keys when accumulated discovery keys may be stale, even with change recording disabled. A stored JSON `null` is not reinitialized as a missing document.
+
+  Native workers reject promise-returning handlers before hooks or persistence. Legacy projection executors and the single-document testing fixture reject raw candidate-selector fields, even empty maps without set-mode opt-in.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`1153c07`](https://github.com/surikaterna/redemeine/commit/1153c07b746b7f7b66377ad311f1fccb602cafaa) Thanks [@spralle](https://github.com/spralle)! - Use the same event-handler lookup in projection fixtures, test depots, and
+  native projection workers. For raw or structural handler maps receiving
+  `Order.changed.event`, the first own callable wins in this order:
+  `Order.changed.event`, `changed`, `Order.changed`, `changed.event`.
+  Fixtures and the depot previously preferred `changed.event` over the other
+  fallbacks; ambiguous raw definitions can now select a different handler.
+  Inherited and non-callable entries do not participate. Native workers retain their
+  existing precedence and now also try the prefix-only fallback `changed.event`.
+  Public builder aliases (including mounted event keys) still resolve through the
+  aggregate's event-name map at build time.
+- Updated dependencies [[`10b582a`](https://github.com/surikaterna/redemeine/commit/10b582a40cdbc95b8875a459f20dd0b5b2629ed8), [`7c687e6`](https://github.com/surikaterna/redemeine/commit/7c687e6072f1f7586a978987674399850bd9d9e8), [`91a8bc8`](https://github.com/surikaterna/redemeine/commit/91a8bc88d565cbdb9de11eae1c12363284717cc1), [`b3bd3b9`](https://github.com/surikaterna/redemeine/commit/b3bd3b92462cfffd7fd835ae065e4ef660750fa6), [`a4ad62b`](https://github.com/surikaterna/redemeine/commit/a4ad62bc16bd42de453b66b80297c8554a0fec36)]:
+  - @redemeine/projection@1.0.0-pre.6
+
 ## 0.2.0-pre.12
 
 ### Patch Changes
