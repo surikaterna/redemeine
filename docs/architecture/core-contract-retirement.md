@@ -6,7 +6,7 @@
 
 - The generic document/link store interfaces, write envelopes, durable dedupe keys and retention, RFC6902 store writes, failure taxonomy, atomic-many and watermarks. The five `contracts.test.ts` cases exercised these shapes and fake stores, not the unified executor.
 - Queue manifests, digest checks, immutable registry binding and identity comparisons, recording-policy comparison, start anchors, cutover scopes, dispatch admission and coverage advance. Seven `sourceCommitContracts.test.ts` cases leave with the mock order port and registry, as do the installed manifest identity, selector and anchor type checks.
-- Dispatch proofs and mismatch errors. All three transport `dispatchBinding.test.ts` cases retire, including #207's reversed-selector and dropped-definition controls. Canonical proof comparison and anchor isolation no longer exist. Manifest-only null-prototype JSON acceptance disappears with its last caller.
+- Dispatch proofs and mismatch errors. All five transport `dispatchBinding.test.ts` cases retire: canonical comparison and anchor isolation, #207's reversed-selector and dropped-definition controls, and both membership/recording policy comparisons. Manifest-only null-prototype JSON acceptance disappears with its last caller.
 
 Target-local replay does **not** establish queue coverage, source continuity, registry stability, payload equality or repair of a missed earlier commit. No replacement guarantees, deployment approval or timing conclusions follow.
 

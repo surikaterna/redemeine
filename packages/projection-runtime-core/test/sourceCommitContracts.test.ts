@@ -89,10 +89,7 @@ describe('complete projection source commits', () => {
 
   test('rejects malformed UUIDs, unsafe JSON, and incomplete event ordering', () => {
     const invalid = createCommit();
-    const events = invalid.events.map((event) => ({ ...event }));
-    events[1].eventIndex = 2;
-    events[1].streamVersion = 7;
-    events[1].payload = { amount: Number.NaN };
+    const events = invalid.events.map((event, index) => (index === 1 ? { ...event, eventIndex: 2, streamVersion: 7, payload: { amount: Number.NaN } } : event));
 
     const result = validateProjectionSourceCommit({
       ...invalid,
@@ -296,13 +293,14 @@ describe('atomic source commit store contract', () => {
         progress: { strategy: 'none' }
       }
     ];
-    const store: ProjectionSourceCommitStorePort = {
+    const store: Pick<ProjectionSourceCommitStorePort, 'commitProjectionSourceCommit'> = {
       async commitProjectionSourceCommit(request) {
         return {
           version: 1,
           status: 'committed',
           commitSequence: request.commit.commitSequence,
           documentRevisions: {},
+          linkRevisions: {},
           progress: request.progress
         };
       }
