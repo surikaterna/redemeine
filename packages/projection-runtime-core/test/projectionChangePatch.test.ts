@@ -101,4 +101,9 @@ test('compares portable replay with the final document, including unchanged fiel
   const state = replay({ value: 1, kept: 'yes' }, [{ op: 'replace', path: '/value', value: 2 }]);
   expect(equalProjectionChangeJson(state!, { value: 2, kept: 'yes' })).toBe(true);
   expect(equalProjectionChangeJson(state!, { value: 3, kept: 'yes' })).toBe(false);
+  const reordered = { kept: 'yes', value: 2 };
+  expect(equalProjectionChangeJson(state!, reordered)).toBe(true);
+  expect(equalProjectionChangeJson(state!, reordered, true)).toBe(false);
+  expect(equalProjectionChangeJson(state!, { value: 2, kept: 'yes' }, true)).toBe(true);
+  expect(equalProjectionChangeJson(-0, 0, true)).toBe(false);
 });

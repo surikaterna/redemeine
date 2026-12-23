@@ -5,6 +5,7 @@ import {
   MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION,
   freezeJoinSeedEdges,
   InvalidJoinSeedHistory,
+  isJoinSeedHistory,
   isOwnedJoinSeedHistory,
   snapshotJoinSeedHistory
 } from '@redemeine/projection-runtime-core';
@@ -43,6 +44,8 @@ test('seed history rejects malformed descriptors without invoking getters', () =
   for (const malformed of [
     accessor,
     [proxy],
+    [Object.setPrototypeOf({ ...proof }, proxy)],
+    [Object.defineProperty({ ...proof }, 'position', { enumerable: false })],
     [],
     new Array<JoinSeedProvenance>(1),
     inherited,
@@ -71,6 +74,7 @@ test('snapshot owns the maximum history and edge evidence despite caller mutatio
   assert.equal(descriptors.length, limit + 1);
   assert.deepEqual(history, expected);
   assert(isOwnedJoinSeedHistory(history));
+  assert(isJoinSeedHistory(history));
   assert.equal(snapshotJoinSeedHistory(history), history);
   assert.deepEqual(edges[0]?.provenance, expected[0]);
   for (const item of [history, history[0], history[0]?.position, edges, edges[0], edges[0]?.provenance, edges[0]?.provenance.position])
