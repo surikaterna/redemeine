@@ -1,26 +1,22 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, test } from '@jest/globals';
 import {
-  hasMatchingProjectionRegistryIdentity,
   isCompleteCommitRangeCapability,
+  isProjectionJsonValue,
   projectionBase64Url22ToUuid,
   projectionUuidToBase64Url22,
   validateCompleteCommitRange,
-  validateProjectionQueueRegistryManifest,
   validateProjectionSourceCommit
 } from '../src';
 import type {
   CommitProjectionSourceCommitRequest,
   ProjectionCompleteCommitRangeRequest,
-  ProjectionQueueRegistryManifest,
-  ProjectionQueueRegistryBinding,
   ProjectionSourceCheckpoint,
   ProjectionSourceCommit,
-  ProjectionSourceCommitStorePort,
-  ProjectionSourceOrderPort
+  ProjectionSourceCommitStorePort
 } from '../src';
 
 const streamId = '00112233-4455-6677-8899-aabbccddeeff';
-const digest = `sha256:${'a'.repeat(64)}` as const;
 
 function createCommit(sequence = 0): ProjectionSourceCommit {
   return {
@@ -53,6 +49,39 @@ function createCommit(sequence = 0): ProjectionSourceCommit {
 }
 
 describe('complete projection source commits', () => {
+  test('accepts shared plain records across realms but rejects non-JSON object graphs', () => {
+    const shared: unknown = runInNewContext('({ nested: [null, true, 1, "x"] })');
+    expect(isProjectionJsonValue([shared, shared])).toBe(true);
+    const cycle: unknown[] = [];
+    cycle.push(cycle);
+    const accessor = Object.defineProperty({}, 'key', {
+      enumerable: true,
+      get() {
+        throw new Error('getter invoked');
+      }
+    });
+    for (const invalid of [
+      Object.create(null),
+      Object.create({ inherited: true }),
+      new Date(),
+      Infinity,
+      NaN,
+      undefined,
+      cycle,
+      accessor,
+      Object.defineProperty({}, 'hidden', { value: true }),
+      { [Symbol()]: 0 },
+      Array(1),
+      Object.assign(Array(1), { extra: 1 }),
+      Object.assign([1], { extra: 2 })
+    ]) {
+      expect(isProjectionJsonValue({ nested: invalid })).toBe(false);
+    }
+    const commit = createCommit();
+    commit.events[0].payload = { nested: Object.create(null) };
+    expect(validateProjectionSourceCommit(commit)).toEqual({ valid: false, issues: ['events[0].payload'] });
+  });
+
   test('accepts sequence zero and contiguous event indexes and versions', () => {
     const result = validateProjectionSourceCommit(createCommit());
     expect(result.valid).toBe(true);
@@ -60,10 +89,7 @@ describe('complete projection source commits', () => {
 
   test('rejects malformed UUIDs, unsafe JSON, and incomplete event ordering', () => {
     const invalid = createCommit();
-    const events = invalid.events.map((event) => ({ ...event }));
-    events[1].eventIndex = 2;
-    events[1].streamVersion = 7;
-    events[1].payload = { amount: Number.NaN };
+    const events = invalid.events.map((event, index) => (index === 1 ? { ...event, eventIndex: 2, streamVersion: 7, payload: { amount: Number.NaN } } : event));
 
     const result = validateProjectionSourceCommit({
       ...invalid,
@@ -72,12 +98,7 @@ describe('complete projection source commits', () => {
     });
     expect(result).toEqual({
       valid: false,
-      issues: expect.arrayContaining([
-        'commitId',
-        'events[1].eventIndex',
-        'events[1].streamVersion',
-        'events[1].payload'
-      ])
+      issues: expect.arrayContaining(['commitId', 'events[1].eventIndex', 'events[1].streamVersion', 'events[1].payload'])
     });
   });
 
@@ -110,15 +131,43 @@ describe('canonical UUID base64url codec', () => {
 });
 
 describe('ordering and range contracts', () => {
+  test('requires contiguous same-source commits, exact continuation and honest pagination', () => {
+    const request = { sourceId: streamId, afterSequence: 0, throughSequence: 2, maxCommits: 1, maxBytes: 512 };
+    const commit = createCommit(1);
+    const page = {
+      status: 'complete' as const,
+      commits: [{ commit, encodedByteLength: 512 }],
+      encodedByteLength: 512,
+      continuationAfterSequence: 1,
+      hasMore: true
+    };
+    expect(validateCompleteCommitRange(request, page).valid).toBe(true);
+    expect(validateCompleteCommitRange(request, { ...page, hasMore: false }).issues).toEqual(['range_coverage']);
+    expect(validateCompleteCommitRange({ ...request, throughSequence: 1 }, page).issues).toEqual(['has_more']);
+    expect(validateCompleteCommitRange(request, { ...page, continuationAfterSequence: 0 }).issues).toEqual(['continuation']);
+    commit.streamId = commit.commitId;
+    commit.commitSequence = 2;
+    commit.events[0].payload = { value: Infinity };
+    expect(validateCompleteCommitRange(request, { ...page, continuationAfterSequence: 2, hasMore: false }).issues).toEqual([
+      'commit[2]',
+      'source[2]',
+      'sequence[2]'
+    ]);
+  });
+
   test('requires explicit complete unsliced capability', () => {
-    expect(isCompleteCommitRangeCapability({
-      completeCommitBoundaries: true,
-      unslicedCommitEvents: true
-    })).toBe(true);
-    expect(isCompleteCommitRangeCapability({
-      completeCommitBoundaries: true,
-      unslicedCommitEvents: false
-    })).toBe(false);
+    expect(
+      isCompleteCommitRangeCapability({
+        completeCommitBoundaries: true,
+        unslicedCommitEvents: true
+      })
+    ).toBe(true);
+    expect(
+      isCompleteCommitRangeCapability({
+        completeCommitBoundaries: true,
+        unslicedCommitEvents: false
+      })
+    ).toBe(false);
   });
 
   test('accepts byte-accounted complete contiguous ranges and rejects sliced boundaries', () => {
@@ -129,19 +178,23 @@ describe('ordering and range contracts', () => {
       maxCommits: 10,
       maxBytes: 1_024
     };
-    expect(validateCompleteCommitRange(request, {
-      status: 'complete',
-      commits: [{ commit: createCommit(0), encodedByteLength: 512 }],
-      encodedByteLength: 512,
-      continuationAfterSequence: 0,
-      hasMore: false
-    }).valid).toBe(true);
-    expect(validateCompleteCommitRange(request, {
-      status: 'incomplete',
-      reason: 'sliced_boundary',
-      details: 'first event was sliced by the upstream query',
-      continuationAfterSequence: null
-    })).toEqual({ valid: false, issues: ['sliced_boundary'] });
+    expect(
+      validateCompleteCommitRange(request, {
+        status: 'complete',
+        commits: [{ commit: createCommit(0), encodedByteLength: 512 }],
+        encodedByteLength: 512,
+        continuationAfterSequence: 0,
+        hasMore: false
+      }).valid
+    ).toBe(true);
+    expect(
+      validateCompleteCommitRange(request, {
+        status: 'incomplete',
+        reason: 'sliced_boundary',
+        details: 'first event was sliced by the upstream query',
+        continuationAfterSequence: null
+      })
+    ).toEqual({ valid: false, issues: ['sliced_boundary'] });
   });
 
   test('rejects invalid limits, byte mismatches, excess counts, and out-of-range commits', () => {
@@ -162,20 +215,23 @@ describe('ordering and range contracts', () => {
       continuationAfterSequence: 2,
       hasMore: false
     });
-    expect(result.issues).toEqual(expect.arrayContaining([
-      'request.maxCommits', 'max_commits', 'boundary[2]', 'encoded_bytes_mismatch', 'max_bytes'
-    ]));
-    expect(validateCompleteCommitRange({
-      ...request,
-      maxCommits: 1,
-      maxBytes: Number.MAX_SAFE_INTEGER + 1
-    }, {
-      status: 'complete',
-      commits: [],
-      encodedByteLength: 0,
-      continuationAfterSequence: 0,
-      hasMore: false
-    }).issues).toContain('request.maxBytes');
+    expect(result.issues).toEqual(expect.arrayContaining(['request.maxCommits', 'max_commits', 'boundary[2]', 'encoded_bytes_mismatch', 'max_bytes']));
+    expect(
+      validateCompleteCommitRange(
+        {
+          ...request,
+          maxCommits: 1,
+          maxBytes: Number.MAX_SAFE_INTEGER + 1
+        },
+        {
+          status: 'complete',
+          commits: [],
+          encodedByteLength: 0,
+          continuationAfterSequence: 0,
+          hasMore: false
+        }
+      ).issues
+    ).toContain('request.maxBytes');
   });
 
   test('reports an oversized first commit without advancing continuation', () => {
@@ -186,152 +242,16 @@ describe('ordering and range contracts', () => {
       maxCommits: 2,
       maxBytes: 1_024
     };
-    expect(validateCompleteCommitRange(request, {
-      status: 'oversized_commit',
-      sourceId: streamId,
-      commitSequence: 5,
-      commitId: '123e4567-e89b-12d3-a456-426614174000',
-      encodedByteLength: 1_025,
-      continuationAfterSequence: 4
-    })).toEqual({ valid: false, issues: ['oversized_commit'] });
-  });
-
-  test('transport coverage can only admit dispatch, including redelivery', async () => {
-    const port: ProjectionSourceOrderPort = {
-      async admitForDispatch(commit, queueBindingId, proof) {
-        return {
-          dispatch: true,
-          boundDispatchProof: proof,
-          startAnchor: 0,
-          strategyScope: [],
-          coverage: { queueBindingId, sourceId: commit.streamId, sequence: commit.commitSequence }
-        };
-      },
-      async advanceCoverage(request) {
-        return { queueBindingId: request.queueBindingId, sourceId: request.sourceId, sequence: request.sequence };
-      }
-    };
-    const admission = await port.admitForDispatch(createCommit(0), 'queue-v1', { version: 1, manifest: {
-      version: 1, queueId: 'queue-v1', registryGeneration: 'g1', manifestId: digest, definitions: [],
-      identity: { version: 1, normalizedDefinitionRegistryDigest: digest, normalizedRuntimeConfigurationDigest: digest,
-        executableCodeArtifactDigest: digest }, sourceStartAnchors: {}
-    } });
-    expect(admission.dispatch).toBe(true);
-  });
-});
-
-describe('immutable queue registry manifest', () => {
-  function createManifest(): ProjectionQueueRegistryManifest {
-    return {
-      version: 1,
-      manifestId: digest,
-      queueId: 'projection-v1',
-      registryGeneration: 'generation-v1',
-      identity: {
-        version: 1,
-        normalizedDefinitionRegistryDigest: digest,
-        normalizedRuntimeConfigurationDigest: digest,
-        executableCodeArtifactDigest: digest
-      },
-      definitions: [{
-        projectionName: 'summary',
-        generation: 'v1',
-        definitionHash: digest,
-        sourceSelectors: ['invoice']
-      }],
-      sourceStartAnchors: { [streamId]: 0 }
-    };
-  }
-
-  test('requires versioned SHA-256 identities for runtime configuration and executable code', () => {
-    expect(validateProjectionQueueRegistryManifest(createManifest())).toEqual([]);
-    const invalid = createManifest();
-    const issues = validateProjectionQueueRegistryManifest({
-      ...invalid,
-      identity: {
-        version: 1,
-        normalizedDefinitionRegistryDigest: digest,
-        normalizedRuntimeConfigurationDigest: 'sha256:short',
-        executableCodeArtifactDigest: ''
-      }
-    } as ProjectionQueueRegistryManifest);
-    expect(issues).toEqual([
-      'identity.normalizedRuntimeConfigurationDigest',
-      'identity.executableCodeArtifactDigest'
-    ]);
-    expect(validateProjectionQueueRegistryManifest({ version: 1 })).toEqual(expect.arrayContaining([
-      'manifestId', 'identity', 'identity.version', 'definitions', 'sourceStartAnchors'
-    ]));
-  });
-
-  test('rejects malformed, unnormalized, empty, and duplicate source selectors', () => {
-    const manifest = createManifest();
-    const issues = validateProjectionQueueRegistryManifest({
-      ...manifest,
-      definitions: [
-        { ...manifest.definitions[0], sourceSelectors: ['invoice', ' invoice ', '', 'invoice'] },
-        { ...manifest.definitions[0], sourceSelectors: null }
-      ]
-    });
-    expect(issues).toEqual(expect.arrayContaining([
-      'definitions[0].sourceSelectors[1].normalized',
-      'definitions[0].sourceSelectors[1].duplicate',
-      'definitions[0].sourceSelectors[2]',
-      'definitions[0].sourceSelectors[3].duplicate',
-      'definitions[1].sourceSelectors',
-      'definitions[1].duplicate'
-    ]));
-    expect(validateProjectionQueueRegistryManifest({
-      ...manifest,
-      definitions: [{ ...manifest.definitions[0], sourceSelectors: [] }]
-    })).toContain('definitions[0].sourceSelectors.empty');
-  });
-
-  test('accepts sequence zero anchors and rejects unsafe source anchor records', () => {
-    const manifest = createManifest();
-    expect(validateProjectionQueueRegistryManifest(manifest)).toEqual([]);
-    const uppercaseId = streamId.toUpperCase();
-    const issues = validateProjectionQueueRegistryManifest({
-      ...manifest,
-      sourceStartAnchors: {
-        [streamId]: 0,
-        [uppercaseId]: -1,
-        'not-a-uuid': Number.MAX_SAFE_INTEGER + 1
-      }
-    });
-    expect(issues).toEqual(expect.arrayContaining([
-      `sourceStartAnchors.${uppercaseId}.sourceId`,
-      `sourceStartAnchors.${uppercaseId}.duplicate`,
-      `sourceStartAnchors.${uppercaseId}.sequence`,
-      'sourceStartAnchors.not-a-uuid.sourceId',
-      'sourceStartAnchors.not-a-uuid.sequence'
-    ]));
-    expect(validateProjectionQueueRegistryManifest({ ...manifest, sourceStartAnchors: [] }))
-      .toContain('sourceStartAnchors');
-    expect(validateProjectionQueueRegistryManifest({
-      ...manifest,
-      sourceStartAnchors: Object.create({ inherited: 0 })
-    })).toContain('sourceStartAnchors');
-  });
-
-  test.each([
-    'normalizedDefinitionRegistryDigest',
-    'normalizedRuntimeConfigurationDigest',
-    'executableCodeArtifactDigest'
-  ] as const)('rejects a binding with changed %s', (field) => {
-    const manifest = createManifest();
-    const matchingBinding: ProjectionQueueRegistryBinding = {
-      queueId: manifest.queueId,
-      manifestId: manifest.manifestId,
-      registryGeneration: manifest.registryGeneration,
-      identity: manifest.identity,
-      boundAt: '2026-09-22T12:00:00.000Z'
-    };
-    expect(hasMatchingProjectionRegistryIdentity(manifest, matchingBinding)).toBe(true);
-    expect(hasMatchingProjectionRegistryIdentity(manifest, {
-      ...matchingBinding,
-      identity: { ...matchingBinding.identity, [field]: `sha256:${'b'.repeat(64)}` }
-    })).toBe(false);
+    expect(
+      validateCompleteCommitRange(request, {
+        status: 'oversized_commit',
+        sourceId: streamId,
+        commitSequence: 5,
+        commitId: '123e4567-e89b-12d3-a456-426614174000',
+        encodedByteLength: 1_025,
+        continuationAfterSequence: 4
+      })
+    ).toEqual({ valid: false, issues: ['oversized_commit'] });
   });
 });
 
@@ -373,13 +293,14 @@ describe('atomic source commit store contract', () => {
         progress: { strategy: 'none' }
       }
     ];
-    const store: ProjectionSourceCommitStorePort = {
+    const store: Pick<ProjectionSourceCommitStorePort, 'commitProjectionSourceCommit'> = {
       async commitProjectionSourceCommit(request) {
         return {
           version: 1,
           status: 'committed',
           commitSequence: request.commit.commitSequence,
           documentRevisions: {},
+          linkRevisions: {},
           progress: request.progress
         };
       }

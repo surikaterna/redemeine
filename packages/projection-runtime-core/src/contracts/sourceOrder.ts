@@ -1,70 +1,5 @@
 import { isCanonicalProjectionUuid, validateProjectionSourceCommit } from './sourceCommit';
 import type { ProjectionSourceCommit } from './sourceCommit';
-import type { ProjectionRegistryDefinitionManifest } from './registry';
-import type { ProjectionDispatchBindingProof } from './dispatchBinding';
-
-export type ProjectionChangeRecordingScope = Pick<ProjectionRegistryDefinitionManifest,
-  'projectionName' | 'generation' | 'projectionChanges'>;
-
-export class ProjectionChangeRecordingPolicyMismatchError extends Error {
-  constructor() {
-    super('Projection change recording policy does not match the bound queue registry.');
-  }
-}
-
-export function matchesProjectionChangeRecordingScope(
-  expected: readonly ProjectionChangeRecordingScope[],
-  bound: readonly ProjectionChangeRecordingScope[] | undefined
-): boolean {
-  if (!bound) return expected.every((entry) => entry.projectionChanges === undefined);
-  return expected.length === bound.length && expected.every((entry, index) => {
-    const actual = bound[index];
-    return actual?.projectionName === entry.projectionName && actual.generation === entry.generation
-      && actual.projectionChanges === entry.projectionChanges;
-  });
-}
-
-export interface ProjectionSourceCoverage {
-  queueBindingId: string;
-  sourceId: string;
-  /** Last durably covered transport sequence; null means no coverage, while zero is valid. */
-  sequence: number | null;
-}
-
-export interface ProjectionSourceDispatchAdmission {
-  /** Coverage is observational ordering metadata and can never suppress dispatch. */
-  dispatch: true;
-  coverage: ProjectionSourceCoverage;
-  /** Immutable accepted-state boundary shared by ordering and definition dispatch. */
-  startAnchor: number;
-  strategyScope: readonly ProjectionCutoverStrategyScope[];
-  /** Must be returned from the authoritative binding, never echoed from the worker request. */
-  boundDispatchProof: ProjectionDispatchBindingProof;
-}
-
-export interface ProjectionCutoverStrategyScope {
-  readonly projectionName: string;
-  readonly generation: string;
-  readonly strategy: 'in_document' | 'own_record' | 'none';
-  /** Operator-declared immutable one-source/one-target direct routing; required for legacy in-document adoption. */
-  readonly stableSingleTarget: boolean;
-}
-
-export interface ProjectionSourceCoverageAdvance {
-  queueBindingId: string;
-  sourceId: string;
-  expectedSequence: number | null;
-  sequence: number;
-}
-
-export interface ProjectionSourceOrderPort {
-  /** Validate the expected proof against the authoritative binding before any admission writes. */
-  admitForDispatch(
-    commit: ProjectionSourceCommit, queueBindingId: string, expectedDispatchProof: ProjectionDispatchBindingProof
-  ): Promise<ProjectionSourceDispatchAdmission>;
-  advanceCoverage(request: ProjectionSourceCoverageAdvance): Promise<ProjectionSourceCoverage>;
-}
-
 export interface ProjectionCompleteCommitRangeCapability {
   completeCommitBoundaries: true;
   unslicedCommitEvents: true;
@@ -109,10 +44,7 @@ export interface ProjectionOversizedCommitRange {
   continuationAfterSequence: number | null;
 }
 
-export type ProjectionCompleteCommitRangeResult =
-  | ProjectionCompleteCommitRange
-  | ProjectionIncompleteCommitRange
-  | ProjectionOversizedCommitRange;
+export type ProjectionCompleteCommitRangeResult = ProjectionCompleteCommitRange | ProjectionIncompleteCommitRange | ProjectionOversizedCommitRange;
 
 export interface ProjectionCompleteCommitRangeReader {
   readonly capability: ProjectionCompleteCommitRangeCapability;
@@ -140,23 +72,18 @@ function validateRangeRequest(request: ProjectionCompleteCommitRangeRequest): st
   if (!isPositiveSafeInteger(request.maxCommits)) issues.push('request.maxCommits');
   if (!isPositiveSafeInteger(request.maxBytes)) issues.push('request.maxBytes');
   if (!Number.isSafeInteger(request.throughSequence) || request.throughSequence < 0) issues.push('request.throughSequence');
-  if (request.afterSequence !== null
-    && (!Number.isSafeInteger(request.afterSequence) || request.afterSequence < 0)) issues.push('request.afterSequence');
+  if (request.afterSequence !== null && (!Number.isSafeInteger(request.afterSequence) || request.afterSequence < 0)) issues.push('request.afterSequence');
   if (request.afterSequence !== null && request.throughSequence <= request.afterSequence) issues.push('request.range');
   return issues;
 }
 
-function validateOversizedCommit(
-  request: ProjectionCompleteCommitRangeRequest,
-  result: ProjectionOversizedCommitRange
-): string[] {
+function validateOversizedCommit(request: ProjectionCompleteCommitRangeRequest, result: ProjectionOversizedCommitRange): string[] {
   const expected = request.afterSequence === null ? 0 : request.afterSequence + 1;
   const issues = ['oversized_commit'];
   if (result.sourceId !== request.sourceId) issues.push('oversized_commit.sourceId');
   if (result.commitSequence !== expected) issues.push('oversized_commit.commitSequence');
   if (!isCanonicalProjectionUuid(result.commitId)) issues.push('oversized_commit.commitId');
-  if (!isPositiveSafeInteger(result.encodedByteLength)
-    || result.encodedByteLength <= request.maxBytes) issues.push('oversized_commit.encodedByteLength');
+  if (!isPositiveSafeInteger(result.encodedByteLength) || result.encodedByteLength <= request.maxBytes) issues.push('oversized_commit.encodedByteLength');
   if (result.continuationAfterSequence !== request.afterSequence) issues.push('oversized_commit.continuation');
   return issues;
 }

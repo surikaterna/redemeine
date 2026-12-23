@@ -27,7 +27,6 @@ export {
   freezeJoinSeedEdges
 } from './contracts/joinSeedProvenance';
 export { prepareProjectionSeedWrite } from './contracts/projectionSeedWrite';
-export * from './contracts/dispatchBinding';
 export * from './contracts/greenfieldCommitStore';
 export {
   attachGreenfieldViewEdits,
@@ -40,42 +39,12 @@ export { certifyGreenfieldViewState, greenfieldViewObjectKeys, isCertifiedGreenf
 export { validateProjectionGreenfieldSourceCommit } from './contracts/greenfieldSourceCommit';
 export { isOwnedProjectionJson, ownProjectionJson } from './contracts/captureProjectionJson';
 export { selectJoinCandidates, selectJoinTargets, mergeJoinTargets, normalizeJoinCandidateResult } from './joinCandidateRouting';
-export type {
-  IProjectionStore,
-  ProjectionAtomicWrite,
-  ProjectionDocumentWrite,
-  ProjectionLinkWrite,
-  ProjectionDedupeWrite
-} from './IProjectionStore';
 export type { IEventSubscription } from './IEventSubscription';
 export type { EventStoreCatchUpReader } from './EventStoreCatchUpSubscription';
 export { EventStoreCatchUpSubscription } from './EventStoreCatchUpSubscription';
-export type { IProjectionLinkStore } from './IProjectionLinkStore';
 export type { ProjectionDefinition, ProjectionCommitDefinition } from './runtimeProjectionDefinition';
 export { resolveEventHandler } from './resolveEventHandler';
 export type {
-  ProjectionDedupeKeyEncoded,
-  ProjectionDedupeRetentionCleanupPolicy,
-  ProjectionDedupeRetentionPolicy,
-  ProjectionStoreAtomicManyCommittedResult,
-  ProjectionStoreAtomicManyRejectedResult,
-  ProjectionStoreAtomicManyResult,
-  ProjectionDocumentWriteMode,
-  ProjectionStoreRfc6902Operation,
-  ProjectionStoreFailureCategory,
-  ProjectionStoreWriteFailure,
-  ProjectionStoreWritePrecondition,
-  ProjectionStoreFullDocumentWrite,
-  ProjectionStorePatchDocumentWrite,
-  ProjectionStoreDocumentWrite,
-  ProjectionStoreDedupeWrite,
-  ProjectionStoreAtomicWrite,
-  ProjectionStoreCommitAtomicManyRequest,
-  ProjectionStoreContract,
-  ProjectionStoreDurableDedupeContract,
-  ProjectionStoreAtomicManyContract,
-  ProjectionStoreDedupeRetentionContract,
-  ProjectionStoreWriteWatermark,
   ProjectionJsonPrimitive,
   ProjectionJsonValue,
   ProjectionJsonObject,
@@ -86,12 +55,6 @@ export type {
   ProjectionSourceCommitValidationFailure,
   ProjectionSourceCommitValidationResult,
   ProjectionUuidBase64Url22,
-  ProjectionChangeRecordingScope,
-  ProjectionSourceCoverage,
-  ProjectionSourceDispatchAdmission,
-  ProjectionCutoverStrategyScope,
-  ProjectionSourceCoverageAdvance,
-  ProjectionSourceOrderPort,
   ProjectionCompleteCommitRangeCapability,
   ProjectionCompleteCommitRangeRequest,
   ProjectionEncodedSourceCommit,
@@ -101,13 +64,6 @@ export type {
   ProjectionCompleteCommitRangeResult,
   ProjectionCompleteCommitRangeReader,
   ProjectionCompleteCommitRangeValidation,
-  ProjectionSha256Digest,
-  ProjectionRegistryDefinitionManifest,
-  ProjectionRegistryManifestIdentity,
-  ProjectionQueueRegistryManifest,
-  ProjectionQueueRegistryBinding,
-  ProjectionQueueRegistryBindResult,
-  ProjectionQueueRegistryBindingPort,
   ProjectionSourceCommitDocument,
   ProjectionSourceCommitStatePatch,
   ProjectionSourceCommitLink,
@@ -143,12 +99,7 @@ export {
   projectionUuidToBase64Url22,
   projectionBase64Url22ToUuid,
   isCompleteCommitRangeCapability,
-  matchesProjectionChangeRecordingScope,
-  ProjectionChangeRecordingPolicyMismatchError,
   validateCompleteCommitRange,
-  hasMatchingProjectionRegistryIdentity,
-  isProjectionSha256Digest,
-  validateProjectionQueueRegistryManifest,
   validateCommitProjectionSourceCommitRelationships,
   buildProjectionChangesReceipt,
   captureProjectionSourceEvent,
