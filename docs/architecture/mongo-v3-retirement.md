@@ -20,7 +20,8 @@ link or a source receipt. See [hosted recovery](greenfield-projection-service.md
 The fake collections and V3 harness have no remaining subjects. Retain all eight
 unified Mongo suites: captured edits, body rejection, contexts, decoded observations,
 view modifiers (offline and live), write capacity and `mongoStateDelta`. Preserve
-core `sourceWriteContracts`, absence, membership budget, seed and comparator checks.
+core `sourceWriteContracts`, absence, membership budget, seed and comparator checks
+at this revision; see [subsequent core dispositions](core-contract-retirement.md).
 The [historical controls](projection-historical-controls.md) remain isolated:
 `bf7b198` supplies its own native adapter for the 382-case comparison with the live
 candidate and forced-full arm; `3f010ef` remains pinned. No timing inference.

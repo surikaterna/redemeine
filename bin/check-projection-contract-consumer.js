@@ -83,6 +83,33 @@ function checkStandalone(tsc, projectionTarball) {
 }
 
 const retiredRuntimeValues = [
+  'JOIN_MEMBERSHIP_FENCE_CAPACITY',
+  'JOIN_MEMBERSHIP_FORMAT',
+  'MISSING_PROJECTION_CHANGES_HISTORY',
+  'ProjectionJoinMembershipResultCapacityError',
+  'ProjectionPersistedJoinMembershipError',
+  'assertJoinRevision',
+  'bindJoinedSourceCommitStore',
+  'buildProjectionChangesReceipt',
+  'chargeJoinMembershipSnapshotTargets',
+  'checkProjectionSourceCommitState',
+  'hasValidJoinSeedHistory',
+  'isNativeProjectionCaptureSnapshot',
+  'joinSeedDataField',
+  'matchNativeProjectionCaptures',
+  'matchProjectionChangesReceipt',
+  'prepareProjectionSeedWrite',
+  'projectionChangesHistoryFailure',
+  'projectionChangesIdentity',
+  'projectionChangesResumeToken',
+  'readTransitionJoinSeeds',
+  'registerNativeProjectionCaptureSnapshot',
+  'sealProjectionCaptureRequest',
+  'validateCommitProjectionSourceCommitRelationships',
+  'validateJoinMembershipFences',
+  'validateProjectionChangeIdentityMetadata',
+  'validateProjectionChangesState',
+  'verifyProjectionSourceCommitStatePatches',
   'matchesProjectionChangeRecordingScope',
   'ProjectionChangeRecordingPolicyMismatchError',
   'hasMatchingProjectionRegistryIdentity',
@@ -104,6 +131,37 @@ const retiredRuntimeValues = [
 
 const retiredRuntimeTypes = [
   ...retiredRuntimeValues,
+  'CommitProjectionSourceCommitCommitted',
+  'CommitProjectionSourceCommitRejected',
+  'CommitProjectionSourceCommitRequest',
+  'CommitProjectionSourceCommitResult',
+  'JoinedSourceCommitScope',
+  'JoinedSourceCommitStorePort',
+  'LoadProjectionSourceCommitSnapshotRequest',
+  'ProjectionChangesAppend',
+  'ProjectionChangesEmptyReceipt',
+  'ProjectionChangesReceipt',
+  'ProjectionChangesReceiptStatus',
+  'ProjectionChangesRecord',
+  'ProjectionChangesSourceIdentity',
+  'ProjectionInDocumentCommitProgress',
+  'ProjectionInDocumentTargetProgress',
+  'ProjectionJoinMembership',
+  'ProjectionJoinMembershipFence',
+  'ProjectionNoCommitProgress',
+  'ProjectionOwnRecordCommitProgress',
+  'ProjectionSourceCommitDocument',
+  'ProjectionSourceCommitLink',
+  'ProjectionSourceCommitProgress',
+  'ProjectionSourceCommitSnapshot',
+  'ProjectionSourceCommitSnapshotLink',
+  'ProjectionSourceCommitSnapshotTarget',
+  'ProjectionSourceCommitStatePatch',
+  'ProjectionSourceCommitStorePort',
+  'ProjectionWarning',
+  'ProjectionWarningCode',
+  'VerifiedProjectionSourceCommitStatePatch',
+  'WitnessedJoinedSourceCommitRequest',
   'IProjectionStore',
   'ProjectionAtomicWrite',
   'ProjectionDocumentWrite',
@@ -349,7 +407,6 @@ import {
   type ProjectionGreenfieldCommitStore,
   type ProjectionCommitDefinition as RuntimeCommitDefinition,
   type ProjectionCompleteCommitRangeRequest,
-  type ProjectionNoCommitProgress,
   type ProjectionSourceCheckpoint,
   type ProjectionSourceCommit
 } from '@redemeine/projection-runtime-core';
@@ -496,9 +553,6 @@ const invalidCheckpoint: ProjectionSourceCheckpoint = { sequence: 0, commitId: '
 const unboundedRange: ProjectionCompleteCommitRangeRequest = {
   sourceId: '00112233-4455-6677-8899-aabbccddeeff', afterSequence: null, throughSequence: 0, maxCommits: 10
 };
-// The runtime validator tests cannot detect widened declarations.
-// @ts-expect-error none carries no projection checkpoint
-const invalidNone = { strategy: 'none', source: { finalSequence: 0 } } satisfies ProjectionNoCommitProgress;
 void [wrongPartialState, unsafePartialNarrowState, wrongExtended, wrongExplicitEvent, unsafeWideEventSource, unsafeNarrowStateSource, invalidCheckpoint, unboundedRange];
 `
   );
@@ -626,6 +680,14 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
       '// @ts-expect-error No high-watermark observation',
       'observation.sourceProbeMethod;',
       "import type { InMemoryGreenfieldProjectionStore, InMemoryGreenfieldProjectionStoreOptions } from '@redemeine/projection-runtime-store-inmemory';",
+      "import type { captureProjectionSourceEvent, ProjectionSourceEvent, ProjectionChangeTransition } from '@redemeine/projection-runtime-core';",
+      'declare const capture: typeof captureProjectionSourceEvent;',
+      'declare const sourceEvent: ProjectionSourceEvent;',
+      'const captured: ProjectionChangeTransition | undefined = capture({}, sourceEvent, () => {}, false, { greenfieldViewEdits: true, seedProvenance: () => [] }).transition;',
+      '// @ts-expect-error A native snapshot cannot authorize capture',
+      "capture({}, sourceEvent, () => {}, false, { snapshot: { targets: [], links: [], ownRecordSequence: null }, targetId: 'one' });",
+      '// @ts-expect-error Capture options are fifth; there is no native origin slot',
+      'capture({}, sourceEvent, () => {}, false, undefined, { greenfieldViewEdits: true });',
       ...adapterChecks
     ].join('\n')
   );

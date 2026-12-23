@@ -2,9 +2,7 @@ export type {
   Checkpoint,
   ProjectionEvent,
   EventBatch,
-  Cursor,
-  ProjectionWarningCode,
-  ProjectionWarning
+  Cursor
 } from './types';
 export * from './contracts/joinMembership';
 export {
@@ -12,10 +10,7 @@ export {
   type JoinSeedEdge,
   MAX_JOIN_SEED_DESCRIPTORS_PER_TRANSITION,
   InvalidJoinSeedHistory,
-  joinSeedDataField,
-  readTransitionJoinSeeds,
   isOwnedJoinSeedHistory,
-  hasValidJoinSeedHistory,
   isJoinSeedIdentity,
   isJoinSeedPosition,
   isJoinSeedDataRecord,
@@ -26,7 +21,6 @@ export {
   freezeJoinSeedProvenance,
   freezeJoinSeedEdges
 } from './contracts/joinSeedProvenance';
-export { prepareProjectionSeedWrite } from './contracts/projectionSeedWrite';
 export * from './contracts/greenfieldCommitStore';
 export {
   attachGreenfieldViewEdits,
@@ -64,32 +58,9 @@ export type {
   ProjectionCompleteCommitRangeResult,
   ProjectionCompleteCommitRangeReader,
   ProjectionCompleteCommitRangeValidation,
-  ProjectionSourceCommitDocument,
-  ProjectionSourceCommitStatePatch,
-  ProjectionSourceCommitLink,
-  ProjectionInDocumentTargetProgress,
-  ProjectionInDocumentCommitProgress,
-  ProjectionOwnRecordCommitProgress,
-  ProjectionNoCommitProgress,
-  ProjectionSourceCommitProgress,
-  CommitProjectionSourceCommitRequest,
-  CommitProjectionSourceCommitCommitted,
-  CommitProjectionSourceCommitRejected,
-  CommitProjectionSourceCommitResult,
-  LoadProjectionSourceCommitSnapshotRequest,
-  ProjectionSourceCommitSnapshot,
-  ProjectionSourceCommitSnapshotTarget,
-  ProjectionSourceCommitSnapshotLink,
-  ProjectionSourceCommitStorePort,
   ProjectionChangePatchOperation,
   ProjectionChangeTransition,
-  ProjectionChangeTarget,
-  ProjectionChangesAppend,
-  ProjectionChangesRecord,
-  ProjectionChangesEmptyReceipt,
-  ProjectionChangesReceipt,
-  ProjectionChangesReceiptStatus,
-  ProjectionChangesSourceIdentity
+  ProjectionChangeTarget
 } from './contracts';
 export {
   isCanonicalProjectionUuid,
@@ -100,14 +71,9 @@ export {
   projectionBase64Url22ToUuid,
   isCompleteCommitRangeCapability,
   validateCompleteCommitRange,
-  validateCommitProjectionSourceCommitRelationships,
-  buildProjectionChangesReceipt,
   captureProjectionSourceEvent,
-  isNativeProjectionCaptureSnapshot,
-  registerNativeProjectionCaptureSnapshot,
   isOwnedProjectionState,
   ownProjectionState,
-  sealProjectionCaptureRequest,
   equalProjectionChangeJson,
   formatProjectionChangePointer,
   parseProjectionChangePointer,
@@ -115,22 +81,5 @@ export {
   isPortableProjectionChangeJson,
   isFrozenPortableProjectionChangeJson,
   freezePortableProjectionChangeJson,
-  isCertifiedProjectionSnapshotJson,
-  matchProjectionChangesReceipt,
-  MISSING_PROJECTION_CHANGES_HISTORY,
-  projectionChangesHistoryFailure,
-  projectionChangesIdentity,
-  validateProjectionChangeIdentityMetadata,
-  projectionChangesResumeToken,
-  validateProjectionChangesState,
-  verifyProjectionSourceCommitStatePatches,
-  checkProjectionSourceCommitState,
-  matchNativeProjectionCaptures,
-  type VerifiedProjectionSourceCommitStatePatch
+  isCertifiedProjectionSnapshotJson
 } from './contracts';
-export {
-  bindJoinedSourceCommitStore,
-  type JoinedSourceCommitScope,
-  type JoinedSourceCommitStorePort,
-  type WitnessedJoinedSourceCommitRequest
-} from './joinedSourceCommitStore';

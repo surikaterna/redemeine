@@ -17,7 +17,7 @@ const version = { revision: 1, incarnation: 'first' };
 
 function live<T extends ProjectionJsonValue>(before: T, recipe: Parameters<typeof captureProjectionSourceEvent<T>>[2]) {
   expect(certifyGreenfieldViewState(before)).toBe(true);
-  const { state, transition } = captureProjectionSourceEvent(before, event, recipe, false, undefined, { greenfieldViewEdits: true });
+  const { state, transition } = captureProjectionSourceEvent(before, event, recipe, false, { greenfieldViewEdits: true });
   const view = { targetDocumentId: 'one', expectedVersion: version, nextVersion: { ...version, revision: 2 }, state };
   attachGreenfieldViewEdits(view, before, [transition!]);
   return { state, patch: transition!.patch, edits: readGreenfieldViewEdits(view)?.batches[0] };
