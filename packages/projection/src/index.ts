@@ -1,6 +1,5 @@
 export type { Checkpoint, ProjectionEvent, EventBatch, Cursor } from './types';
 export type {
-  ProjectionDedupeWarningPolicy,
   ProjectionInDocumentDeduplication,
   ProjectionOwnRecordDeduplication,
   ProjectionNoDeduplication,

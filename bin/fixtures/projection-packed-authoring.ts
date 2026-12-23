@@ -1,6 +1,13 @@
 import * as projection from '@redemeine/projection';
 import * as seedContract from '@redemeine/projection/seed-contract';
 
+// @ts-expect-error The public warning policy was removed.
+type RetiredWarningPolicy = projection.ProjectionDedupeWarningPolicy;
+// @ts-expect-error Inline deduplication has no warning thresholds.
+type RetiredInlineWarnings = projection.ProjectionInDocumentDeduplication['warnings'];
+// @ts-expect-error Own-record deduplication has no warning thresholds.
+type RetiredRecordWarnings = projection.ProjectionOwnRecordDeduplication['warnings'];
+
 type Board = { count: number };
 type AttachEvent = { payload: { amount: number } };
 const board = {
@@ -52,7 +59,21 @@ export function authored(strategy: 'in_document' | 'own_record') {
 }
 
 export function verifyStandalone(): void {
-  const definition = authored('in_document');
+  const inline: projection.ProjectionInDocumentDeduplication = { strategy: 'in_document' };
+  const record: projection.ProjectionOwnRecordDeduplication = { strategy: 'own_record' };
+  const definition = authored(inline.strategy);
+  const effects = projection
+    .createProjection('effects', () => ({}))
+    .from(board, {})
+    .deduplication({ strategy: 'none', duplicateEffects: 'acknowledged', reason: 'Idempotent effects' })
+    .buildCommitDefinition();
+  if (
+    definition.deduplication?.strategy !== inline.strategy ||
+    authored(record.strategy).deduplication?.strategy !== record.strategy ||
+    effects.deduplication.strategy !== 'none'
+  ) {
+    throw new Error('Packed authoring changed the selected deduplication strategy.');
+  }
   const first = definition.initialState('one');
   const second = definition.initialState('one');
   if (

@@ -10,10 +10,7 @@ describe('projection deduplication builder', () => {
   test.each(['in_document', 'own_record'] as const)('builds %s definitions', (strategy) => {
     const definition = createProjection('summary', () => ({}))
       .from(aggregate, {})
-      .deduplication({
-        strategy,
-        warnings: { warnAtSourceCount: 1_000, warnAtMetadataBytes: 262_144 }
-      })
+      .deduplication({ strategy })
       .buildCommitDefinition();
 
     expect(definition.deduplication.strategy).toBe(strategy);
@@ -30,10 +27,11 @@ describe('projection deduplication builder', () => {
       .buildCommitDefinition();
 
     expect(definition.deduplication.strategy).toBe('none');
-    expect(() => createProjection('unsafe', () => ({}))
-      .from(aggregate, {})
-      .deduplication({ strategy: 'none', duplicateEffects: 'acknowledged', reason: ' ' }))
-      .toThrow(/requires a reason/);
+    expect(() =>
+      createProjection('unsafe', () => ({}))
+        .from(aggregate, {})
+        .deduplication({ strategy: 'none', duplicateEffects: 'acknowledged', reason: ' ' })
+    ).toThrow(/requires a reason/);
   });
 
   test('rejects incomplete none policies at compile time', () => {

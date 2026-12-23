@@ -31,4 +31,4 @@ Target-local replay does **not** establish queue coverage, source continuity, re
 
 Unified snapshots, commits, BSON order and replacement edits, Mongo modifiers, routing and bounded recovery still need independent qualification. Target-local replay cannot prove delivery completeness, source-wide deduplication or recovery of an overtaken commit. Historical comparisons require their pinned trees. Nothing here authorizes rollout.
 
-The private warning records are gone. Public `@redemeine/projection` declarations `ProjectionDedupeWarningPolicy` and `warnings?` remain pending owner decision. `warnAtSourceCount` and `warnAtMetadataBytes` are inert in this runtime; they do not enable diagnostics.
+**Public breaking type change:** `@redemeine/projection` no longer exports `ProjectionDedupeWarningPolicy`. Remove `warnings` (including `warnAtSourceCount` and `warnAtMetadataBytes`) from `in_document` and `own_record` configurations. These thresholds were inert; there is no replacement diagnostic. Strategy selection, the explicit acknowledgement and reason for `none`, and initializer validation are unchanged. The private warning records are also gone.
