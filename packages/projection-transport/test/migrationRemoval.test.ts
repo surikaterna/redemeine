@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 const root = resolve(__dirname, '../../..');
 const files = [
-  'packages/projection-runtime-core/src/contracts/sourceCommitStore.ts',
+  'packages/projection-runtime-core/src/contracts/greenfieldCommitStore.ts',
   'packages/projection-runtime-core/src/index.ts',
   'packages/projection-worker-core/src/createGreenfieldProjectionCommitCoordinator.ts',
   'packages/projection-worker-core/src/greenfieldDefinitionTurn.ts',

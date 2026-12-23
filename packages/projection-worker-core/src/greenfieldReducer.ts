@@ -115,7 +115,7 @@ function applyVisit<T>(
   const provenance = seedEvent && view.captures ? () => seedEvent.applied : undefined;
   const capture = view.captureOwned
     ? view.captureOwned(before as T, route.source, recipe, provenance)
-    : captureProjectionSourceEvent(before as T, route.source, recipe, false, undefined, {
+    : captureProjectionSourceEvent(before as T, route.source, recipe, false, {
         ...(view.live && { greenfieldViewEdits: true }),
         ...(provenance && { seedProvenance: provenance })
       });

@@ -8,13 +8,7 @@ import {
   validateCompleteCommitRange,
   validateProjectionSourceCommit
 } from '../src';
-import type {
-  CommitProjectionSourceCommitRequest,
-  ProjectionCompleteCommitRangeRequest,
-  ProjectionSourceCheckpoint,
-  ProjectionSourceCommit,
-  ProjectionSourceCommitStorePort
-} from '../src';
+import type { ProjectionCompleteCommitRangeRequest, ProjectionSourceCheckpoint, ProjectionSourceCommit } from '../src';
 
 const streamId = '00112233-4455-6677-8899-aabbccddeeff';
 
@@ -252,60 +246,5 @@ describe('ordering and range contracts', () => {
         continuationAfterSequence: 4
       })
     ).toEqual({ valid: false, issues: ['oversized_commit'] });
-  });
-});
-
-describe('atomic source commit store contract', () => {
-  test('selects strategy-specific sequence-only progress', async () => {
-    const sourceKey = projectionUuidToBase64Url22(streamId);
-    const requests: CommitProjectionSourceCommitRequest[] = [
-      {
-        version: 1,
-        mode: 'atomic-all',
-        projectionName: 'summary',
-        projectionGeneration: 'v1',
-        commit: createCommit(),
-        finalDocuments: [{ targetDocumentId: 'doc-1', expectedRevision: null, finalDocument: { total: 42 } }],
-        stagedLinks: [],
-        progress: {
-          strategy: 'in_document',
-          targets: [{ targetDocumentId: 'doc-1', expected: {}, final: { [sourceKey]: 0 } }]
-        }
-      },
-      {
-        version: 1,
-        mode: 'atomic-all',
-        projectionName: 'summary',
-        projectionGeneration: 'v1',
-        commit: createCommit(),
-        finalDocuments: [],
-        stagedLinks: [],
-        progress: { strategy: 'own_record', source: { sourceId: streamId, expectedSequence: null, finalSequence: 0 } }
-      },
-      {
-        version: 1,
-        mode: 'atomic-all',
-        projectionName: 'effects',
-        projectionGeneration: 'v1',
-        commit: createCommit(),
-        finalDocuments: [],
-        stagedLinks: [],
-        progress: { strategy: 'none' }
-      }
-    ];
-    const store: Pick<ProjectionSourceCommitStorePort, 'commitProjectionSourceCommit'> = {
-      async commitProjectionSourceCommit(request) {
-        return {
-          version: 1,
-          status: 'committed',
-          commitSequence: request.commit.commitSequence,
-          documentRevisions: {},
-          linkRevisions: {},
-          progress: request.progress
-        };
-      }
-    };
-    const results = await Promise.all(requests.map((request) => store.commitProjectionSourceCommit(request)));
-    expect(results.map((result) => result.status)).toEqual(['committed', 'committed', 'committed']);
   });
 });

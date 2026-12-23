@@ -51,7 +51,6 @@ test('replacement refinement shares certification without removing the JSON hist
         draft.nested = { unchanged: [...draft.nested.unchanged], line };
       },
       false,
-      undefined,
       { greenfieldViewEdits: true }
     );
     expect(visit.transition?.patch).toEqual([{ op: 'replace', path: '/nested', value: visit.state.nested }]);

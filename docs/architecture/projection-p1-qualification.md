@@ -6,7 +6,7 @@ The single-coordinator, all-target atomic P1 implementation is retired. This pag
 
 | Slice | Contract and scenario evidence | Final qualification command |
 | --- | --- | --- |
-| `.1` contracts | UUID22, sequence zero, complete commit envelopes, all three dedupe strategies, scalar checkpoints, registry validation, installed declarations | `pnpm run test:projection-consumer-types`; workspace tests and boundaries |
+| `.1` contracts | UUID22, sequence zero, complete commit envelopes, all three builder dedupe strategies, scalar checkpoints and installed declarations | `pnpm run test:projection-consumer-types`; workspace tests and boundaries |
 | `.2` reducer/coordinator | Indexed reduction and P/N/Q mixed execution retired; independent lane serialization and cleanup retained | worker package tests |
 | `.3` stores | [Unified Mongo](mongo-v3-retirement.md) transactions, history rollback, commit retry and portable values | Mongo store package tests; `pnpm run test:projection-mongo-real` |
 | `.4` ordering/transport | Tapeworm complete writer, hinted range and incomplete history | `pnpm run test:projection-real-stack` |
@@ -14,13 +14,13 @@ The single-coordinator, all-target atomic P1 implementation is retired. This pag
 
 ## Indexed executor retirement
 
-`6cbccc77` had **15 transport cases**. The following table maps the **16** standalone labels at `5a776384` (#206) to the **10 at #207**, plus five earlier retirements. The `indexed` receipt section now means indexed range access only.
+`6cbccc77` had **15 transport cases**. This historical table maps the **16** standalone labels at `5a776384` (#206) to the **10 at #207**, plus five earlier retirements. “Retained” describes #207, before the [#208 store removals](mongo-source-turn-retirement.md) and [#210–211 core removals](core-contract-retirement.md).
 
-| Predecessor | Current scope |
+| Predecessor | Scope at #207 |
 | --- | --- |
 | `writer-range` | Retained published multi-event write, sliced query, unique hint, IXSCAN and complete bounded read. |
 | `retained-gap` | Retained incomplete range rejection, not source discovery. |
-| `change-recording-admission`, `joined-binding-admission` | Retired policy and scalar/set admission, including command traces. Standalone core proof comparisons (including recording, field order and changed membership under identical IDs) are tested without a store. |
+| `change-recording-admission`, `joined-binding-admission` | Retired policy and scalar/set admission, including command traces. At #207, core tests still compared recording, field order and changed membership under identical IDs without a store. |
 | `reduced-registry` | Retired immutable queue binding and registry hashes. |
 | `joined-coverage`, `direct-coverage` | Retired queue/source coverage CAS, conflicts and lost-reply reconciliation. Not the target store's CAS or transaction resolution. |
 | `accepted-boundaries`, `invalid-birth`, `missing-B` | Retired B=-1/0/1, birth rejection, missing boundary and high-watermark probes. |
@@ -30,9 +30,9 @@ The single-coordinator, all-target atomic P1 implementation is retired. This pag
 | `seed-storage-boundaries`, `seed-storage-rollback` | Retained history, ownership, metadata, envelopes and transaction rollback. |
 | `set-gap-attach`, `native-seeded-attach`, `seed-retry`, `two-joined-definition-bindings`, `mixed-definition-bindings` | Retired. No indexed seed sequencing, committed-prefix replay, store readiness orchestration or queue coverage after all definitions. |
 
-The [authenticated worker receipt](joined-projection-cutover.md) is separate. The [#208 disposition](mongo-source-turn-retirement.md) maps the 15 source-turn outputs, ten standalone cases and eight authenticated cases. The current standalone receipt has **eight** scenarios: writer, gap, manual seed, membership rollback, collation, invalid rows/retry, provenance and seed rollback. Core budgets, malformed absences and raw seed envelopes are separate contract tests, not Mongo evidence.
+The current standalone receipt has **eight** scenarios: writer, gap, manual seed, membership rollback, collation, invalid rows/retry, provenance and seed rollback. `indexed` now means indexed range access only. The [authenticated worker receipt](joined-projection-cutover.md) is separate. Core tests still cover routing budgets, target sets and seed descriptors. Witnessed candidate absences, cross-row fence budgets and raw seed write envelopes retired with the source-turn contracts.
 
-No compatibility path remains for manual or polled dispatch, registry-driven definition selection, source-order repair, `none` redelivery, scalar/reverse routing, whole-source replay suppression, indexed discovery/conflict retries, seed failure reconfirmation or worker state diagnostics. Remaining core ports and manifest validators are not a hosted admission or continuity guarantee. Keep [historical controls](projection-historical-controls.md) isolated, including the native `bf7b198` modifier arm. No performance, rollout or recovery parity is inferred.
+No compatibility path remains for manual or polled dispatch, registry-driven definition selection, source-order repair, `none` redelivery, scalar/reverse routing, whole-source replay suppression, indexed discovery/conflict retries, seed failure reconfirmation or worker state diagnostics. Registry manifest validation and dispatch proofs retired in #210. Bounded reads and target-local replay do not establish hosted admission or source continuity. Keep [historical controls](projection-historical-controls.md) isolated, including the native `bf7b198` modifier arm. No performance, rollout or recovery parity is inferred.
 
 ## Retired Rabbit evidence
 
@@ -88,4 +88,4 @@ Automatic spill was removed in P1-r7. The benchmark therefore reports the physic
 
 ## Versioning disposition
 
-The indexed Mongo transport and seed mapper removals are private major changes to `@redemeine/projection-transport` and `@redemeine/projection-worker-core`. The memory retirement is a private major change to `@redemeine/projection-runtime-store-inmemory`, separate from the earlier private worker major. No public bump is requested.
+The indexed Mongo transport and seed mapper removals are private major changes to `@redemeine/projection-transport` and `@redemeine/projection-worker-core`. The memory retirement is a private major change to `@redemeine/projection-runtime-store-inmemory`, separate from the earlier private worker major. The [public warning type removal](core-contract-retirement.md) in #211 is a separate breaking change to `@redemeine/projection`.

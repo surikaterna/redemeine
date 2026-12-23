@@ -36,48 +36,9 @@ export {
   validateCompleteCommitRange
 } from './sourceOrder';
 export type {
-  ProjectionSourceCommitDocument,
-  ProjectionSourceCommitStatePatch,
-  ProjectionSourceCommitLink,
-  ProjectionInDocumentTargetProgress,
-  ProjectionInDocumentCommitProgress,
-  ProjectionOwnRecordCommitProgress,
-  ProjectionNoCommitProgress,
-  ProjectionSourceCommitProgress,
-  CommitProjectionSourceCommitRequest,
-  CommitProjectionSourceCommitCommitted,
-  CommitProjectionSourceCommitRejected,
-  CommitProjectionSourceCommitResult,
-  LoadProjectionSourceCommitSnapshotRequest,
-  ProjectionSourceCommitSnapshot,
-  ProjectionSourceCommitSnapshotTarget,
-  ProjectionSourceCommitSnapshotLink,
-  ProjectionSourceCommitStorePort
-} from './sourceCommitStore';
-export { validateCommitProjectionSourceCommitRelationships } from './sourceCommitStore';
-export type {
   ProjectionChangePatchOperation,
   ProjectionChangeTransition,
-  ProjectionChangeTarget,
-  ProjectionChangesAppend,
-  ProjectionChangesRecord,
-  ProjectionChangesEmptyReceipt,
-  ProjectionChangesReceipt,
-  ProjectionChangesReceiptStatus,
-  ProjectionChangesSourceIdentity
-} from './projectionChanges';
-export {
-  buildProjectionChangesReceipt,
-  matchProjectionChangesReceipt,
-  MISSING_PROJECTION_CHANGES_HISTORY,
-  projectionChangesHistoryFailure,
-  projectionChangesIdentity,
-  projectionChangesResumeToken,
-  validateProjectionChangesState,
-  verifyProjectionSourceCommitStatePatches,
-  checkProjectionSourceCommitState,
-  matchNativeProjectionCaptures,
-  type VerifiedProjectionSourceCommitStatePatch
+  ProjectionChangeTarget
 } from './projectionChanges';
 export {
   equalProjectionChangeJson,
@@ -89,12 +50,8 @@ export {
 export { formatProjectionChangePointer, parseProjectionChangePointer, replayProjectionChangeTransition } from './projectionChangePatch';
 export {
   captureProjectionSourceEvent,
-  isNativeProjectionCaptureSnapshot,
   isOwnedProjectionState,
-  ownProjectionState,
-  registerNativeProjectionCaptureSnapshot,
-  sealProjectionCaptureRequest
+  ownProjectionState
 } from './projectionChangeCapture';
-export { validateProjectionChangeIdentityMetadata } from './projectionChangeMetadata';
 export * from './greenfieldCommitStore';
 export { validateProjectionGreenfieldSourceCommit } from './greenfieldSourceCommit';

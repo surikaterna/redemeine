@@ -38,7 +38,6 @@ function probe(name, before, handler, shared) {
         copied = handler(draft);
       },
       false,
-      undefined,
       { greenfieldViewEdits: true }
     );
     assert(capture.transition);
