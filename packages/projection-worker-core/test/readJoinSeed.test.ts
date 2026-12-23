@@ -34,6 +34,12 @@ test('only explicit unknown coverage satisfies bestEffort', async () => {
   expect(Object.isFrozen(seed.state)).toBe(false);
 });
 
+test('requires an enumerable state field on the reader result', async () => {
+  const hidden = Object.defineProperty({ ...seed }, 'state', { enumerable: false });
+  await expect(read(seed)).resolves.toMatchObject({ status: 'loaded', seed });
+  await expect(read(hidden)).resolves.toMatchObject({ status: 'terminal', reason: 'Invalid join seed identity, coverage or state.' });
+});
+
 test('rejects malformed seed data without invoking accessors or proxy traps', async () => {
   const get = jest.fn();
   const ownKeys = jest.fn(() => {

@@ -13,6 +13,14 @@ import type { JoinSeedProvenance } from '@redemeine/projection';
 import { orderId } from '../integration/joinMembershipFixture';
 import { evidence } from '../integration/joinSeedFixture';
 
+test('seed history rejects an extra non-enumerable provenance field', () => {
+  const proof = evidence(orderId, 'projection', { kind: 'throughCommit', streamId: randomUUID(), commitSequence: 0 });
+  const hidden = Object.defineProperty({ ...proof }, 'extra', { value: 'unexpected', enumerable: false });
+  assert.deepEqual(Object.keys(hidden), Object.keys(proof));
+  assert.deepEqual(snapshotJoinSeedHistory([proof]), [proof]);
+  assert.throws(() => snapshotJoinSeedHistory([hidden]), InvalidJoinSeedHistory);
+});
+
 test('seed history rejects malformed descriptors without invoking getters', () => {
   const source = randomUUID();
   const proof = evidence(orderId, 'projection', { kind: 'throughCommit', streamId: source, commitSequence: 0 });
