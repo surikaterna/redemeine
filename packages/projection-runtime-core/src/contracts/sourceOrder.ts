@@ -44,10 +44,7 @@ export interface ProjectionOversizedCommitRange {
   continuationAfterSequence: number | null;
 }
 
-export type ProjectionCompleteCommitRangeResult =
-  | ProjectionCompleteCommitRange
-  | ProjectionIncompleteCommitRange
-  | ProjectionOversizedCommitRange;
+export type ProjectionCompleteCommitRangeResult = ProjectionCompleteCommitRange | ProjectionIncompleteCommitRange | ProjectionOversizedCommitRange;
 
 export interface ProjectionCompleteCommitRangeReader {
   readonly capability: ProjectionCompleteCommitRangeCapability;
@@ -75,23 +72,18 @@ function validateRangeRequest(request: ProjectionCompleteCommitRangeRequest): st
   if (!isPositiveSafeInteger(request.maxCommits)) issues.push('request.maxCommits');
   if (!isPositiveSafeInteger(request.maxBytes)) issues.push('request.maxBytes');
   if (!Number.isSafeInteger(request.throughSequence) || request.throughSequence < 0) issues.push('request.throughSequence');
-  if (request.afterSequence !== null
-    && (!Number.isSafeInteger(request.afterSequence) || request.afterSequence < 0)) issues.push('request.afterSequence');
+  if (request.afterSequence !== null && (!Number.isSafeInteger(request.afterSequence) || request.afterSequence < 0)) issues.push('request.afterSequence');
   if (request.afterSequence !== null && request.throughSequence <= request.afterSequence) issues.push('request.range');
   return issues;
 }
 
-function validateOversizedCommit(
-  request: ProjectionCompleteCommitRangeRequest,
-  result: ProjectionOversizedCommitRange
-): string[] {
+function validateOversizedCommit(request: ProjectionCompleteCommitRangeRequest, result: ProjectionOversizedCommitRange): string[] {
   const expected = request.afterSequence === null ? 0 : request.afterSequence + 1;
   const issues = ['oversized_commit'];
   if (result.sourceId !== request.sourceId) issues.push('oversized_commit.sourceId');
   if (result.commitSequence !== expected) issues.push('oversized_commit.commitSequence');
   if (!isCanonicalProjectionUuid(result.commitId)) issues.push('oversized_commit.commitId');
-  if (!isPositiveSafeInteger(result.encodedByteLength)
-    || result.encodedByteLength <= request.maxBytes) issues.push('oversized_commit.encodedByteLength');
+  if (!isPositiveSafeInteger(result.encodedByteLength) || result.encodedByteLength <= request.maxBytes) issues.push('oversized_commit.encodedByteLength');
   if (result.continuationAfterSequence !== request.afterSequence) issues.push('oversized_commit.continuation');
   return issues;
 }
