@@ -604,8 +604,9 @@ assert.deepEqual([view.state.count, view.sequence, greenfieldStore.inspectHistor
   checkTypes(tsc, 'consumer.mts', 'index.d.ts');
   checkTypes(tsc, 'consumer.cts', 'index.d.cts');
   // Only adapter declarations require Node globals; keep the authoring checks independent.
-  const adapterChecks = Object.entries(retiredAdapterTypes).flatMap(([pkg, names]) =>
-    names.map((name) => `// @ts-expect-error Retired root export\nimport type { ${name} } from '${pkg}';`)
+  // Duplicate local names would satisfy @ts-expect-error even if a package restored the export.
+  const adapterChecks = Object.entries(retiredAdapterTypes).flatMap(([pkg, names], packageIndex) =>
+    names.map((name) => `// @ts-expect-error Retired root export\nimport type { ${name} as Retired${packageIndex}_${name} } from '${pkg}';`)
   );
   writeFileSync(
     join(temporaryDirectory, 'adapters.mts'),
