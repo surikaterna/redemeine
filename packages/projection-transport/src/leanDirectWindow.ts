@@ -15,12 +15,12 @@ interface DirectContext {
 export type DirectOptions = { [openDirect]?: () => Promise<DirectContext | undefined> };
 
 export function dominantPause(current: LeanProjectionRabbitPause, next: LeanProjectionRabbitPause, atFront = false) {
-  // A follower can exhaust first. Only the still-unsettled FIFO predecessor may replace its retry identity and reason.
-  if (atFront && current.kind === 'retry_exhausted' && next.kind === 'retry_exhausted' && next.retryHead) return next;
+  // The FIFO retry obligation is independent of which failure dominates the visible pause.
+  const retryHead = atFront ? (next.retryHead ?? current.retryHead) : (current.retryHead ?? next.retryHead);
+  const earlierRetry = atFront && current.kind === 'retry_exhausted' && next.kind === 'retry_exhausted' && next.retryHead;
   const unresolved = current.kind === 'unresolved' || next.kind === 'unresolved';
-  const dominant = unresolved ? (current.kind === 'unresolved' ? current : next) : next.kind === 'terminal' ? next : current;
+  const dominant = unresolved ? (current.kind === 'unresolved' ? current : next) : next.kind === 'terminal' || earlierRetry ? next : current;
   const recovery = current.recoveryRequired || next.recoveryRequired || (unresolved && (current.kind === 'terminal' || next.kind === 'terminal'));
-  const retryHead = current.retryHead ?? next.retryHead;
   return { ...dominant, ...(recovery && { recoveryRequired: true as const }), ...(retryHead && { retryHead }) };
 }
 
@@ -35,7 +35,7 @@ interface Host {
   accepting(): boolean;
   decode(turn: RawTurn): DecodeTapewormCommitResult;
   dispatch(attempt: Attempt): Promise<LeanProjectionDispatchOutcome>;
-  pause(pause: LeanProjectionRabbitPause, commit?: ProjectionSourceCommit, atFront?: boolean): void;
+  pause(pause: LeanProjectionRabbitPause, retry?: ProjectionSourceCommit, atFront?: boolean): void;
   settle(turn: RawTurn, kind: 'ack' | 'permanent', reason?: string, category?: RabbitRejectionCategory): boolean;
 }
 
@@ -89,20 +89,25 @@ export class DirectWindow {
     // even when an earlier source lane is still occupied.
     await this.lanes.run(prepared.keys, async () => {
       if (!this.host.accepting() || this.context.unresolved()) return this.finish(entry, { status: 'skipped' });
+      let retryFenced = false;
       const outcome = await this.host.dispatch(() => {
         const failure = this.context.unresolved();
-        return failure ? Promise.resolve(failure) : prepared.attempt();
+        if (!failure) return prepared.attempt();
+        // The first attempt starts synchronously after the admission check. A new fence here interrupts a retry.
+        retryFenced = true;
+        return Promise.resolve(failure);
       });
-      // A fenced read is not poison: never reject it permanently on peer uncertainty.
-      this.finish(entry, this.context.unresolved() ?? outcome, decoded.commit);
+      // Peer uncertainty suppresses settlement, not evidence that this delivery still needs a retry.
+      const retry = outcome.status === 'retryable' || retryFenced ? decoded.commit : undefined;
+      this.finish(entry, this.context.unresolved() ?? outcome, retry);
     });
   }
 
-  private finish(entry: Entry, result: Result, commit?: ProjectionSourceCommit) {
+  private finish(entry: Entry, result: Result, retry?: ProjectionSourceCommit) {
     entry.result = result;
     if (result.status === 'retryable' || result.status === 'terminal' || result.status === 'unresolved') {
       const atFront = !this.blocked && this.entries[0] === entry;
-      this.host.pause({ kind: result.status === 'retryable' ? 'retry_exhausted' : result.status, reason: result.reason }, commit, atFront);
+      this.host.pause({ kind: result.status === 'retryable' ? 'retry_exhausted' : result.status, reason: result.reason }, retry, atFront);
     }
     while (this.entries[0]?.result) {
       const { turn, result: head } = this.entries[0];

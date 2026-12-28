@@ -46,6 +46,7 @@ it.each([
   'v1:retry_exhausted::::recovery',
   'v1:recovery:bad:1:bad:recovery',
   'v1:retry_exhausted:11111111-1111-4111-8111-111111111111:9007199254740992:22222222-2222-4222-8222-222222222222:recovery',
+  'v1:retry_exhausted:11111111-1111-4111-8111-111111111111:-0:22222222-2222-4222-8222-222222222222:recovery',
   'v1:terminal::::recovery:extra',
   'x'.repeat(129)
 ])('fails closed and retains the acquired epoch for invalid pause %s', async (value) => {

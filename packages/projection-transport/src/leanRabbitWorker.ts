@@ -169,12 +169,14 @@ export class LeanProjectionRabbitWorker {
     if (this.pause) throw new Error(`Engine admission paused (${this.pause.kind}): ${this.pause.reason}`);
   }
 
-  private setPause(pause: LeanProjectionRabbitPause, commit?: RetryHead, atFront = false): void {
+  private setPause(pause: LeanProjectionRabbitPause, retry?: RetryHead, atFront = false): void {
     if (this.session && (this.pause?.kind === 'recovery' || this.pause?.recoveryRequired)) {
       pause = { ...pause, recoveryRequired: true };
-      if (pause.kind === 'retry_exhausted' && commit) {
-        const { streamId, commitSequence, commitId } = commit;
-        pause = { ...pause, retryHead: Object.freeze({ streamId, commitSequence, commitId }) };
+      if (retry) {
+        const { streamId, commitSequence, commitId } = retry;
+        // JSON admits -0; the handoff identity has a single canonical zero.
+        const retryHead = Object.freeze({ streamId, commitSequence: commitSequence === 0 ? 0 : commitSequence, commitId });
+        pause = { ...pause, retryHead };
       }
     }
     if (this.session?.window && this.pause && this.pause.kind !== 'recovery') pause = dominantPause(this.pause, pause, atFront);
@@ -250,7 +252,7 @@ export class LeanProjectionRabbitWorker {
         accepting: () => session.accepting,
         decode: (turn) => decodeTurn(turn, this.options),
         dispatch: (attempt) => dispatch(this.options, attempt),
-        pause: (pause, commit, atFront) => this.setPause(pause, commit, atFront),
+        pause: (pause, retry, atFront) => this.setPause(pause, retry, atFront),
         settle: (turn, kind, reason, category) => this.settle(session, turn, kind, reason, category)
       },
       context
@@ -324,7 +326,8 @@ export class LeanProjectionRabbitWorker {
     if (decoded.status === 'malformed') return void this.settle(session, turn, 'permanent', decoded.reason, decoded.category);
     const outcome = await dispatch(this.options, () => this.options.coordinator.process(decoded.commit));
     if (outcome.status === 'completed') return void this.settle(session, turn, 'ack');
-    this.setPause({ kind: outcome.status === 'retryable' ? 'retry_exhausted' : outcome.status, reason: outcome.reason }, decoded.commit);
+    if (outcome.status === 'retryable') return this.setPause({ kind: 'retry_exhausted', reason: outcome.reason }, decoded.commit);
+    this.setPause({ kind: outcome.status, reason: outcome.reason });
     if (outcome.status === 'terminal') this.settle(session, turn, 'permanent', outcome.reason);
   }
 

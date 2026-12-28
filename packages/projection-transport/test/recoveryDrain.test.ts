@@ -98,7 +98,7 @@ function hostedOptions(parallel: boolean) {
   return { open, readCompleteRange, observeSettlement };
 }
 
-async function hosted(parallel = false) {
+async function hosted(parallel = false, first = delivery(1)) {
   const channel = rabbit();
   const entered = Promise.withResolvers<void>();
   const mutation = Promise.withResolvers<ProjectionGreenfieldWriteOutcome>();
@@ -120,7 +120,7 @@ async function hosted(parallel = false) {
   const { open, readCompleteRange, observeSettlement } = hostedOptions(parallel);
   const service = await open();
   await service.start();
-  channel.deliver(delivery(1));
+  channel.deliver(first);
   await entered.promise;
   if (parallel) {
     const body = wire(2);
@@ -175,6 +175,8 @@ it('cannot transfer unresolved live work even on shutdown during drain', async (
 
 it.each([RETRYABLE, UNRESOLVED, terminal])('hands off the FIFO retry constraint after a faster $status sibling', async (outcome) => {
   const f = await hosted(true);
+  const fence = jest.spyOn(store, 'unresolved', 'get');
+  if (outcome === UNRESOLVED) fence.mockReturnValue({ ...UNRESOLVED, reason: 'follower failed' });
   f.sibling.resolve({ ...outcome, reason: 'follower failed' });
   await tick();
   const shutdown = outcome === UNRESOLVED ? undefined : f.service.shutdown();
@@ -187,6 +189,7 @@ it.each([RETRYABLE, UNRESOLVED, terminal])('hands off the FIFO retry constraint 
     await expect(f.service.resolvePendingCommit()).rejects.toThrow('not established');
     await expect(f.open()).rejects.toThrow('active or unclean');
     await f.service.resolvePendingCommit();
+    fence.mockReturnValue(undefined);
     expect(f.service.paused).toMatchObject({ kind: 'recovery', retryHead: head });
   }
   await (shutdown ?? f.service.shutdown());
@@ -199,6 +202,24 @@ it.each([RETRYABLE, UNRESOLVED, terminal])('hands off the FIFO retry constraint 
   await expect(owner.recover({ ...interval, afterSequence: 1 })).rejects.toThrow('exact retry head');
   expect(f.write).toHaveBeenCalledTimes(2);
   await finish(owner);
+});
+
+it.each(['0', '-0'])('canonicalizes admitted JSON sequence %s only at retry capture and hands off a clean marker', async (token) => {
+  const first = delivery(0);
+  const content = Buffer.from(first.content.toString().replace('"commitSequence":0', `"commitSequence":${token}`));
+  expect(JSON.parse(content.toString()).commitSequence).toBe(Number(token));
+  const f = await hosted(false, { ...first, content });
+  f.mutation.resolve(RETRYABLE);
+  await f.failed;
+  expect(f.service.paused?.retryHead?.commitSequence).toBe(0);
+  await f.service.shutdown();
+  expect(await readFile(join(directory, 'projection-owner.paused'), 'utf8')).toBe(`v1:retry_exhausted:${SOURCE}:0:${wire(0).id}:recovery`);
+  const successor = await f.open();
+  await successor.resumeDelivery();
+  await expect(successor.recover({ ...interval, afterSequence: 0 })).rejects.toThrow('exact retry head');
+  expect(f.write).toHaveBeenCalledTimes(1);
+  expect(f.observeSettlement).not.toHaveBeenCalled();
+  await finish(successor);
 });
 
 it.each([false, true])('retains a bounded retry head through stop and explicit delivery resume (handoff: %s)', async (handoff) => {
@@ -318,7 +339,7 @@ it.each([
   { ...combined, retryHead: head, unexpected: true },
   { ...combined, retryHead: { ...head, streamId: 'invalid' } },
   { ...combined, retryHead: { ...head, commitId: 'invalid' } },
-  ...[-1, 0.5, '1', 2 ** 53].map((commitSequence) => ({ ...combined, retryHead: { ...head, commitSequence } })),
+  ...[-1, -0, 0.5, '1', 2 ** 53].map((commitSequence) => ({ ...combined, retryHead: { ...head, commitSequence } })),
   Object.defineProperty({ ...combined }, 'retryHead', { get: () => head }),
   Object.assign(Object.create({ retryHead: head }), { kind: 'terminal', recoveryRequired: true })
 ])('fails closed before confirmation on invalid standalone handoff %#', async (bad) => {

@@ -112,8 +112,9 @@ test('a dominant unresolved drain retains the exhausted head and the offline obl
   expect(f.observeSettlement).not.toHaveBeenCalled();
 });
 
-function retryPair() {
+function retryPair(maxAttempts = 1) {
   const gates = [gate(), gate()];
+  const unresolved = jest.fn<() => typeof UNRESOLVED | undefined>();
   const readCompleteRange = jest.fn(async ({ sourceId, throughSequence }: ProjectionCompleteCommitRangeRequest) => ({
     status: 'complete' as const,
     commits: [{ commit: { ...normalized(throughSequence), streamId: sourceId }, encodedByteLength: 100 }],
@@ -128,10 +129,11 @@ function retryPair() {
   });
   const f = workerFixture({
     ...qualificationIngress(limits),
+    maxAttempts,
     recoveryReader: { capability: { completeCommitBoundaries: true, unslicedCommitEvents: true }, readCompleteRange },
-    [openDirect]: async () => ({ prepare, unresolved: () => undefined })
+    [openDirect]: async () => ({ prepare, unresolved })
   });
-  return { ...f, gates, readCompleteRange };
+  return { ...f, gates, readCompleteRange, unresolved };
 }
 
 test.each([
@@ -171,6 +173,56 @@ test.each([
   await f.worker.resume(confirmed);
   await f.worker.start(new Channel());
   await f.worker.stop();
+});
+
+const mixed = ['unresolved', 'terminal', 'ack_uncertain', 'retry_fenced'] as const;
+const matrix = mixed.flatMap((peer) => [0, 1].flatMap((retry) => [0, 1].map((first) => ({ peer, retry, first }))));
+
+test.each(matrix)('$peer with retry in slot $retry, slot $first finishing first keeps the retry identity', async ({ peer, retry, first }) => {
+  const f = retryPair(peer === 'retry_fenced' ? 2 : 1);
+  const fenced = peer === 'unresolved' || peer === 'retry_fenced';
+  const other = fenced ? UNRESOLVED : peer === 'terminal' ? terminal : COMPLETED;
+  f.channel.ack.mockImplementation(() => {
+    throw Error('lost ACK');
+  });
+  f.channel.nack.mockImplementation(() => {
+    throw Error('lost NACK');
+  });
+  await f.worker.resume(confirmed);
+  await f.worker.start(f.channel);
+  f.channel.deliver(delivery(0));
+  f.channel.deliver({ ...delivery(1, 2), content: Buffer.from(JSON.stringify({ ...wire(1), streamId: OTHER_SOURCE })) });
+  await tick();
+  const sourceId = retry === 0 ? SOURCE : OTHER_SOURCE;
+  const later = { sourceId, afterSequence: retry, throughSequence: retry + 1, maxBytes: 100, maxCommits: 1 };
+  const failed = expect(f.worker.recover(later)).rejects.toThrow('paused');
+  for (const index of [first, 1 - first]) {
+    if (fenced && index !== retry) f.unresolved.mockReturnValue(UNRESOLVED);
+    f.gates[index]!.resolve(index === retry ? RETRYABLE : other);
+    await tick();
+  }
+  await failed;
+  const uncertain = retry === 1 && first === 0 && peer === 'ack_uncertain';
+  const kind = fenced ? 'unresolved' : peer === 'terminal' ? 'terminal' : uncertain ? 'settlement_uncertain' : 'retry_exhausted';
+  expect(f.worker.paused).toMatchObject({
+    kind,
+    recoveryRequired: true,
+    retryHead: { streamId: sourceId, commitSequence: retry, commitId: wire(retry).id }
+  });
+  expect(f.readCompleteRange).not.toHaveBeenCalled();
+  expect(f.channel.ack).toHaveBeenCalledTimes(retry === 1 && peer === 'ack_uncertain' ? 1 : 0);
+  expect(f.channel.nack).toHaveBeenCalledTimes(retry === 1 && peer === 'terminal' ? 1 : 0);
+  expect(f.observeSettlement).toHaveBeenCalledTimes(retry === 1 && !fenced ? 1 : 0);
+  await expect(f.worker.resume(async () => false)).rejects.toThrow('not established');
+  f.unresolved.mockReturnValue(undefined);
+  await f.worker.resume(confirmed);
+  await expect(f.worker.recover(later)).rejects.toThrow('exact retry head');
+  expect(f.process).not.toHaveBeenCalled();
+  await expect(f.worker.resume(confirmed)).rejects.toThrow('No completed');
+  await f.worker.recover({ ...later, afterSequence: retry === 0 ? null : 0, throughSequence: retry });
+  expect(f.process).toHaveBeenCalledTimes(1);
+  await f.worker.resume(confirmed);
+  expect(f.worker.paused).toBeUndefined();
 });
 
 test('credit and contexts bound the ordered frontier even with a completed follower', async () => {
