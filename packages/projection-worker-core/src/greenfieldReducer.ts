@@ -23,6 +23,7 @@ import {
 import { GreenfieldMembership, type GreenfieldMembershipEdit } from './greenfieldMembership';
 import type { GreenfieldDefinition, GreenfieldRoute } from './greenfieldRouting';
 import { JoinSeedEvent, NeedsJoinSeedMemberships, NeedsJoinSeeds, type JoinSeedInputs } from './joinSeedReduction';
+import { requireSynchronousResult } from './projectionCommitCallbacks';
 import { projectionVisitContext, runProjectionVisit } from './projectionVisit';
 
 type OwnedCapture = ReturnType<typeof createOwnedGreenfieldCapture>;
@@ -46,9 +47,11 @@ function portable(value: unknown): ProjectionJsonValue {
 
 function startView<T>(definition: GreenfieldDefinition<T>, id: string, original: ProjectionGreenfieldTarget | null, captureOwned?: OwnedCapture): ReducedView {
   const observed = original !== null && (captureOwned || isCertifiedGreenfieldViewState(original.state));
+  const state = original ? original.state : definition.definition.initialState(id);
+  if (!original) requireSynchronousResult(state, 'initialState');
   return {
     original,
-    state: observed ? original.state : structuredClone(portable(original ? original.state : definition.definition.initialState(id))),
+    state: observed ? original.state : structuredClone(portable(state)),
     ...(observed && { live: beginGreenfieldViewEdits(original.state) }),
     ...(captureOwned && { captureOwned }),
     ...(definition.projectionChanges !== undefined ? { captures: [] } : {})

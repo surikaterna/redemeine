@@ -3,6 +3,7 @@ import { isJoinSeedDeployment, type JoinSeedDeployment } from '@redemeine/projec
 import { isJoinSeedBinding, validateJoinInitializers, type JoinSeedKey, type ReadonlySeed } from '@redemeine/projection/seed-contract';
 import type { JoinSeed, JoinSeedProvenance } from '@redemeine/projection';
 import type { ProjectionCommitDefinitionInput } from './commitRegistrationContracts';
+import { isProjectionCallback } from './snapshotCallbacks';
 
 export interface JoinSeedRead<TState> {
   readonly state: ReadonlySeed<TState>;
@@ -52,9 +53,8 @@ export function assertJoinSeedBindings<T>(
     initializers.some(
       (init) =>
         !isJoinSeedBinding(init.binding) ||
-        typeof init.initialize !== 'function' ||
+        !isProjectionCallback(init.initialize) ||
         types.isAsyncFunction(init.initialize) ||
-        types.isGeneratorFunction(init.initialize) ||
         readers.filter((reader) => reader.binding === init.binding).length !== 1
     )
   ) {
