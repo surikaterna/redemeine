@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { enablePatches, produceWithPatches, type Draft, type Patch } from 'immer';
 import type { ProjectionContext } from '@redemeine/projection';
 import { resolveEventHandler } from '@redemeine/projection-runtime-core';
@@ -78,17 +79,33 @@ function findHandler<TState>(
   projection: TestProjectionDefinition<TState>,
   event: TestProjectionEvent
 ): ((state: Draft<TState>, event: TestProjectionEvent, ctx: TestProjectionContext) => void) | null {
-  const stream = event.aggregateType === projection.fromStream.aggregate.aggregateType
-    ? projection.fromStream
-    : projection.joinStreams?.find(({ aggregate }) => aggregate.aggregateType === event.aggregateType);
+  const stream =
+    event.aggregateType === projection.fromStream.aggregate.aggregateType
+      ? projection.fromStream
+      : projection.joinStreams?.find(({ aggregate }) => aggregate.aggregateType === event.aggregateType);
   if (!stream) return null;
   return resolveEventHandler(stream.handlers, event.type, event.aggregateType)?.handler ?? null;
+}
+
+function runSynchronous(name: 'handler' | 'afterEach', callback: (...args: never[]) => unknown, invoke: () => unknown): void {
+  const message = `Projection ${name} must be synchronous.`;
+  if (types.isAsyncFunction(callback) || types.isGeneratorFunction(callback)) throw new Error(message);
+  const result = invoke();
+  if (types.isGeneratorObject(result)) throw new Error(message);
+  const then = (result as PromiseLike<unknown> | null | undefined)?.then;
+  if (typeof then !== 'function') return;
+  // Observe rejections even for wrapped async callbacks and single-read thenables.
+  void Promise.resolve({
+    // biome-ignore lint/suspicious/noThenProperty: Forward the captured continuation after the draft is revoked.
+    then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) => Reflect.apply(then, result, [resolve, reject])
+  }).catch(() => undefined);
+  throw new Error(message);
 }
 
 export function testProjection<TState>(projection: TestProjectionDefinition<TState>): TestProjectionFixture<TState> {
   if (projection.joinInitializers?.length) throw new Error('.onJoinInitialize() requires the native source-commit coordinator.');
   const { joinMembership, fromStream, joinStreams } = projection;
-  if (joinMembership || 'candidateSelectors' in fromStream || joinStreams?.some(stream => 'candidateSelectors' in stream)) {
+  if (joinMembership || 'candidateSelectors' in fromStream || joinStreams?.some((stream) => 'candidateSelectors' in stream)) {
     throw new Error('.joinRight() requires the native source-commit coordinator.');
   }
   let state = projection.initialState('test-projection');
@@ -99,16 +116,14 @@ export function testProjection<TState>(projection: TestProjectionDefinition<TSta
       return fixture;
     },
     applyEvent(event: TestProjectionEvent) {
-      const context = createContext();
       const handler = findHandler(projection, event);
+      if (!handler) return { state, patches: [] };
 
       const [nextState, patches] = produceWithPatches(state, (draft) => {
-        if (handler) {
-          handler(draft, event, context);
-        }
-        if (projection.hooks?.afterEach) {
-          projection.hooks.afterEach(draft, event);
-        }
+        runSynchronous('handler', handler, () => handler(draft, event, createContext()));
+        const hooks = projection.hooks;
+        const afterEach = hooks?.afterEach;
+        if (afterEach) runSynchronous('afterEach', afterEach, () => Reflect.apply(afterEach, hooks, [draft, event]));
       });
 
       state = nextState;

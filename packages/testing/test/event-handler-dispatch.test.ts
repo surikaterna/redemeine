@@ -86,8 +86,14 @@ async function assertDispatch(consumer: 'fixture' | 'coordinator', type: string,
   const expected = { winner, seen: 1 };
   if (consumer === 'fixture') {
     expect(testProjection(projection).applyEvent(event)).toEqual({
-      state: expected,
-      patches: [...(winner === '-' ? [] : [{ op: 'replace', path: ['winner'], value: winner }]), { op: 'replace', path: ['seen'], value: 1 }]
+      state: winner === '-' ? { winner, seen: 0 } : expected,
+      patches:
+        winner === '-'
+          ? []
+          : [
+              { op: 'replace', path: ['winner'], value: winner },
+              { op: 'replace', path: ['seen'], value: 1 }
+            ]
     });
     return;
   }

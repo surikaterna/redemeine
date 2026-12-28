@@ -2,7 +2,40 @@ import type { Event } from '@redemeine/kernel';
 import assert from 'node:assert/strict';
 import { createAggregate } from '@redemeine/aggregate';
 import { createProjection } from '@redemeine/projection';
-import { createTestDepot } from '@redemeine/testing';
+import { createSaga } from '@redemeine/saga';
+import { createTestDepot, testProjection, testSaga } from '@redemeine/testing';
+
+const invoiceAggregate = createAggregate('invoice', { total: 0 })
+  .events({
+    created(state, event: Event<{ amount: number }>) {
+      state.total += event.payload.amount;
+    }
+  })
+  .commands((emit) => ({ create: (_state, payload: { id: string; amount: number }) => emit.created({ amount: payload.amount }) }))
+  .build();
+const invoiceProjection = createProjection('invoices').mirror(invoiceAggregate).build();
+const payload = { amount: 50 };
+const { type } = invoiceAggregate.eventCreators.created(payload);
+const event = { type, payload, aggregateType: invoiceAggregate.aggregateType, aggregateId: 'invoice-1', sequence: 1, timestamp: '2026-01-01T00:00:00Z' };
+const { state, patches } = testProjection(invoiceProjection).withState({ total: 0 }).applyEvent(event);
+assert.equal(state.total, 50);
+assert.deepEqual(patches, [{ op: 'replace', path: ['total'], value: 50 }]);
+const invoiceDepot = createTestDepot({ aggregates: [invoiceAggregate], projections: [invoiceProjection] });
+await invoiceDepot.dispatch(invoiceAggregate.commandCreators.create({ id: 'invoice-1', amount: 50 }));
+await invoiceDepot.waitForIdle();
+assert.deepEqual(await invoiceDepot.projections.get(invoiceProjection, 'invoice-1'), { total: 50 });
+
+const invoiceSaga = createSaga<{ seen: number }>({ identity: { namespace: 'test.invoice', name: 'tracker', version: 1 } })
+  .initialState(() => ({ seen: 0 }))
+  .on(invoiceAggregate, {
+    created(state) {
+      state.seen++;
+    }
+  })
+  .build();
+const flow = testSaga(invoiceSaga);
+await flow.receiveEvent(event);
+flow.expectState({ seen: 1 }).expectIntents([]);
 
 const order = createAggregate('Order', {})
   .events({ changed: (_state, _event: Event<Record<string, never>>) => {} })
