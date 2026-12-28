@@ -98,7 +98,8 @@ export class DirectWindow {
         return Promise.resolve(failure);
       });
       // Peer uncertainty suppresses settlement, not evidence that this delivery still needs a retry.
-      const retry = outcome.status === 'retryable' || retryFenced ? decoded.commit : undefined;
+      const incomplete = outcome.status === 'unresolved' && outcome.replayRequired;
+      const retry = outcome.status === 'retryable' || retryFenced || incomplete ? decoded.commit : undefined;
       this.finish(entry, this.context.unresolved() ?? outcome, retry);
     });
   }

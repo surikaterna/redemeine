@@ -114,10 +114,12 @@ export function composeGreenfieldDispatch<const TStates extends readonly unknown
       const keys = validated.valid ? ['host', `source:${validated.value.streamId}`] : ['host'];
       const definitions: ProjectionDispatchDefinitionResult[] = [];
       const processedSequences: number[] = [];
+      let started = 0;
       // Reserve FIFO position at admission, not after waiting for a source predecessor.
       const failure = await reservations.run(keys, async () => {
         if (!validated.valid) return { status: 'terminal', reason: `Invalid source commit: ${validated.issues.join(', ')}` };
         for (const group of groups) {
+          started++;
           const outcome = await runBatch(group, reservations, validated.value, definitions);
           if (outcome) return outcome;
         }
@@ -125,8 +127,8 @@ export function composeGreenfieldDispatch<const TStates extends readonly unknown
         return undefined;
       });
       if (failure && 'reason' in failure) {
-        // A fenced sibling can report the same uncertainty without ever issuing its own write.
-        const replayRequired = failure.status === 'unresolved' && definitionWidth === 2;
+        // Proof cannot cover an unstarted tail or a fenced peer reporting the same uncertainty.
+        const replayRequired = failure.status === 'unresolved' && started > 0 && (started < groups.length || groups[started - 1]!.length > 1);
         return { ...failure, processedSequences, definitions, ...(replayRequired && { replayRequired: true }) };
       }
       return { status: 'completed', processedSequences, definitions };

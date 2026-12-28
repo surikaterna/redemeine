@@ -44,9 +44,9 @@ function range({ afterSequence, throughSequence }: ProjectionCompleteCommitRange
   };
 }
 
-function fixture(ownerDirectory: string) {
+function fixture(ownerDirectory: string, registry = names, scheduling: { definitionWidth?: 1 | 2 } = { definitionWidth: 2 }) {
   const readCompleteRange = jest.fn(async (request: ProjectionCompleteCommitRangeRequest) => range(request));
-  const definitions = names.map((name) => ({
+  const definitions = registry.map((name) => ({
     generation: 'v1',
     viewCollection: name,
     definition: createProjection(name, () => ({ count: 0 }))
@@ -62,9 +62,9 @@ function fixture(ownerDirectory: string) {
       .build()
   }));
   const open = () =>
-    openGreenfieldProjectionService<[{ count: number }, { count: number }]>({
-      definitions: [definitions[0]!, definitions[1]!],
-      definitionWidth: 2,
+    openGreenfieldProjectionService<{ count: number }[]>({
+      definitions,
+      ...scheduling,
       ownerDirectory,
       rabbitUrl: 'amqp://unused',
       mongoUri: 'mongodb://127.0.0.1:1/?replicaSet=greenfield',
@@ -77,6 +77,67 @@ function fixture(ownerDirectory: string) {
     });
   return { open, readCompleteRange };
 }
+
+function serialWrites(position: number) {
+  const rows = new InMemoryGreenfieldProjectionStore();
+  const gate = Promise.withResolvers<void>();
+  const store = ExecutionContext.prototype;
+  jest.spyOn(store, 'loadProjectionSourceCommitSnapshot').mockImplementation(rows.loadProjectionSourceCommitSnapshot.bind(rows));
+  let index = 0;
+  const writes = jest.spyOn(store, 'commitProjectionSourceCommit').mockImplementation(async (plan) => {
+    if (index++ !== position) return rows.commitProjectionSourceCommit(plan);
+    await gate.promise;
+    expect(await rows.commitProjectionSourceCommit(plan)).toEqual({ status: 'committed' });
+    return UNRESOLVED;
+  });
+  jest.spyOn(MongoGreenfieldProjectionStore.prototype, 'resolvePendingCommit').mockResolvedValue({ status: 'committed' });
+  return { rows, gate, writes };
+}
+
+const serial = [{}, { definitionWidth: 1 }] as const;
+const positions = serial.flatMap((scheduling) => [0, 1, 2].flatMap((position) => [false, true].map((handoff) => ({ scheduling, position, handoff }))));
+
+test.each(positions)('serial $scheduling uncertainty at $position handoff:$handoff', async ({ scheduling, position, handoff }) => {
+  const directory = await mkdtemp(join(tmpdir(), 'serial-drain-'));
+  try {
+    const registry = ['first', 'middle', 'last'];
+    const { open, readCompleteRange } = fixture(directory, registry, scheduling);
+    const { rows, gate, writes } = serialWrites(position);
+    const owner = await open();
+    const channel = broker();
+    await owner.start();
+    channel.deliver(delivery(0));
+    await tick();
+    expect(writes).toHaveBeenCalledTimes(position + 1);
+    const drain = expect(owner.recover(later)).rejects.toThrow('paused');
+    gate.resolve();
+    await drain;
+    await expect(owner.recover(exact)).rejects.toThrow('unresolved');
+    expect(readCompleteRange).not.toHaveBeenCalled();
+    expect(channel.ack).not.toHaveBeenCalled();
+    await owner.resolvePendingCommit();
+    if (handoff) await owner.shutdown();
+    const successor = handoff ? await open() : owner;
+    if (position < registry.length - 1) {
+      await expect(successor.recover(later)).rejects.toThrow('exact retry head');
+      expect(writes).toHaveBeenCalledTimes(position + 1);
+      await successor.recover(exact);
+    } else expect(successor.paused?.retryHead).toBeUndefined();
+    expect(writes).toHaveBeenCalledTimes(3);
+    await successor.recover(later);
+    await successor.resumeRecovered();
+    const next = broker();
+    await successor.start();
+    next.deliver(delivery(0));
+    await tick();
+    expect(next.ack).toHaveBeenCalledTimes(1);
+    await successor.shutdown();
+    expect(writes).toHaveBeenCalledTimes(6);
+    for (const projectionName of registry) expect(rows.readView({ projectionName, projectionGeneration: 'v1' }, '42')).toEqual({ count: 2 });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 function pairedWrites(failed: string, outcome: typeof RETRYABLE | typeof terminal | typeof UNRESOLVED) {
   const rows = new InMemoryGreenfieldProjectionStore();

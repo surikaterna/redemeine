@@ -136,6 +136,21 @@ function retryPair(maxAttempts = 1) {
   return { ...f, gates, readCompleteRange, unresolved };
 }
 
+test('a direct attempt interrupted before its serial tail retains the delivery through a shared fence', async () => {
+  const f = retryPair();
+  await f.worker.resume(confirmed);
+  await f.worker.start(f.channel);
+  f.channel.deliver(delivery(0));
+  await tick();
+  const later = { sourceId: SOURCE, afterSequence: 0, throughSequence: 1, maxBytes: 100, maxCommits: 1 };
+  const drain = expect(f.worker.recover(later)).rejects.toThrow('paused');
+  f.unresolved.mockReturnValue(UNRESOLVED);
+  f.gates[0]!.resolve({ ...UNRESOLVED, replayRequired: true });
+  await drain;
+  expect(f.worker.paused).toMatchObject({ kind: 'unresolved', retryHead: { commitSequence: 0, commitId: wire(0).id } });
+  expect(f.readCompleteRange).not.toHaveBeenCalled();
+});
+
 test.each([
   [SOURCE, 0],
   [SOURCE, 1],
