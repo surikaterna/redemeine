@@ -24,6 +24,18 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+test('depot preserves hidden own_record without rereading the definition', async () => {
+  const writes = jest.spyOn(InMemoryGreenfieldProjectionStore.prototype, 'commitProjectionSourceCommit');
+  const projection = view();
+  const get = jest.fn(() => ({ strategy: 'own_record' }));
+  Object.defineProperty(projection, 'deduplication', { enumerable: false, get });
+  const depot = createTestDepot({ aggregates: [source], projections: [projection] });
+  await depot.dispatch(source.commandCreators.change({ id: 'one' }));
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(writes.mock.calls[0]?.[0].progressPlacement).toBe('own_record');
+  await expect(depot.projections.get(projection, 'one')).resolves.toEqual({ count: 1 });
+});
+
 test('depot rejects a hidden generator hook before any write', () => {
   const writes = jest.spyOn(InMemoryGreenfieldProjectionStore.prototype, 'commitProjectionSourceCommit');
   const projection = view();

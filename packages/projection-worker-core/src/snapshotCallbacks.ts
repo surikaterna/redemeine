@@ -29,17 +29,31 @@ export function snapshotCallbacks<T extends object>(table: T): Readonly<T> {
 }
 
 export function snapshotDefinition<T>(input: ProjectionCommitDefinitionInput<T>): ProjectionCommitDefinitionInput<T> {
-  const { identity, initialState, subscriptions, fromStream, hooks, joinInitializers, joinStreams, reverseSubscribeStreams, ...rest } = input;
+  const {
+    name,
+    identity,
+    initialState,
+    subscriptions,
+    fromStream,
+    deduplication,
+    hooks,
+    joinMembership,
+    joinInitializers,
+    joinStreams,
+    reverseSubscribeStreams
+  } = input;
   requireCallback(identity, 'identity');
   requireCallback(initialState, 'initialState');
   if (!Array.isArray(subscriptions) || subscriptions.length) throw new Error('Greenfield projections require empty subscriptions.');
   return {
-    ...rest,
+    name,
+    deduplication,
     identity,
     initialState,
     subscriptions,
     fromStream: { aggregate: fromStream.aggregate, handlers: snapshotCallbacks(fromStream.handlers) },
     ...(hooks !== undefined && { hooks: snapshotCallbacks(hooks) }),
+    ...(joinMembership !== undefined && { joinMembership }),
     ...(joinStreams !== undefined && { joinStreams }),
     ...(reverseSubscribeStreams !== undefined && { reverseSubscribeStreams }),
     ...(joinInitializers !== undefined && { joinInitializers: Object.freeze(joinInitializers.map((init) => Object.freeze({ ...init }))) })

@@ -17,6 +17,30 @@ const hidden = (value: unknown) => Object.defineProperty({}, 'bump', { value });
 const join = { aggregate: Order, handlers: { bump: () => undefined } };
 const generators = [generator, asyncGenerator, generator.bind(null), asyncGenerator.bind(null)];
 
+test('captures hidden own_record once before applying the first turn', async () => {
+  const entry = register('own_record', true);
+  const get = jest.fn(() => ({ strategy: 'own_record' }));
+  Object.defineProperty(entry.definition, 'deduplication', { enumerable: false, get });
+  const store = new InMemoryGreenfieldProjectionStore();
+  const coordinator = createGreenfieldProjectionCommitCoordinator({ store, definitions: [entry] });
+  expect(await coordinator.process(direct(0, 'doc'))).toMatchObject({ status: 'completed' });
+  expect(store.inspectTarget({ ...scope, sourceId: sailingSource, progressPlacement: 'own_record' }, 'doc')?.sequence).toBe(0);
+  expect(store.inspectHistory()).toHaveLength(1);
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+test('hidden set-v1 without joined streams fails both worker and depot registration', () => {
+  const entry = register('own_record', true);
+  const get = jest.fn(() => 'set-v1');
+  Object.defineProperty(entry.definition, 'joinMembership', { enumerable: false, get });
+  const store = new InMemoryGreenfieldProjectionStore();
+  expect(() => createGreenfieldProjectionCommitCoordinator({ store, definitions: [entry] })).toThrow(/require a joined stream/);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(() => createTestDepot({ aggregates: [], projections: [entry.definition] })).toThrow(/require a joined stream/);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(store.inspectHistory()).toEqual([]);
+});
+
 function rejectRegistration(overrides: object, reason: RegExp) {
   const registration = register('own_record', true);
   Object.assign(registration.definition, overrides);

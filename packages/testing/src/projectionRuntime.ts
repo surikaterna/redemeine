@@ -14,6 +14,7 @@ function registration<T>(projection: ProjectionDefinition<T>) {
   const {
     name,
     subscriptions,
+    joinMembership,
     joinInitializers,
     hooks,
     fromStream,
@@ -42,6 +43,7 @@ function registration<T>(projection: ProjectionDefinition<T>) {
       identity,
       initialState,
       deduplication,
+      ...(joinMembership !== undefined && { joinMembership }),
       ...(hooks !== undefined && { hooks }),
       ...(joinInitializers !== undefined && { joinInitializers }),
       ...(joinStreams !== undefined && { joinStreams })

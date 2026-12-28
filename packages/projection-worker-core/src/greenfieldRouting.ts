@@ -95,7 +95,7 @@ export function normalizeGreenfieldRegistry<T>(definitions: readonly ProjectionC
   const seen = new Set<string>();
   return definitions.map((input) => {
     const definition = normalizeDefinition(input, capable);
-    const key = JSON.stringify([input.definition.name, input.generation]);
+    const key = JSON.stringify([definition.definition.name, definition.generation]);
     if (seen.has(key)) throw new Error(`Duplicate greenfield projection registration: ${key}.`);
     seen.add(key);
     return definition;
