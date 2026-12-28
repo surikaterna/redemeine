@@ -1,5 +1,5 @@
 import { createAggregate, createEntity } from '@redemeine/aggregate';
-import { createProjection, inherit, type ProjectionBuilder } from '../src';
+import { createProjection, inherit, type ProjectionBuilder, type ProjectionCommitBuilder } from '../src';
 
 const exact = {
   aggregateType: 'order',
@@ -14,8 +14,66 @@ const broad = createAggregate('order', {})
 const counter = createAggregate('counter', { total: 0 })
   .events({ counted() {} })
   .build();
-const unbound: ProjectionBuilder<unknown> = createProjection('unbound');
+const unbound = createProjection('unbound');
 unbound.mirror(counter).build().initialState('one').total.toFixed();
+function wrap<T>(init: () => T): ProjectionBuilder<T> {
+  return createProjection('generic', init);
+}
+function wrapCommit<T>(init: () => T): ProjectionCommitBuilder<T> {
+  return createProjection('generic', init).deduplication({ strategy: 'own_record' });
+}
+function wrapCounter<T extends { total: number }>(init: () => T): ProjectionBuilder<T> {
+  return createProjection('counter', init);
+}
+function wrapCounterCommit<T extends { total: number }>(init: () => T): ProjectionCommitBuilder<T> {
+  return createProjection('counter', init).deduplication({ strategy: 'own_record' });
+}
+const unknownFactory: ProjectionBuilder<unknown> = wrap<unknown>(() => ({}));
+// @ts-expect-error A bound builder cannot be relabeled as the factory-free stage.
+const unsafeRebound: typeof unbound = unknownFactory;
+// @ts-expect-error Bound unknown does not enable factory-free inference.
+unknownFactory.mirror(counter);
+// @ts-expect-error Same for an explicitly unknown commit builder.
+wrapCommit<unknown>(() => ({})).mirror(counter);
+wrapCounter(() => ({ total: 0, audit: '' }))
+  .mirror(counter)
+  .build()
+  .initialState('one')
+  .audit.toUpperCase();
+wrapCounterCommit(() => ({ total: 0 }))
+  .mirror(counter)
+  .buildCommitDefinition()
+  .initialState('one')
+  .total.toFixed();
+
+const text = createAggregate('text', { title: '' }).build();
+function fromUnion(source: typeof counter | typeof text) {
+  // @ts-expect-error The text source requires title.
+  createProjection('missing-source-branch', () => ({ total: 0 })).mirror(source);
+  createProjection('both', () => ({ total: 0, title: '', audit: '' }))
+    .mirror(source)
+    .build()
+    .initialState('one')
+    .audit.toUpperCase();
+}
+type Locked = { locked: true; total: 0 } | { locked: false; total: number };
+const locked = createProjection('locked', (id): Locked => (id ? { locked: true, total: 0 } : { locked: false, total: 1 })).hooks({
+  afterEach(state) {
+    if (state.locked) {
+      const only: 0 = state.total;
+    }
+  }
+});
+// @ts-expect-error An inherited write would invalidate the locked branch.
+locked.mirror(counter);
+type Logged = { logged: true; total: number; audit: string } | { logged: false; total: number };
+createProjection('logged', (id): Logged => (id ? { logged: true, total: 0, audit: id } : { logged: false, total: 1 }))
+  .mirror(counter)
+  .hooks({
+    afterEach(state) {
+      if (state.logged) state.audit = state.total.toFixed();
+    }
+  });
 createProjection('untyped-hook')
   .hooks({
     // @ts-expect-error A hook before state inference must accept unknown.

@@ -178,17 +178,28 @@ export interface ProjectionCommitDefinition<TState = unknown> extends Omit<Proje
   deduplication: ProjectionDeduplicationStrategy;
 }
 
-type FluentProjectionBuilder<TState, TCommit extends boolean, TUnbound extends boolean = false> = TCommit extends true
-  ? ProjectionCommitBuilder<TState, TUnbound>
-  : ProjectionBuilder<TState, false, TUnbound>;
+type FluentProjectionBuilder<TState, TCommit extends boolean, TUnbound extends boolean = false> = TUnbound extends true
+  ? FactoryFreeBuilder<TCommit>
+  : TCommit extends true
+    ? ProjectionCommitBuilder<TState>
+    : ProjectionBuilder<TState>;
 
 type MirrorTarget<TState, TAggregate, TUnbound extends boolean> = TUnbound extends true ? AggregateStateOf<TAggregate> : TState;
 
 // Inherited handlers can both read and replace shared fields. Extra view fields are fine,
 // but a narrower shared field would invalidate a previously configured hook after a write.
-type CompatibleMirror<State, Model> = [State] extends [Model] ? ([Model] extends [Pick<State, keyof State & keyof Model>] ? unknown : never) : never;
+type MirrorBranch<State, Model> = [State] extends [Model] ? ([Model] extends [Pick<State, keyof State & keyof Model>] ? true : false) : false;
 
-export interface ProjectionBuilder<TState, TCommit extends boolean = false, TUnbound extends boolean = unknown extends TState ? true : false> {
+// Distribute before extracting the model or picking fields: both operations can erase
+// a missing property or a narrower write constraint in one branch of a union.
+type MirrorBranches<State, Source> = Source extends unknown ? (State extends unknown ? MirrorBranch<State, AggregateStateOf<Source>> : never) : never;
+type CompatibleMirror<State, Source> = false extends MirrorBranches<State, Source> ? never : unknown;
+
+declare const FACTORY_FREE: unique symbol;
+
+interface BuilderStage<TState, TCommit extends boolean, TUnbound extends boolean> {
+  // Generic methods alone are structurally compatible when both stages expose unknown.
+  readonly [FACTORY_FREE]?: TUnbound;
   onJoinInitialize<TSource extends { aggregateType: string }, TSeed>(
     binding: JoinSeed<TSource, TSeed>,
     initialize: JoinSeedInitializer<TState, NoInfer<TSeed>>
@@ -233,16 +244,22 @@ export interface ProjectionBuilder<TState, TCommit extends boolean = false, TUnb
     selectors: ProjectionCandidateSelectors<NoInfer<TAggregate>>
   ): FluentProjectionBuilder<TState, TCommit, TUnbound>;
   mirror<TAggregate extends MirrorableAggregateConstraint>(
-    aggregate: TAggregate & (TUnbound extends true ? unknown : CompatibleMirror<TState, AggregateStateOf<NoInfer<TAggregate>>>),
+    aggregate: TAggregate & (TUnbound extends true ? unknown : NoInfer<CompatibleMirror<TState, TAggregate>>),
     handlers?: InheritableHandlersForAggregate<MirrorTarget<TState, TAggregate, TUnbound>, TAggregate>
   ): FluentProjectionBuilder<MirrorTarget<TState, TAggregate, TUnbound>, TCommit>;
   hooks(hooks: ProjectionHooks<TState>): FluentProjectionBuilder<TState, TCommit, TUnbound>;
-  deduplication(strategy: ProjectionDeduplicationStrategy): ProjectionCommitBuilder<TState, TUnbound>;
+  deduplication(strategy: ProjectionDeduplicationStrategy): FluentProjectionBuilder<TState, true, TUnbound>;
+}
+
+/** Only the no-factory overload can infer a new state on its first binding. */
+export type FactoryFreeBuilder<TCommit extends boolean = false> = BuilderStage<unknown, TCommit, true> &
+  (TCommit extends true ? Pick<ProjectionCommitBuilder<unknown>, 'build' | 'buildCommitDefinition'> : Pick<ProjectionBuilder<unknown>, 'build'>);
+
+export interface ProjectionBuilder<TState, TCommit extends boolean = false> extends BuilderStage<TState, TCommit, false> {
   build(): TCommit extends true ? ProjectionCommitDefinition<TState> : ProjectionDefinition<TState>;
 }
 
-export interface ProjectionCommitBuilder<TState, TUnbound extends boolean = unknown extends TState ? true : false>
-  extends ProjectionBuilder<TState, true, TUnbound> {
+export interface ProjectionCommitBuilder<TState> extends ProjectionBuilder<TState, true> {
   /** Compatibility alias for build() after configuring deduplication. */
   buildCommitDefinition(): ProjectionCommitDefinition<TState>;
 }

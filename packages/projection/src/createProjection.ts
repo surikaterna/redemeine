@@ -3,6 +3,7 @@ import { registerJoinInitializer, validateJoinInitializers, type JoinSeed, type 
 import { defaultIdentity, isInheritEntry, isInheritExtended } from './inherit';
 import { mirrorEventHandlers } from './mirrorEventHandlers';
 import type {
+  FactoryFreeBuilder,
   InheritableHandlersForAggregate,
   JoinStreamDefinition,
   MirrorableAggregateConstraint,
@@ -46,9 +47,7 @@ export type {
   ProjectionStreamDefinition
 } from './projectionTypes';
 
-type BoundBuilder<TState> = ProjectionBuilder<TState, false, false>;
-
-class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
+class ProjectionBuilderImpl<TState> implements ProjectionBuilder<TState> {
   private _initialState: ((id: string) => TState) | undefined;
   private _identity: (event: BaseProjectionEvent) => string | readonly string[] = defaultIdentity;
   private _fromStream: ProjectionStreamDefinition<TState> | null = null;
@@ -66,12 +65,29 @@ class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
     this._initialState = initialState;
   }
 
-  initialState(fn: (id: string) => TState): BoundBuilder<TState> {
-    this._initialState = fn;
-    return this;
+  // Old factory-free handles must never acquire a factory or callbacks for a
+  // specific state. Share source identities and frozen registrations, not tables.
+  private _bind(fn: (id: string) => TState): ProjectionBuilderImpl<TState> {
+    if (this._initialState) {
+      this._initialState = fn;
+      return this;
+    }
+    const next = new ProjectionBuilderImpl(this._name, fn);
+    next._identity = this._identity;
+    if (this._fromStream) next._fromStream = { ...this._fromStream, handlers: { ...this._fromStream.handlers } };
+    next._joinStreams = this._joinStreams.map((join) => ({ ...join, handlers: { ...join.handlers } }));
+    next._joinRight = new Map(this._joinRight);
+    next.joinInitializers.push(...this.joinInitializers);
+    next._hooks = { ...this._hooks };
+    if (this._deduplication) next._deduplication = { ...this._deduplication };
+    return next;
   }
 
-  identity(fn: (event: BaseProjectionEvent) => string | readonly string[]): BoundBuilder<TState> {
+  initialState(fn: (id: string) => TState): ProjectionBuilder<TState> {
+    return this._bind(fn);
+  }
+
+  identity(fn: (event: BaseProjectionEvent) => string | readonly string[]): ProjectionBuilder<TState> {
     this._identity = fn;
     return this;
   }
@@ -124,7 +140,7 @@ class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
   from<TAggregate extends ProjectionAggregateSource>(
     aggregate: TAggregate,
     handlers: InheritableHandlersForAggregate<TState, TAggregate>
-  ): BoundBuilder<TState> {
+  ): ProjectionBuilder<TState> {
     this._fromStream = { aggregate, handlers: this._resolveHandlers<TState>(aggregate, handlers) };
     return this;
   }
@@ -132,23 +148,20 @@ class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
   mirror<TAggregate extends MirrorableAggregateConstraint>(
     aggregate: TAggregate,
     handlers?: InheritableHandlersForAggregate<TState, TAggregate>
-  ): BoundBuilder<TState> {
+  ): ProjectionBuilder<TState> {
     const explicit: Record<string, unknown> = handlers ? { ...handlers } : {};
-    this._fromStream = {
+    const target = this._initialState ? this : this._bind(() => structuredClone(aggregate.initialState) as TState);
+    target._fromStream = {
       aggregate,
       handlers: mirrorEventHandlers(aggregate, explicit, this._resolveHandlers<TState>(aggregate, explicit), this._inheritedHandler<TState>(aggregate))
     };
-    if (!this._initialState) {
-      // Only a factory-free builder infers its state from the first mirror.
-      this._initialState = () => structuredClone(aggregate.initialState) as TState;
-    }
-    return this;
+    return target;
   }
 
   join<TAggregate extends { aggregateType: string }>(
     aggregate: TAggregate,
     handlers: ProjectionHandlersForAggregate<TState, TAggregate>
-  ): BoundBuilder<TState> {
+  ): ProjectionBuilder<TState> {
     const handlersMap: Record<string, ProjectionHandler<TState>> = {};
     for (const [key, handler] of Object.entries(handlers)) {
       if (handler) handlersMap[key] = handler as ProjectionHandler<TState>;
@@ -157,7 +170,7 @@ class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
     return this;
   }
 
-  hooks(hooks: ProjectionHooks<TState>): BoundBuilder<TState> {
+  hooks(hooks: ProjectionHooks<TState>): ProjectionBuilder<TState> {
     this._hooks = { ...this._hooks, ...hooks };
     return this;
   }
@@ -165,7 +178,7 @@ class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
   joinRight<TAggregate extends { aggregateType: string }>(
     aggregate: TAggregate,
     selectors: ProjectionCandidateSelectors<NoInfer<TAggregate>>
-  ): BoundBuilder<TState> {
+  ): ProjectionBuilder<TState> {
     if (this._joinRight.has(aggregate.aggregateType)) throw new Error('Duplicate .joinRight() aggregate.');
     this._joinRight.set(
       aggregate.aggregateType,
@@ -177,7 +190,7 @@ class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
   onJoinInitialize<TSource extends { aggregateType: string }, TSeed>(
     binding: JoinSeed<TSource, TSeed>,
     initialize: JoinSeedInitializer<TState, NoInfer<TSeed>>
-  ): BoundBuilder<TState> {
+  ): ProjectionBuilder<TState> {
     registerJoinInitializer(this.joinInitializers, binding, initialize);
     return this;
   }
@@ -200,13 +213,13 @@ class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
     });
   }
 
-  deduplication(strategy: ProjectionDeduplicationStrategy): ProjectionCommitBuilder<TState, false> {
+  deduplication(strategy: ProjectionDeduplicationStrategy): ProjectionCommitBuilder<TState> {
     if (strategy.strategy === 'none' && strategy.reason.trim().length === 0) {
       throw new Error(`Projection '${this._name}': none deduplication requires a reason.`);
     }
     this._deduplication = strategy;
     // Fluent methods retain this builder and never clear the configured strategy.
-    return this as unknown as ProjectionCommitBuilder<TState, false>;
+    return this as unknown as ProjectionCommitBuilder<TState>;
   }
 
   buildCommitDefinition(): ProjectionCommitDefinition<TState> {
@@ -241,8 +254,9 @@ class ProjectionBuilderImpl<TState> implements BoundBuilder<TState> {
   }
 }
 
-export function createProjection<TState>(name: string, initialState: (id: string) => TState): BoundBuilder<TState>;
-export function createProjection(name: string): ProjectionBuilder<unknown>;
-export function createProjection<TState = unknown>(name: string, initialState?: (id: string) => TState): BoundBuilder<TState> | ProjectionBuilder<unknown> {
+export function createProjection<TState>(name: string, initialState: (id: string) => TState): ProjectionBuilder<TState>;
+/** Keep the result of the first `.initialState()` or `.mirror()`; it forks this factory-free stage. */
+export function createProjection(name: string): FactoryFreeBuilder;
+export function createProjection<TState = unknown>(name: string, initialState?: (id: string) => TState): ProjectionBuilder<TState> | FactoryFreeBuilder {
   return new ProjectionBuilderImpl(name, initialState);
 }

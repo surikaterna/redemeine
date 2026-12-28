@@ -165,6 +165,26 @@ createProjection<InvoiceView>('invoices', () => ({ id: '', amount: 0, status: 'd
 
 When using `.mirror()`, initial state is auto-cloned from the aggregate via `structuredClone` if not provided.
 
+### Migration: keep the first bound builder
+
+`createProjection(name)` starts without a state factory. The first `.initialState()` or `.mirror()` **returns a new builder** with the existing configuration. Chain that call or keep its result. Calling it and then building the original handle no longer works.
+
+```typescript
+const base = createProjection('invoice').identity(event => event.aggregateId);
+const mirror = base.mirror(InvoiceAggregate).build();
+const summary = base.initialState(() => ({ total: 0 }))
+  .from(InvoiceAggregate, { created(state, event) { state.total += event.payload.amount; } })
+  .build();
+```
+
+Let TypeScript infer `base` rather than annotating it as `ProjectionBuilder<unknown>`. Both `ProjectionBuilder<T>` and `ProjectionCommitBuilder<T>` describe **bound** state, including when `T` is `unknown`. Generic factory wrappers can still use those types:
+
+```typescript
+function view<T>(factory: (id: string) => T): ProjectionBuilder<T> {
+  return createProjection('view', factory);
+}
+```
+
 ### Hooks
 
 `afterEach` runs synchronously after the handler on the same Immer `Draft<TState>`:
@@ -290,7 +310,7 @@ Produces `{ adds, removes }` arrays for runtime subscription management.
 | Overload | Returns |
 |----------|---------|
 | `createProjection<TState>(name, () => TState)` | `ProjectionBuilder<TState>` |
-| `createProjection(name)` | `ProjectionBuilder<unknown>` (use with `.mirror()`) |
+| `createProjection(name)` | Inferred factory-free stage; bind with `.mirror()` or `.initialState()` |
 
 ### `ProjectionBuilder<TState>`
 
@@ -311,16 +331,9 @@ inherit                    // InheritToken — delegates to applyToDraft
 inherit.extend(fn)         // InheritExtended — delegates, then runs fn
 ```
 
-### `.mirror()` Signature
+### `.mirror(aggregate, handlers?)`
 
-```typescript
-.mirror<TAggregate extends MirrorableAggregateSource>(
-  aggregate: TAggregate,
-  handlers?: Partial<HandlerMap>
-): ProjectionBuilder<AggregateStateOf<TAggregate>>
-```
-
-Auto-provides `() => structuredClone(aggregate.initialState)` when `initialState` is not set.
+Without a factory, the returned builder infers `AggregateStateOf<TAggregate>` and clones `aggregate.initialState` per document. With a factory, the builder keeps the view state, including extra fields used by hooks. Every view variant must satisfy every possible aggregate source and accept its writes to shared fields. For example, a view branch with `total: 0` cannot mirror a counter that can write any `number`.
 
 ### `ProjectionDefinition<TState>`
 
