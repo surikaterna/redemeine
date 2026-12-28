@@ -14,10 +14,7 @@ export interface ProjectionDispatchDefinitionResult {
 export type ProjectionCommitDispatchOutcome = {
   readonly processedSequences: readonly number[];
   readonly definitions: readonly ProjectionDispatchDefinitionResult[];
-} & (
-  | { status: 'completed' }
-  | { status: 'retryable' | 'terminal' | 'unresolved'; reason: string }
-);
+} & ({ status: 'completed' } | { status: 'retryable' | 'terminal' | 'unresolved'; reason: string; replayRequired?: true });
 
 /** Transport-agnostic greenfield dispatch under a single serialized owner. */
 export interface ProjectionCommitDispatch {

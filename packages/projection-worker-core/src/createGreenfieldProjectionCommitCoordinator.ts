@@ -123,7 +123,12 @@ export function composeGreenfieldDispatch<const TStates extends readonly unknown
         processedSequences.push(validated.value.commitSequence);
         return undefined;
       });
-      if (failure && 'reason' in failure) return { ...failure, processedSequences, definitions };
+      if (failure && 'reason' in failure) {
+        // Proving an uncertain write cannot apply a sibling that definitively failed.
+        const replayRequired =
+          failure.status === 'unresolved' && definitions.some(({ outcome }) => outcome.status === 'transient' || outcome.status === 'terminal');
+        return { ...failure, processedSequences, definitions, ...(replayRequired && { replayRequired: true }) };
+      }
       return { status: 'completed', processedSequences, definitions };
     }
   };

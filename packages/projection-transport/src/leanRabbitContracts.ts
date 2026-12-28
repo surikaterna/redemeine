@@ -4,7 +4,12 @@ import type { RabbitChannelCore, RabbitDelivery, RabbitSettlementEvent } from '.
 /** Structural seam with the lean coordinator. Only completed authorizes ACK. */
 export type LeanProjectionDispatchOutcome =
   | { readonly status: 'completed' }
-  | { readonly status: 'retryable' | 'terminal' | 'unresolved'; readonly reason: string };
+  | {
+      readonly status: 'retryable' | 'terminal' | 'unresolved';
+      readonly reason: string;
+      /** A failed sibling still needs this delivery after the dominant uncertainty is resolved. */
+      readonly replayRequired?: true;
+    };
 
 export interface LeanProjectionDispatch {
   /** Receives an immutable normalized commit; shared payload references are read-only. */

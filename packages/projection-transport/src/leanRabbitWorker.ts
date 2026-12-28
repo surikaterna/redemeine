@@ -26,6 +26,11 @@ interface Session {
   closing: boolean;
 }
 
+function retryIdentity({ streamId, commitSequence, commitId }: RetryHead): RetryHead {
+  // JSON admits -0; the handoff identity has a single canonical zero.
+  return Object.freeze({ streamId, commitSequence: commitSequence === 0 ? 0 : commitSequence, commitId });
+}
+
 /** One local owner for a queue and its engine namespaces. No automatic reconnect. */
 export class LeanProjectionRabbitWorker {
   private readonly limits: ReturnType<typeof ingressLimits>;
@@ -146,20 +151,21 @@ export class LeanProjectionRabbitWorker {
       }
       for (const commit of commits) {
         const outcome = await dispatch(this.options, () => this.options.coordinator.process(commit));
-        if (outcome.status !== 'completed') this.failRecovery(outcome);
+        if (outcome.status !== 'completed') this.failRecovery(outcome, commit);
       }
       this.completedRecovery = true;
       this.setPause({ kind: 'recovery', reason: 'Requested interval completed; confirm continuity before reopening Rabbit.' });
     });
   }
 
-  private recoveryPause(): LeanProjectionRabbitPause {
-    const retryHead = this.pause?.retryHead;
+  private recoveryPause(failed?: RetryHead): LeanProjectionRabbitPause {
+    // A failed interval cannot discharge or replace an existing live obligation.
+    const retryHead = this.pause?.retryHead ?? (failed && retryIdentity(failed));
     return { kind: 'recovery', reason: 'Requested recovery interval has not completed.', ...(retryHead && { recoveryRequired: true, retryHead }) };
   }
 
-  private failRecovery(outcome: Exclude<LeanProjectionDispatchOutcome, { status: 'completed' }>): never {
-    const pause = this.recoveryPause();
+  private failRecovery(outcome: Exclude<LeanProjectionDispatchOutcome, { status: 'completed' }>, commit: RetryHead): never {
+    const pause = this.recoveryPause(outcome.replayRequired ? commit : undefined);
     if (outcome.status === 'unresolved') this.setPause({ ...pause, kind: 'unresolved', reason: outcome.reason, recoveryRequired: true });
     else this.setPause({ ...pause, reason: outcome.reason });
     throw new Error(`Recovery did not complete: ${outcome.reason}`);
@@ -172,12 +178,7 @@ export class LeanProjectionRabbitWorker {
   private setPause(pause: LeanProjectionRabbitPause, retry?: RetryHead, atFront = false): void {
     if (this.session && (this.pause?.kind === 'recovery' || this.pause?.recoveryRequired)) {
       pause = { ...pause, recoveryRequired: true };
-      if (retry) {
-        const { streamId, commitSequence, commitId } = retry;
-        // JSON admits -0; the handoff identity has a single canonical zero.
-        const retryHead = Object.freeze({ streamId, commitSequence: commitSequence === 0 ? 0 : commitSequence, commitId });
-        pause = { ...pause, retryHead };
-      }
+      if (retry) pause = { ...pause, retryHead: retryIdentity(retry) };
     }
     if (this.session?.window && this.pause && this.pause.kind !== 'recovery') pause = dominantPause(this.pause, pause, atFront);
     this.closeAdmission();
@@ -327,7 +328,7 @@ export class LeanProjectionRabbitWorker {
     const outcome = await dispatch(this.options, () => this.options.coordinator.process(decoded.commit));
     if (outcome.status === 'completed') return void this.settle(session, turn, 'ack');
     if (outcome.status === 'retryable') return this.setPause({ kind: 'retry_exhausted', reason: outcome.reason }, decoded.commit);
-    this.setPause({ kind: outcome.status, reason: outcome.reason });
+    this.setPause({ kind: outcome.status, reason: outcome.reason }, outcome.replayRequired ? decoded.commit : undefined);
     if (outcome.status === 'terminal') this.settle(session, turn, 'permanent', outcome.reason);
   }
 
