@@ -7,7 +7,7 @@ export type LeanProjectionDispatchOutcome =
   | {
       readonly status: 'retryable' | 'terminal' | 'unresolved';
       readonly reason: string;
-      /** A failed sibling still needs this delivery after the dominant uncertainty is resolved. */
+      /** A sibling may still need this delivery after the dominant uncertainty is resolved. */
       readonly replayRequired?: true;
     };
 
@@ -38,10 +38,12 @@ export interface LeanProjectionRabbitChannel extends RabbitChannelCore {
 export type LeanProjectionRabbitCleanPauseKind = 'recovery' | 'terminal' | 'retry_exhausted' | 'settlement_uncertain';
 
 export type RetryHead = Readonly<Pick<ProjectionSourceCommit, 'streamId' | 'commitSequence' | 'commitId'>>;
+export type RetryInterval = Readonly<{ firstSequence: number; throughSequence: number; digest: string }>;
 
 export type CleanPause =
   | LeanProjectionRabbitCleanPauseKind
-  | { readonly kind: 'retry_exhausted' | 'recovery'; readonly recoveryRequired: true; readonly retryHead: RetryHead }
+  | { readonly kind: 'recovery'; readonly recoveryRequired: true; readonly retryHead: RetryHead; readonly retryInterval?: RetryInterval }
+  | { readonly kind: 'retry_exhausted'; readonly recoveryRequired: true; readonly retryHead: RetryHead }
   | { readonly kind: 'terminal' | 'settlement_uncertain'; readonly recoveryRequired: true; readonly retryHead?: RetryHead };
 
 export interface LeanProjectionRabbitPause {
@@ -49,6 +51,8 @@ export interface LeanProjectionRabbitPause {
   readonly reason: string;
   readonly recoveryRequired?: true;
   readonly retryHead?: RetryHead;
+  /** Interrupted validated interval. Preserve with the head on owner handoff. */
+  readonly retryInterval?: RetryInterval;
 }
 
 export interface LeanRabbitDeliveryTiming {

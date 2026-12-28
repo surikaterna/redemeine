@@ -12,6 +12,7 @@ import type {
   LeanProjectionRabbitWorkerOptions
 } from './leanRabbitContracts';
 import { readLeanRecoveryInterval } from './leanRabbitRecovery';
+import { recoveryPause, requireRecoveryIdentities, retryIdentity } from './leanRecoveryObligations';
 import { notify, settlementObserver } from './leanSettlement';
 import type { RabbitDelivery, RabbitRejectionCategory } from './rabbitContracts';
 
@@ -24,11 +25,6 @@ interface Session {
   accepting: boolean;
   closed: boolean;
   closing: boolean;
-}
-
-function retryIdentity({ streamId, commitSequence, commitId }: RetryHead): RetryHead {
-  // JSON admits -0; the handoff identity has a single canonical zero.
-  return Object.freeze({ streamId, commitSequence: commitSequence === 0 ? 0 : commitSequence, commitId });
 }
 
 /** One local owner for a queue and its engine namespaces. No automatic reconnect. */
@@ -69,7 +65,7 @@ export class LeanProjectionRabbitWorker {
         const state = typeof inheritedPause === 'string' ? { kind: inheritedPause } : inheritedPause;
         this.setPause({ ...state, reason: 'Prior owner handed off offline; explicitly resolve this pause before live admission.' });
       } else if (pause.recoveryRequired) {
-        this.setPause(this.recoveryPause());
+        this.setPause(recoveryPause(this.pause));
       } else this.pause = undefined;
     });
   }
@@ -128,14 +124,14 @@ export class LeanProjectionRabbitWorker {
     this.completedRecovery = false;
     this.closeAdmission();
     // Arm before yielding: a live failure may replace the visible pause but not the obligation.
-    this.pause = this.pause?.kind === 'terminal' ? { ...this.pause, recoveryRequired: true } : this.recoveryPause();
+    this.pause = this.pause?.kind === 'terminal' ? { ...this.pause, recoveryRequired: true } : recoveryPause(this.pause);
     const armed = this.pause;
     await this.runControl(async () => {
       await this.disconnect();
       await closeRabbit?.();
       if (this.pause !== armed) this.requireUnpaused();
       if (this.stopping) throw new Error('Recovery read cancelled by owner stop.');
-      this.setPause(this.recoveryPause());
+      this.setPause(recoveryPause(this.pause));
       const { recoveryReader, recoveryReadTimeoutMs = defaultRecoveryReadTimeoutMs } = this.options;
       const fetch = new AbortController();
       this.recoveryFetch = fetch;
@@ -145,27 +141,19 @@ export class LeanProjectionRabbitWorker {
       });
       signal.throwIfAborted();
       if (this.stopping) throw new Error('Recovery read cancelled by owner stop.');
-      const head = this.pause?.retryHead;
-      if (head && !commits.some((c) => c.streamId === head.streamId && c.commitSequence === head.commitSequence && c.commitId === head.commitId)) {
-        throw new Error('Recovery must include the exact retry head.');
-      }
+      requireRecoveryIdentities(this.pause, commits);
       for (const commit of commits) {
         const outcome = await dispatch(this.options, () => this.options.coordinator.process(commit));
-        if (outcome.status !== 'completed') this.failRecovery(outcome, commit);
+        if (outcome.status !== 'completed') this.failRecovery(outcome, commit, commits);
       }
       this.completedRecovery = true;
       this.setPause({ kind: 'recovery', reason: 'Requested interval completed; confirm continuity before reopening Rabbit.' });
     });
   }
 
-  private recoveryPause(failed?: RetryHead): LeanProjectionRabbitPause {
-    // A failed interval cannot discharge or replace an existing live obligation.
-    const retryHead = this.pause?.retryHead ?? (failed && retryIdentity(failed));
-    return { kind: 'recovery', reason: 'Requested recovery interval has not completed.', ...(retryHead && { recoveryRequired: true, retryHead }) };
-  }
-
-  private failRecovery(outcome: Exclude<LeanProjectionDispatchOutcome, { status: 'completed' }>, commit: RetryHead): never {
-    const pause = this.recoveryPause(outcome.replayRequired ? commit : undefined);
+  private failRecovery(outcome: Exclude<LeanProjectionDispatchOutcome, { status: 'completed' }>, failed: RetryHead, commits: readonly RetryHead[]): never {
+    const interrupted = outcome.replayRequired || this.pause?.retryHead ? { failed, commits } : undefined;
+    const pause = recoveryPause(this.pause, interrupted);
     if (outcome.status === 'unresolved') this.setPause({ ...pause, kind: 'unresolved', reason: outcome.reason, recoveryRequired: true });
     else this.setPause({ ...pause, reason: outcome.reason });
     throw new Error(`Recovery did not complete: ${outcome.reason}`);

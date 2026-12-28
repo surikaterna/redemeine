@@ -1,9 +1,9 @@
 import { constants } from 'node:fs';
 import { open, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { isCanonicalProjectionUuid } from '@redemeine/projection-runtime-core';
+import { isCanonicalProjectionUuid, projectionBase64Url22ToUuid, projectionUuidToBase64Url22 } from '@redemeine/projection-runtime-core';
 import { isCleanGreenfieldPause, snapshotCleanPause } from './leanCleanPause';
-import type { CleanPause, LeanProjectionRabbitPause } from './leanRabbitContracts';
+import type { CleanPause, LeanProjectionRabbitPause, RetryHead, RetryInterval } from './leanRabbitContracts';
 
 const filename = 'projection-owner.active';
 const pauseFilename = 'projection-owner.paused';
@@ -11,14 +11,47 @@ const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_
 
 export function cleanPause(pause: LeanProjectionRabbitPause | undefined): CleanPause | undefined {
   if (!pause) return undefined;
-  const { kind, recoveryRequired, retryHead } = pause;
+  const { kind, recoveryRequired, retryHead, retryInterval } = pause;
   if (!isCleanGreenfieldPause(kind)) throw new Error('Uncertain owner cannot hand off.');
-  if (!retryHead && !recoveryRequired) return kind;
-  return snapshotCleanPause({ kind, recoveryRequired: true, ...(retryHead && { retryHead }) });
+  if (!retryHead && !retryInterval && !recoveryRequired) return kind;
+  return snapshotCleanPause({ kind, recoveryRequired: true, ...(retryHead && { retryHead }), ...(retryInterval && { retryInterval }) });
+}
+
+// v2 is always a recovery pause. Compact UUIDs and base-36 safe integers keep even the largest marker within 128 bytes.
+function intervalMarker(head: RetryHead, interval: RetryInterval): string {
+  return [
+    'v2',
+    projectionUuidToBase64Url22(head.streamId),
+    head.commitSequence.toString(36),
+    projectionUuidToBase64Url22(head.commitId),
+    interval.firstSequence.toString(36),
+    interval.throughSequence.toString(36),
+    interval.digest
+  ].join(':');
+}
+
+function parseIntervalMarker(value: string): CleanPause {
+  try {
+    const [, stream = '', sequence = '', commit = '', first = '', through = '', digest] = value.split(':');
+    const retryHead = {
+      streamId: projectionBase64Url22ToUuid(stream),
+      commitSequence: Number.parseInt(sequence, 36),
+      commitId: projectionBase64Url22ToUuid(commit)
+    };
+    const retryInterval = { firstSequence: Number.parseInt(first, 36), throughSequence: Number.parseInt(through, 36), digest };
+    const pause = snapshotCleanPause({ kind: 'recovery', recoveryRequired: true, retryHead, retryInterval });
+    if (typeof pause !== 'string' && pause.kind === 'recovery' && pause.retryInterval && intervalMarker(pause.retryHead, pause.retryInterval) === value) {
+      return pause;
+    }
+  } catch {
+    // Report the same owner error for malformed UUIDs, interval fields and noncanonical encodings.
+  }
+  throw new Error('Invalid greenfield owner pause file.');
 }
 
 function parsePause(value: string): CleanPause {
   if (isCleanGreenfieldPause(value)) return value;
+  if (value.startsWith('v2:')) return parseIntervalMarker(value);
   const [version, kind, streamId, sequence, commitId, end, ...extra] = value.split(':');
   if (version === 'v1' && isCleanGreenfieldPause(kind) && end === 'recovery' && !extra.length) {
     if (streamId === '' && sequence === '' && commitId === '' && (kind === 'terminal' || kind === 'settlement_uncertain')) {
@@ -41,6 +74,11 @@ function parsePause(value: string): CleanPause {
 function encodePause(pause: CleanPause) {
   if (isCleanGreenfieldPause(pause)) return pause;
   if (pause.recoveryRequired !== true) throw new Error('Invalid greenfield owner pause file.');
+  if (pause.kind === 'recovery' && pause.retryInterval) {
+    const value = intervalMarker(pause.retryHead, pause.retryInterval);
+    parseIntervalMarker(value);
+    return value;
+  }
   const head = pause.retryHead;
   const value = ['v1', pause.kind, head?.streamId, head?.commitSequence, head?.commitId, 'recovery'].join(':');
   parsePause(value);

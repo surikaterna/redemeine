@@ -9,7 +9,7 @@ import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-st
 import { type ChannelModel, connect } from 'amqplib';
 import { InMemoryGreenfieldProjectionStore } from '../../projection-runtime-store-inmemory/src';
 import { ExecutionContext } from '../../projection-runtime-store-mongodb/src/greenfield/context';
-import { openGreenfieldProjectionService } from '../src/greenfield';
+import { type GreenfieldProjectionService, openGreenfieldProjectionService } from '../src/greenfield';
 import { Channel, delivery, normalized, PARTITION, RETRYABLE, SOURCE, tick, UNRESOLVED } from './leanRabbitFixture';
 
 jest.mock('amqplib', () => ({ connect: jest.fn() }));
@@ -20,6 +20,7 @@ afterEach(() => {
 
 const exact = { sourceId: SOURCE, afterSequence: null, throughSequence: 0, maxCommits: 1, maxBytes: 100 };
 const later = { ...exact, afterSequence: 0, throughSequence: 1 };
+const both = { ...later, afterSequence: null, maxCommits: 2, maxBytes: 200 };
 const terminal = { status: 'terminal', reason: 'invalid plan' } as const;
 const names = ['left', 'right'];
 
@@ -30,14 +31,21 @@ function broker() {
   return channel;
 }
 
-function fixture(ownerDirectory: string) {
-  const readCompleteRange = jest.fn(async ({ throughSequence }: ProjectionCompleteCommitRangeRequest) => ({
+function range({ afterSequence, throughSequence }: ProjectionCompleteCommitRangeRequest, substitute = false) {
+  const commits = [0, 1]
+    .filter((n) => n > (afterSequence ?? -1) && n <= throughSequence)
+    .map((n) => ({ commit: { ...normalized(n), ...(substitute && n === 0 && { commitId: normalized(2).commitId }) }, encodedByteLength: 100 }));
+  return {
     status: 'complete' as const,
-    commits: [{ commit: normalized(throughSequence), encodedByteLength: 100 }],
+    commits,
     continuationAfterSequence: throughSequence,
     hasMore: false,
-    encodedByteLength: 100
-  }));
+    encodedByteLength: commits.length * 100
+  };
+}
+
+function fixture(ownerDirectory: string) {
+  const readCompleteRange = jest.fn(async (request: ProjectionCompleteCommitRangeRequest) => range(request));
   const definitions = names.map((name) => ({
     generation: 'v1',
     viewCollection: name,
@@ -70,7 +78,7 @@ function fixture(ownerDirectory: string) {
   return { open, readCompleteRange };
 }
 
-function pairedWrites(failed: string, outcome: typeof RETRYABLE | typeof terminal) {
+function pairedWrites(failed: string, outcome: typeof RETRYABLE | typeof terminal | typeof UNRESOLVED) {
   const rows = new InMemoryGreenfieldProjectionStore();
   const store = ExecutionContext.prototype;
   const abort = Promise.withResolvers<void>();
@@ -103,8 +111,66 @@ function pairedWrites(failed: string, outcome: typeof RETRYABLE | typeof termina
 }
 
 const cases = names.flatMap((failed) =>
-  [RETRYABLE, terminal].flatMap((outcome) => [true, false].flatMap((abortFirst) => [true, false].map((handoff) => ({ failed, outcome, abortFirst, handoff }))))
+  [RETRYABLE, terminal, UNRESOLVED].flatMap((outcome) =>
+    [true, false].flatMap((abortFirst) => [true, false].map((handoff) => ({ failed, outcome, abortFirst, handoff })))
+  )
 );
+
+async function exhaustLiveHead(owner: GreenfieldProjectionService, gate: PromiseWithResolvers<typeof RETRYABLE>) {
+  const channel = broker();
+  await owner.start();
+  channel.deliver(delivery(1));
+  await tick();
+  const drain = expect(owner.recover(both)).rejects.toThrow('retry_exhausted');
+  gate.resolve(RETRYABLE);
+  await drain;
+  expect(channel.ack).not.toHaveBeenCalled();
+  expect(channel.nack).not.toHaveBeenCalled();
+  await owner.resumeDelivery();
+  expect(owner.paused?.retryHead?.commitSequence).toBe(1);
+}
+
+test.each(cases)('nested $failed $outcome.status first: $abortFirst, handoff: $handoff', async ({ failed, outcome, abortFirst, handoff }) => {
+  const directory = await mkdtemp(join(tmpdir(), 'nested-drain-'));
+  try {
+    const { open, readCompleteRange } = fixture(directory);
+    const { release, writes, rows } = pairedWrites(failed, outcome);
+    const live = Promise.withResolvers<typeof RETRYABLE>();
+    writes.mockReturnValueOnce(live.promise).mockReturnValueOnce(live.promise);
+    const owner = await open();
+    await exhaustLiveHead(owner, live);
+    expect(readCompleteRange).not.toHaveBeenCalled();
+    const interrupted = expect(owner.recover(both)).rejects.toThrow('Recovery did not complete');
+    await tick();
+    expect(writes).toHaveBeenCalledTimes(4);
+    await release(abortFirst);
+    await interrupted;
+    await expect(owner.resolvePendingCommit()).rejects.toThrow('not established');
+    await expect(owner.recover(both)).rejects.toThrow('unresolved');
+    await owner.resolvePendingCommit();
+    if (handoff) await owner.shutdown();
+    const successor = handoff ? await open() : owner;
+    expect(successor.paused).toMatchObject({ kind: 'recovery', retryHead: { commitSequence: 1 }, retryInterval: { firstSequence: 0, throughSequence: 1 } });
+    expect(Object.isFrozen(successor.paused?.retryInterval)).toBe(true);
+    await expect(successor.recover(exact)).rejects.toThrow('exact retry head');
+    await expect(successor.recover(later)).rejects.toThrow('exact interrupted interval');
+    readCompleteRange.mockResolvedValueOnce(range(both, true));
+    await expect(successor.recover(both)).rejects.toThrow('exact interrupted interval');
+    expect(writes).toHaveBeenCalledTimes(4);
+    await successor.recover(both);
+    await successor.resumeRecovered();
+    const next = broker();
+    await successor.start();
+    next.deliver(delivery(1));
+    await tick();
+    expect(next.ack).toHaveBeenCalledTimes(1);
+    await successor.shutdown();
+    expect(writes).toHaveBeenCalledTimes(7);
+    for (const projectionName of names) expect(rows.readView({ projectionName, projectionGeneration: 'v1' }, '42')).toEqual({ count: 2 });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('without an armed recovery the broker redelivers the unsettled pair after proof', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'definition-redelivery-'));

@@ -105,9 +105,10 @@ export function composeGreenfieldDispatch<const TStates extends readonly unknown
     options.definitions as unknown as readonly ProjectionCommitRegistryInput[],
     store.joinSeedCapability === 'atomic-v1'
   ).map((entry) => ({ ...entry, takeOwned }));
-  const groups = batches(registry, store, options.definitionWidth);
+  const { definitionWidth } = options;
+  const groups = batches(registry, store, definitionWidth);
   return {
-    prepareDirect: options.definitionWidth === 2 ? undefined : directPreparation(registry),
+    prepareDirect: definitionWidth === 2 ? undefined : directPreparation(registry),
     async process(input): Promise<ProjectionCommitDispatchOutcome> {
       const validated = validateProjectionGreenfieldSourceCommit(input);
       const keys = validated.valid ? ['host', `source:${validated.value.streamId}`] : ['host'];
@@ -124,9 +125,8 @@ export function composeGreenfieldDispatch<const TStates extends readonly unknown
         return undefined;
       });
       if (failure && 'reason' in failure) {
-        // Proving an uncertain write cannot apply a sibling that definitively failed.
-        const replayRequired =
-          failure.status === 'unresolved' && definitions.some(({ outcome }) => outcome.status === 'transient' || outcome.status === 'terminal');
+        // A fenced sibling can report the same uncertainty without ever issuing its own write.
+        const replayRequired = failure.status === 'unresolved' && definitionWidth === 2;
         return { ...failure, processedSequences, definitions, ...(replayRequired && { replayRequired: true }) };
       }
       return { status: 'completed', processedSequences, definitions };

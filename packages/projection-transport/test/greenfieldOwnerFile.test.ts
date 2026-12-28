@@ -1,8 +1,49 @@
-import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from '@jest/globals';
 import { acquireGreenfieldOwner } from '../src/greenfieldOwnerFile';
+import { snapshotCleanPause } from '../src/leanCleanPause';
+
+const maximum = Number.MAX_SAFE_INTEGER;
+const interrupted = {
+  kind: 'recovery',
+  recoveryRequired: true,
+  retryHead: { streamId: '11111111-1111-4111-8111-111111111111', commitSequence: maximum, commitId: '22222222-2222-4222-8222-222222222222' },
+  retryInterval: { firstSequence: maximum - 1, throughSequence: maximum, digest: Buffer.alloc(32, 255).toString('base64url') }
+} as const;
+
+it('round trips the largest interrupted marker in 128 bytes and refuses noncanonical input', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'redemeine-interval-'));
+  const path = join(directory, 'projection-owner.paused');
+  try {
+    await (await acquireGreenfieldOwner(directory)).release(interrupted);
+    const encoded = await readFile(path, 'utf8');
+    expect(encoded).toHaveLength(128);
+    const successor = await acquireGreenfieldOwner(directory);
+    expect(successor.inheritedPause).toEqual(interrupted);
+    await successor.release(undefined);
+    await writeFile(path, encoded.slice(0, -1));
+    await expect(acquireGreenfieldOwner(directory)).rejects.toThrow('Invalid greenfield owner pause file');
+    await expect(acquireGreenfieldOwner(directory)).rejects.toThrow('active or unclean');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('snapshots only canonical recovery intervals covering their head', () => {
+  const retryInterval = { ...interrupted.retryInterval };
+  const pause = snapshotCleanPause({ ...interrupted, retryInterval });
+  expect(pause).toEqual(interrupted);
+  if (typeof pause === 'string' || pause.kind !== 'recovery') throw new Error('Expected recovery.');
+  expect(pause.retryInterval).not.toBe(retryInterval);
+  expect(Object.isFrozen(pause.retryInterval)).toBe(true);
+  for (const change of [{ digest: 'x'.repeat(43) }, { throughSequence: maximum - 1 }, { firstSequence: -0 }, { firstSequence: 1.5 }]) {
+    expect(() => snapshotCleanPause({ ...interrupted, retryInterval: { ...retryInterval, ...change } })).toThrow('Invalid greenfield owner pause');
+  }
+  expect(() => snapshotCleanPause({ ...interrupted, kind: 'terminal' })).toThrow('Invalid greenfield owner pause');
+  expect(() => snapshotCleanPause({ ...interrupted, retryHead: undefined })).toThrow('Invalid greenfield owner pause');
+});
 
 it('allows exactly one contender and holds the epoch until explicit clean release', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'redemeine-owner-'));

@@ -1,5 +1,5 @@
 import { isCanonicalProjectionUuid } from '@redemeine/projection-runtime-core';
-import type { CleanPause, LeanProjectionRabbitCleanPauseKind, RetryHead } from './leanRabbitContracts';
+import type { CleanPause, LeanProjectionRabbitCleanPauseKind, RetryHead, RetryInterval } from './leanRabbitContracts';
 
 export function isCleanGreenfieldPause(kind: unknown): kind is LeanProjectionRabbitCleanPauseKind {
   return kind === 'recovery' || kind === 'terminal' || kind === 'retry_exhausted' || kind === 'settlement_uncertain';
@@ -23,19 +23,38 @@ function fields(value: unknown, allowed: readonly string[]): Record<string, unkn
   return result;
 }
 
+function sequence(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || Object.is(value, -0)) invalid();
+  return value;
+}
+
 function snapshotHead(value: unknown): RetryHead {
   const { streamId, commitId, commitSequence } = fields(value, ['streamId', 'commitId', 'commitSequence']);
   if (!isCanonicalProjectionUuid(streamId) || !isCanonicalProjectionUuid(commitId)) invalid();
-  if (typeof commitSequence !== 'number' || !Number.isSafeInteger(commitSequence) || commitSequence < 0 || Object.is(commitSequence, -0)) invalid();
-  return Object.freeze({ streamId, commitSequence, commitId });
+  return Object.freeze({ streamId, commitSequence: sequence(commitSequence), commitId });
+}
+
+function snapshotInterval(value: unknown, head: RetryHead): RetryInterval {
+  const interval = fields(value, ['firstSequence', 'throughSequence', 'digest']);
+  const firstSequence = sequence(interval.firstSequence);
+  const throughSequence = sequence(interval.throughSequence);
+  if (firstSequence > head.commitSequence || throughSequence < head.commitSequence) invalid();
+  const { digest } = interval;
+  if (typeof digest !== 'string' || digest.length !== 43 || Buffer.from(digest, 'base64url').toString('base64url') !== digest) invalid();
+  return Object.freeze({ firstSequence, throughSequence, digest });
 }
 
 export function snapshotCleanPause(value: unknown): CleanPause {
   if (isCleanGreenfieldPause(value)) return value;
-  const state = fields(value, ['kind', 'reason', 'recoveryRequired', 'retryHead']);
+  const state = fields(value, ['kind', 'reason', 'recoveryRequired', 'retryHead', 'retryInterval']);
   const { kind, recoveryRequired } = state;
   if (!isCleanGreenfieldPause(kind) || recoveryRequired !== true) invalid();
   if ('reason' in state && typeof state.reason !== 'string') invalid();
+  if ('retryInterval' in state) {
+    if (kind !== 'recovery') invalid();
+    const retryHead = snapshotHead(state.retryHead);
+    return Object.freeze({ kind, recoveryRequired, retryHead, retryInterval: snapshotInterval(state.retryInterval, retryHead) });
+  }
   if ('retryHead' in state) return Object.freeze({ kind, recoveryRequired, retryHead: snapshotHead(state.retryHead) });
   if (kind !== 'terminal' && kind !== 'settlement_uncertain') invalid();
   return Object.freeze({ kind, recoveryRequired });
