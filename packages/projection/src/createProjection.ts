@@ -1,4 +1,3 @@
-import { types } from 'node:util';
 import type { ProjectionDeduplicationStrategy } from './deduplication';
 import { registerJoinInitializer, validateJoinInitializers, type JoinSeed, type JoinSeedInitializer, type JoinSeedRegistration } from './joinSeed';
 import { defaultIdentity, isInheritEntry, isInheritExtended } from './inherit';
@@ -256,7 +255,10 @@ function requireInheritedResult(result: unknown): void {
       // biome-ignore lint/suspicious/noThenProperty: Forward the captured continuation without re-reading the original.
       then: (resolve: () => void, reject: (reason: unknown) => void) => Reflect.apply(then, result, [resolve, reject])
     }).catch(() => undefined);
-  } else if (!types.isGeneratorObject(result)) return;
+  } else {
+    const tag = Object.prototype.toString.call(result);
+    if (tag !== '[object Generator]' && tag !== '[object AsyncGenerator]') return;
+  }
   throw new Error('Projection handler must be synchronous.');
 }
 
