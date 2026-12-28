@@ -8,6 +8,7 @@ import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-st
 import { type ChannelModel, connect } from 'amqplib';
 import { type GreenfieldProjectionService, openGreenfieldProjectionService } from '../src/greenfield';
 import { qualificationIngress } from '../src/leanIngress';
+import type { RabbitSettlementEvent } from '../src/rabbitContracts';
 import {
   Channel,
   confirmed,
@@ -59,9 +60,9 @@ function rabbit() {
 
 function hostedOptions(parallel: boolean) {
   const readCompleteRange = jest.fn(async (request: ProjectionCompleteCommitRangeRequest) => range(request));
-  const observeSettlement = jest.fn();
+  const observeSettlement = jest.fn<(event: RabbitSettlementEvent) => void>();
   const open = () =>
-    openGreenfieldProjectionService({
+    openGreenfieldProjectionService<[{ count: number }]>({
       ...(parallel && qualificationIngress({ deliveryWidth: 2, credit: 2, brokerBodyBytes: 1024, budgetBytes: 2048 })),
       ownerDirectory: directory,
       rabbitUrl: 'amqp://unused',

@@ -1,6 +1,6 @@
 import { expect, jest, test } from '@jest/globals';
 import type { ProjectionCompleteCommitRangeRequest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
-import { openDirect } from '../src/leanDirectWindow';
+import { type DirectOptions, openDirect } from '../src/leanDirectWindow';
 import { qualificationIngress } from '../src/leanIngress';
 import type { LeanProjectionDispatchOutcome } from '../src/leanRabbitContracts';
 import {
@@ -29,7 +29,8 @@ async function windowFixture(keys = [['a'], ['b'], ['c'], ['d']], maxAttempts = 
     return { keys: keys[n]!, attempt: () => run(n, slot) };
   });
   const unresolved = jest.fn<() => typeof UNRESOLVED | undefined>();
-  const f = workerFixture({ ...qualificationIngress(limits), maxAttempts, [openDirect]: async () => ({ prepare, unresolved }) });
+  const direct: DirectOptions = { [openDirect]: async () => ({ prepare, unresolved }) };
+  const f = workerFixture({ ...qualificationIngress(limits), maxAttempts, ...direct });
   await f.worker.resume(confirmed);
   await f.worker.start(f.channel);
   const messages = keys.map((_, n) => delivery(n, n + 1));
@@ -127,11 +128,12 @@ function retryPair(maxAttempts = 1) {
     keys: [String(commitSequence)],
     attempt: () => gates[commitSequence]!.promise
   });
+  const direct: DirectOptions = { [openDirect]: async () => ({ prepare, unresolved }) };
   const f = workerFixture({
     ...qualificationIngress(limits),
     maxAttempts,
     recoveryReader: { capability: { completeCommitBoundaries: true, unslicedCommitEvents: true }, readCompleteRange },
-    [openDirect]: async () => ({ prepare, unresolved })
+    ...direct
   });
   return { ...f, gates, readCompleteRange, unresolved };
 }

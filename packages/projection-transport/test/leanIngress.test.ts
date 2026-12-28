@@ -79,7 +79,7 @@ describe('session raw credit', () => {
     if (recovery) {
       await expect(worker.resume(confirmed)).rejects.toThrow('No completed recovery');
       await worker.recover({ sourceId: SOURCE, afterSequence: 0, throughSequence: 1, maxBytes: 1024, maxCommits: 1 });
-      expect(process).toHaveBeenLastCalledWith(normalized(1));
+      expect(process.mock.lastCall).toEqual([normalized(1)]);
     }
     await worker.resume(confirmed);
     const next = new Channel();
