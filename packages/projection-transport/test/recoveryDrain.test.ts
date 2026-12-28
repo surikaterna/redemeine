@@ -7,7 +7,21 @@ import type { ProjectionCompleteCommitRangeRequest, ProjectionGreenfieldWriteOut
 import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
 import { type ChannelModel, connect } from 'amqplib';
 import { type GreenfieldProjectionService, openGreenfieldProjectionService } from '../src/greenfield';
-import { Channel, confirmed, delivery, normalized, OTHER_SOURCE, PARTITION, RETRYABLE, SOURCE, UNRESOLVED, workerFixture } from './leanRabbitFixture';
+import { qualificationIngress } from '../src/leanIngress';
+import {
+  Channel,
+  confirmed,
+  delivery,
+  normalized,
+  OTHER_SOURCE,
+  PARTITION,
+  RETRYABLE,
+  SOURCE,
+  tick,
+  UNRESOLVED,
+  wire,
+  workerFixture
+} from './leanRabbitFixture';
 
 jest.mock('amqplib', () => ({ connect: jest.fn() }));
 const interval = { sourceId: SOURCE, afterSequence: null, throughSequence: 2, maxCommits: 3, maxBytes: 300 };
@@ -43,22 +57,12 @@ function rabbit() {
   return channel;
 }
 
-async function hosted() {
-  const channel = rabbit();
-  const entered = Promise.withResolvers<void>();
-  const mutation = Promise.withResolvers<ProjectionGreenfieldWriteOutcome>();
-  jest.spyOn(store, 'loadProjectionSourceCommitSnapshot').mockResolvedValue({});
-  const write = jest
-    .spyOn(store, 'commitProjectionSourceCommit')
-    .mockResolvedValue({ status: 'committed' })
-    .mockImplementationOnce(() => {
-      entered.resolve();
-      return mutation.promise;
-    });
+function hostedOptions(parallel: boolean) {
   const readCompleteRange = jest.fn(async (request: ProjectionCompleteCommitRangeRequest) => range(request));
   const observeSettlement = jest.fn();
   const open = () =>
     openGreenfieldProjectionService({
+      ...(parallel && qualificationIngress({ deliveryWidth: 2, credit: 2, brokerBodyBytes: 1024, budgetBytes: 2048 })),
       ownerDirectory: directory,
       rabbitUrl: 'amqp://unused',
       mongoUri: 'mongodb://127.0.0.1:1/?replicaSet=greenfield',
@@ -76,7 +80,7 @@ async function hosted() {
           definition: {
             name: 'orders',
             initialState: () => ({ count: 0 }),
-            identity: () => '42',
+            identity: (event) => event.aggregateId,
             subscriptions: [],
             deduplication: { strategy: 'in_document' },
             fromStream: {
@@ -91,12 +95,42 @@ async function hosted() {
         }
       ]
     });
+  return { open, readCompleteRange, observeSettlement };
+}
+
+async function hosted(parallel = false) {
+  const channel = rabbit();
+  const entered = Promise.withResolvers<void>();
+  const mutation = Promise.withResolvers<ProjectionGreenfieldWriteOutcome>();
+  const sibling = Promise.withResolvers<ProjectionGreenfieldWriteOutcome>();
+  jest.spyOn(store, 'loadProjectionSourceCommitSnapshot').mockResolvedValue({});
+  const write = jest
+    .spyOn(store, 'commitProjectionSourceCommit')
+    .mockResolvedValue({ status: 'committed' })
+    .mockImplementationOnce(() => {
+      entered.resolve();
+      return mutation.promise;
+    });
+  if (parallel) {
+    jest.spyOn(store, 'existingDirectContext').mockImplementation(async function (this: MongoGreenfieldProjectionStore) {
+      return this;
+    });
+    write.mockReturnValueOnce(sibling.promise);
+  }
+  const { open, readCompleteRange, observeSettlement } = hostedOptions(parallel);
   const service = await open();
   await service.start();
   channel.deliver(delivery(1));
   await entered.promise;
+  if (parallel) {
+    const body = wire(2);
+    body.events[0]!.aggregateId = '43';
+    channel.deliver({ ...delivery(2, 2), content: Buffer.from(JSON.stringify({ ...body, streamId: OTHER_SOURCE })) });
+    await tick();
+    expect(write).toHaveBeenCalledTimes(2);
+  }
   const failed = expect(service.recover(interval)).rejects.toThrow('paused');
-  return { channel, service, open, mutation, failed, write, readCompleteRange, observeSettlement };
+  return { channel, service, open, mutation, sibling, failed, write, readCompleteRange, observeSettlement };
 }
 
 async function finish(service: GreenfieldProjectionService) {
@@ -137,6 +171,34 @@ it('cannot transfer unresolved live work even on shutdown during drain', async (
   expect(f.service.paused).toMatchObject({ kind: 'unresolved', recoveryRequired: true });
   await expect(f.open()).rejects.toThrow('active or unclean');
   expect(f.readCompleteRange).not.toHaveBeenCalled();
+});
+
+it.each([RETRYABLE, UNRESOLVED, terminal])('hands off the FIFO retry constraint after a faster $status sibling', async (outcome) => {
+  const f = await hosted(true);
+  f.sibling.resolve({ ...outcome, reason: 'follower failed' });
+  await tick();
+  const shutdown = outcome === UNRESOLVED ? undefined : f.service.shutdown();
+  f.mutation.resolve(RETRYABLE);
+  await f.failed;
+  const kind = outcome === RETRYABLE ? 'retry_exhausted' : outcome.status;
+  expect(f.service.paused).toMatchObject({ kind, reason: outcome === RETRYABLE ? RETRYABLE.reason : 'follower failed', retryHead: head });
+  if (outcome === UNRESOLVED) {
+    jest.spyOn(store, 'resolvePendingCommit').mockResolvedValueOnce(UNRESOLVED).mockResolvedValueOnce({ status: 'committed' });
+    await expect(f.service.resolvePendingCommit()).rejects.toThrow('not established');
+    await expect(f.open()).rejects.toThrow('active or unclean');
+    await f.service.resolvePendingCommit();
+    expect(f.service.paused).toMatchObject({ kind: 'recovery', retryHead: head });
+  }
+  await (shutdown ?? f.service.shutdown());
+  expect(f.readCompleteRange).not.toHaveBeenCalled();
+  expect(f.observeSettlement).not.toHaveBeenCalled();
+  const owner = await f.open();
+  expect(owner.paused?.retryHead).toEqual(head);
+  if (kind === 'retry_exhausted') await owner.resumeDelivery();
+  await expect(owner.recover({ ...interval, sourceId: OTHER_SOURCE, afterSequence: 1 })).rejects.toThrow('exact retry head');
+  await expect(owner.recover({ ...interval, afterSequence: 1 })).rejects.toThrow('exact retry head');
+  expect(f.write).toHaveBeenCalledTimes(2);
+  await finish(owner);
 });
 
 it.each([false, true])('retains a bounded retry head through stop and explicit delivery resume (handoff: %s)', async (handoff) => {

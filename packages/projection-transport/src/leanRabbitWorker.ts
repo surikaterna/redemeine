@@ -169,7 +169,7 @@ export class LeanProjectionRabbitWorker {
     if (this.pause) throw new Error(`Engine admission paused (${this.pause.kind}): ${this.pause.reason}`);
   }
 
-  private setPause(pause: LeanProjectionRabbitPause, commit?: RetryHead): void {
+  private setPause(pause: LeanProjectionRabbitPause, commit?: RetryHead, atFront = false): void {
     if (this.session && (this.pause?.kind === 'recovery' || this.pause?.recoveryRequired)) {
       pause = { ...pause, recoveryRequired: true };
       if (pause.kind === 'retry_exhausted' && commit) {
@@ -177,7 +177,7 @@ export class LeanProjectionRabbitWorker {
         pause = { ...pause, retryHead: Object.freeze({ streamId, commitSequence, commitId }) };
       }
     }
-    if (this.session?.window && this.pause && this.pause.kind !== 'recovery') pause = dominantPause(this.pause, pause);
+    if (this.session?.window && this.pause && this.pause.kind !== 'recovery') pause = dominantPause(this.pause, pause, atFront);
     this.closeAdmission();
     this.pause = pause;
     notify(this.options.observePause, { ...pause });
@@ -250,7 +250,7 @@ export class LeanProjectionRabbitWorker {
         accepting: () => session.accepting,
         decode: (turn) => decodeTurn(turn, this.options),
         dispatch: (attempt) => dispatch(this.options, attempt),
-        pause: (pause, commit) => this.setPause(pause, commit),
+        pause: (pause, commit, atFront) => this.setPause(pause, commit, atFront),
         settle: (turn, kind, reason, category) => this.settle(session, turn, kind, reason, category)
       },
       context

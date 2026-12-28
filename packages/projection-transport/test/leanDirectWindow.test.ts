@@ -1,9 +1,22 @@
 import { expect, jest, test } from '@jest/globals';
-import type { ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
+import type { ProjectionCompleteCommitRangeRequest, ProjectionSourceCommit } from '@redemeine/projection-runtime-core';
 import { openDirect } from '../src/leanDirectWindow';
 import { qualificationIngress } from '../src/leanIngress';
 import type { LeanProjectionDispatchOutcome } from '../src/leanRabbitContracts';
-import { COMPLETED, confirmed, delivery, RETRYABLE, tick, UNRESOLVED, workerFixture } from './leanRabbitFixture';
+import {
+  Channel,
+  COMPLETED,
+  confirmed,
+  delivery,
+  normalized,
+  OTHER_SOURCE,
+  RETRYABLE,
+  SOURCE,
+  tick,
+  UNRESOLVED,
+  wire,
+  workerFixture
+} from './leanRabbitFixture';
 
 const limits = { deliveryWidth: 2, credit: 4, brokerBodyBytes: 1024, budgetBytes: 4096 } as const;
 const gate = () => Promise.withResolvers<LeanProjectionDispatchOutcome>();
@@ -97,6 +110,67 @@ test('a dominant unresolved drain retains the exhausted head and the offline obl
   await f.worker.resume(confirmed);
   expect(f.worker.paused).toMatchObject({ kind: 'recovery', retryHead: { commitSequence: 0 } });
   expect(f.observeSettlement).not.toHaveBeenCalled();
+});
+
+function retryPair() {
+  const gates = [gate(), gate()];
+  const readCompleteRange = jest.fn(async ({ sourceId, throughSequence }: ProjectionCompleteCommitRangeRequest) => ({
+    status: 'complete' as const,
+    commits: [{ commit: { ...normalized(throughSequence), streamId: sourceId }, encodedByteLength: 100 }],
+    continuationAfterSequence: throughSequence,
+    hasMore: false,
+    encodedByteLength: 100
+  }));
+  // Force independent lanes even for the same source to exercise the frontier without relying on routing serialization.
+  const prepare = ({ commitSequence }: ProjectionSourceCommit) => ({
+    keys: [String(commitSequence)],
+    attempt: () => gates[commitSequence]!.promise
+  });
+  const f = workerFixture({
+    ...qualificationIngress(limits),
+    recoveryReader: { capability: { completeCommitBoundaries: true, unslicedCommitEvents: true }, readCompleteRange },
+    [openDirect]: async () => ({ prepare, unresolved: () => undefined })
+  });
+  return { ...f, gates, readCompleteRange };
+}
+
+test.each([
+  [SOURCE, 0],
+  [SOURCE, 1],
+  [OTHER_SOURCE, 0],
+  [OTHER_SOURCE, 1]
+] as const)('retains the FIFO retry head with follower source %s and slot %i finishing first', async (streamId, first) => {
+  const f = retryPair();
+  await f.worker.resume(confirmed);
+  await f.worker.start(f.channel);
+  f.channel.deliver(delivery(0));
+  f.channel.deliver({ ...delivery(1, 2), content: Buffer.from(JSON.stringify({ ...wire(1), streamId })) });
+  await tick();
+  const later = { sourceId: streamId, afterSequence: 0, throughSequence: 1, maxBytes: 100, maxCommits: 1 };
+  const failed = expect(f.worker.recover(later)).rejects.toThrow('retry_exhausted');
+  for (const index of [first, 1 - first]) {
+    f.gates[index]!.resolve({ ...RETRYABLE, reason: `retry ${index}` });
+    await tick();
+  }
+  await failed;
+  expect(f.worker.paused).toMatchObject({
+    kind: 'retry_exhausted',
+    reason: 'retry 0',
+    recoveryRequired: true,
+    retryHead: { streamId: SOURCE, commitSequence: 0, commitId: wire(0).id }
+  });
+  expect(f.readCompleteRange).not.toHaveBeenCalled();
+  expect(f.observeSettlement).not.toHaveBeenCalled();
+  await f.worker.resume(confirmed);
+  await expect(f.worker.recover(later)).rejects.toThrow('exact retry head');
+  expect(f.process).not.toHaveBeenCalled();
+  await expect(f.worker.resume(confirmed)).rejects.toThrow('No completed');
+  await expect(f.worker.start(new Channel())).rejects.toThrow('recovery');
+  await f.worker.recover({ ...later, sourceId: SOURCE, afterSequence: null, throughSequence: 0 });
+  await expect(f.worker.start(new Channel())).rejects.toThrow('recovery');
+  await f.worker.resume(confirmed);
+  await f.worker.start(new Channel());
+  await f.worker.stop();
 });
 
 test('credit and contexts bound the ordered frontier even with a completed follower', async () => {

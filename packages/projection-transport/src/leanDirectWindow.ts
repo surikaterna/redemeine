@@ -14,7 +14,9 @@ interface DirectContext {
 }
 export type DirectOptions = { [openDirect]?: () => Promise<DirectContext | undefined> };
 
-export function dominantPause(current: LeanProjectionRabbitPause, next: LeanProjectionRabbitPause) {
+export function dominantPause(current: LeanProjectionRabbitPause, next: LeanProjectionRabbitPause, atFront = false) {
+  // A follower can exhaust first. Only the still-unsettled FIFO predecessor may replace its retry identity and reason.
+  if (atFront && current.kind === 'retry_exhausted' && next.kind === 'retry_exhausted' && next.retryHead) return next;
   const unresolved = current.kind === 'unresolved' || next.kind === 'unresolved';
   const dominant = unresolved ? (current.kind === 'unresolved' ? current : next) : next.kind === 'terminal' ? next : current;
   const recovery = current.recoveryRequired || next.recoveryRequired || (unresolved && (current.kind === 'terminal' || next.kind === 'terminal'));
@@ -33,7 +35,7 @@ interface Host {
   accepting(): boolean;
   decode(turn: RawTurn): DecodeTapewormCommitResult;
   dispatch(attempt: Attempt): Promise<LeanProjectionDispatchOutcome>;
-  pause(pause: LeanProjectionRabbitPause, commit?: ProjectionSourceCommit): void;
+  pause(pause: LeanProjectionRabbitPause, commit?: ProjectionSourceCommit, atFront?: boolean): void;
   settle(turn: RawTurn, kind: 'ack' | 'permanent', reason?: string, category?: RabbitRejectionCategory): boolean;
 }
 
@@ -99,7 +101,8 @@ export class DirectWindow {
   private finish(entry: Entry, result: Result, commit?: ProjectionSourceCommit) {
     entry.result = result;
     if (result.status === 'retryable' || result.status === 'terminal' || result.status === 'unresolved') {
-      this.host.pause({ kind: result.status === 'retryable' ? 'retry_exhausted' : result.status, reason: result.reason }, commit);
+      const atFront = !this.blocked && this.entries[0] === entry;
+      this.host.pause({ kind: result.status === 'retryable' ? 'retry_exhausted' : result.status, reason: result.reason }, commit, atFront);
     }
     while (this.entries[0]?.result) {
       const { turn, result: head } = this.entries[0];
