@@ -67,7 +67,7 @@ expect(patches).toEqual([{ op: 'replace', path: ['total'], value: 50 }]);
 
 Contract expectations:
 - This handler-only fixture applies one matching primary or join handler and then `afterEach` on the same draft. It does not route by identity or subscriptions. Unmatched events leave state unchanged, skip the hook and return no patches.
-- Handlers and hooks must be synchronous, non-generator functions. A rejected callback does not commit draft changes.
+- Initial state factories, handlers and hooks must be synchronous, non-generator functions. An invalid initial state prevents fixture creation. `inherit.extend` checks the inherited result before invoking the extension. A rejected callback does not commit draft changes.
 - Assert the returned state and ordered Immer patches directly. Paths are arrays of string or numeric segments, not JSON Pointer strings.
 
 ### `createTestDepot`

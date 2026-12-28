@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import type { ProjectionDeduplicationStrategy } from './deduplication';
 import { registerJoinInitializer, validateJoinInitializers, type JoinSeed, type JoinSeedInitializer, type JoinSeedRegistration } from './joinSeed';
 import { defaultIdentity, isInheritEntry, isInheritExtended } from './inherit';
@@ -104,14 +105,7 @@ class ProjectionBuilderImpl<TState> implements ProjectionBuilder<TState> {
         this._assertMirrorable(aggregate);
         const after = value.after;
         resolved[key] = (draft, event, context) => {
-          const inherited: unknown = aggregate.applyToDraft(draft, event);
-          const then = (inherited as PromiseLike<unknown> | null | undefined)?.then;
-          // Keep the first detection definitive even if an accessor changes on its next read.
-          if (typeof then === 'function')
-            return {
-              // biome-ignore lint/suspicious/noThenProperty: Forward the captured continuation without re-reading the original.
-              then: (resolve: () => void, reject: (reason: unknown) => void) => Reflect.apply(then, inherited, [resolve, reject])
-            };
+          requireInheritedResult(aggregate.applyToDraft(draft, event));
           return after(draft, event, context);
         };
       } else if (isInheritEntry(value)) {
@@ -252,6 +246,18 @@ class ProjectionBuilderImpl<TState> implements ProjectionBuilder<TState> {
       ...(this._deduplication ? { deduplication: this._deduplication } : {})
     };
   }
+}
+
+// The extension's return value would otherwise hide an asynchronous or unstarted inherited handler.
+function requireInheritedResult(result: unknown): void {
+  const then = (result as PromiseLike<unknown> | null | undefined)?.then;
+  if (typeof then === 'function') {
+    void Promise.resolve({
+      // biome-ignore lint/suspicious/noThenProperty: Forward the captured continuation without re-reading the original.
+      then: (resolve: () => void, reject: (reason: unknown) => void) => Reflect.apply(then, result, [resolve, reject])
+    }).catch(() => undefined);
+  } else if (!types.isGeneratorObject(result)) return;
+  throw new Error('Projection handler must be synchronous.');
 }
 
 export function createProjection<TState>(name: string, initialState: (id: string) => TState): ProjectionBuilder<TState>;
