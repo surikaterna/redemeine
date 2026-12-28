@@ -1,5 +1,13 @@
 # @redemeine/cli
 
+## 1.0.0-pre.7
+
+### Patch Changes
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`7c687e6`](https://github.com/surikaterna/redemeine/commit/7c687e6072f1f7586a978987674399850bd9d9e8) Thanks [@spralle](https://github.com/spralle)! - Add the definition-only `@redemeine/projection/seed-contract` entry point for runtime integrations, with ESM and CommonJS support. Keep the existing root authoring API unchanged and use its definitions for both runtime dispatch and CLI schema discovery.
+
+- [#183](https://github.com/surikaterna/redemeine/pull/183) [`98a96ac`](https://github.com/surikaterna/redemeine/commit/98a96acf662394a920b0a15ff211a799788fcf60) Thanks [@spralle](https://github.com/spralle)! - Restrict schema registry discovery to projection definitions from `@redemeine/projection`. Private runtime declarations no longer qualify as public projection contracts.
+
 ## 1.0.0-pre.6
 
 ### Patch Changes
