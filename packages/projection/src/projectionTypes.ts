@@ -132,8 +132,7 @@ type AggregateHandlerEvent<TAggregate, K extends AggregateEventKeys<TAggregate>>
   HandlerEventTypeByKey<TAggregate, K>
 >;
 
-export type ProjectionCandidateSelector<TEvent = BaseProjectionEvent> =
-  (event: Readonly<TEvent>) => string | readonly string[] | null | undefined;
+export type ProjectionCandidateSelector<TEvent = BaseProjectionEvent> = (event: Readonly<TEvent>) => string | readonly string[] | null | undefined;
 
 export type ProjectionCandidateSelectors<TAggregate> = {
   [K in AggregateEventKeys<TAggregate>]?: ProjectionCandidateSelector<AggregateHandlerEvent<TAggregate, K>>;
@@ -179,23 +178,31 @@ export interface ProjectionCommitDefinition<TState = unknown> extends Omit<Proje
   deduplication: ProjectionDeduplicationStrategy;
 }
 
-type FluentProjectionBuilder<TState, TCommit extends boolean> =
-  TCommit extends true ? ProjectionCommitBuilder<TState> : ProjectionBuilder<TState>;
+type FluentProjectionBuilder<TState, TCommit extends boolean, TUnbound extends boolean = false> = TCommit extends true
+  ? ProjectionCommitBuilder<TState, TUnbound>
+  : ProjectionBuilder<TState, false, TUnbound>;
 
-export interface ProjectionBuilder<TState, TCommit extends boolean = false> {
+type MirrorTarget<TState, TAggregate, TUnbound extends boolean> = TUnbound extends true ? AggregateStateOf<TAggregate> : TState;
+
+// Inherited handlers can both read and replace shared fields. Extra view fields are fine,
+// but a narrower shared field would invalidate a previously configured hook after a write.
+type CompatibleMirror<State, Model> = [State] extends [Model] ? ([Model] extends [Pick<State, keyof State & keyof Model>] ? unknown : never) : never;
+
+export interface ProjectionBuilder<TState, TCommit extends boolean = false, TUnbound extends boolean = unknown extends TState ? true : false> {
   onJoinInitialize<TSource extends { aggregateType: string }, TSeed>(
-    binding: JoinSeed<TSource, TSeed>, initialize: JoinSeedInitializer<TState, NoInfer<TSeed>>
-  ): FluentProjectionBuilder<TState, TCommit>;
-  initialState(fn: (id: string) => TState): FluentProjectionBuilder<TState, TCommit>;
-  identity(fn: (event: BaseProjectionEvent) => string | readonly string[]): FluentProjectionBuilder<TState, TCommit>;
+    binding: JoinSeed<TSource, TSeed>,
+    initialize: JoinSeedInitializer<TState, NoInfer<TSeed>>
+  ): FluentProjectionBuilder<TState, TCommit, TUnbound>;
+  initialState<S extends TState>(fn: (id: string) => S): FluentProjectionBuilder<TUnbound extends true ? S : TState, TCommit>;
+  identity(fn: (event: BaseProjectionEvent) => string | readonly string[]): FluentProjectionBuilder<TState, TCommit, TUnbound>;
   from<TAggregate extends ProjectionAggregateSource>(
     aggregate: TAggregate,
     handlers: InheritableHandlersForAggregate<TState, TAggregate>
-  ): FluentProjectionBuilder<TState, TCommit>;
+  ): FluentProjectionBuilder<TState, TCommit, TUnbound>;
   join<TAggregate extends { aggregateType: string }>(
     aggregate: TAggregate,
     handlers: ProjectionHandlersForAggregate<TState, TAggregate>
-  ): FluentProjectionBuilder<TState, TCommit>;
+  ): FluentProjectionBuilder<TState, TCommit, TUnbound>;
   /**
    * Opt in to membership sets for this projection. Requires the native source-commit
    * coordinator and a store that supports membership sets; an empty map still opts in.
@@ -224,17 +231,18 @@ export interface ProjectionBuilder<TState, TCommit extends boolean = false> {
   joinRight<TAggregate extends { aggregateType: string }>(
     aggregate: TAggregate,
     selectors: ProjectionCandidateSelectors<NoInfer<TAggregate>>
-  ): FluentProjectionBuilder<TState, TCommit>;
+  ): FluentProjectionBuilder<TState, TCommit, TUnbound>;
   mirror<TAggregate extends MirrorableAggregateConstraint>(
-    aggregate: TAggregate,
-    handlers?: InheritableHandlersForAggregate<AggregateStateOf<TAggregate>, TAggregate>
-  ): FluentProjectionBuilder<AggregateStateOf<TAggregate>, TCommit>;
-  hooks(hooks: ProjectionHooks<TState>): FluentProjectionBuilder<TState, TCommit>;
-  deduplication(strategy: ProjectionDeduplicationStrategy): ProjectionCommitBuilder<TState>;
+    aggregate: TAggregate & (TUnbound extends true ? unknown : CompatibleMirror<TState, AggregateStateOf<NoInfer<TAggregate>>>),
+    handlers?: InheritableHandlersForAggregate<MirrorTarget<TState, TAggregate, TUnbound>, TAggregate>
+  ): FluentProjectionBuilder<MirrorTarget<TState, TAggregate, TUnbound>, TCommit>;
+  hooks(hooks: ProjectionHooks<TState>): FluentProjectionBuilder<TState, TCommit, TUnbound>;
+  deduplication(strategy: ProjectionDeduplicationStrategy): ProjectionCommitBuilder<TState, TUnbound>;
   build(): TCommit extends true ? ProjectionCommitDefinition<TState> : ProjectionDefinition<TState>;
 }
 
-export interface ProjectionCommitBuilder<TState> extends ProjectionBuilder<TState, true> {
+export interface ProjectionCommitBuilder<TState, TUnbound extends boolean = unknown extends TState ? true : false>
+  extends ProjectionBuilder<TState, true, TUnbound> {
   /** Compatibility alias for build() after configuring deduplication. */
   buildCommitDefinition(): ProjectionCommitDefinition<TState>;
 }

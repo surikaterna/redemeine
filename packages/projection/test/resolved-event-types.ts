@@ -1,5 +1,5 @@
 import { createAggregate, createEntity } from '@redemeine/aggregate';
-import { createProjection, inherit } from '../src';
+import { createProjection, inherit, type ProjectionBuilder } from '../src';
 
 const exact = {
   aggregateType: 'order',
@@ -10,6 +10,74 @@ const override = { ...exact, types: { events: { itemAdded: 'external.v2' as cons
 const broad = createAggregate('order', {})
   .events({ itemAdded: () => {} })
   .build();
+
+const counter = createAggregate('counter', { total: 0 })
+  .events({ counted() {} })
+  .build();
+const unbound: ProjectionBuilder<unknown> = createProjection('unbound');
+unbound.mirror(counter).build().initialState('one').total.toFixed();
+createProjection('untyped-hook')
+  .hooks({
+    // @ts-expect-error A hook before state inference must accept unknown.
+    afterEach(state: { unrelated: string }) {
+      state.unrelated.toLowerCase();
+    }
+  })
+  .mirror(counter);
+const extended = createProjection('extended', () => ({ total: 0, audit: '' }))
+  .hooks({
+    afterEach(state) {
+      state.audit = state.total.toFixed();
+    }
+  })
+  .deduplication({ strategy: 'own_record' })
+  .mirror(counter, {
+    counted(state) {
+      state.audit = 'counted';
+    }
+  })
+  .buildCommitDefinition();
+extended.initialState('one').audit.toUpperCase();
+createProjection('explicit')
+  .initialState(() => ({ total: 0, audit: '' }))
+  .mirror(counter)
+  .build()
+  .initialState('one')
+  .audit.toUpperCase();
+createProjection('implicit')
+  .identity(() => 'one')
+  .deduplication({ strategy: 'own_record' })
+  .mirror(counter)
+  .build()
+  .initialState('one')
+  .total.toFixed();
+// @ts-expect-error A supplied factory cannot be replaced by aggregate inference.
+createProjection('missing', () => ({ audit: '' })).mirror(counter);
+// @ts-expect-error Unknown factory output is not an absent factory.
+createProjection('unknown', (): unknown => ({})).mirror(counter);
+createProjection('wrong')
+  .initialState(() => ({ total: '' }))
+  // @ts-expect-error A fluent factory also binds the state.
+  .mirror(counter);
+// @ts-expect-error A mixed factory must be compatible on every branch.
+createProjection('union', (id) => (id ? { total: 1 } : { total: '' })).mirror(counter);
+createProjection('narrow', () => ({ total: 0 as const }))
+  .hooks({
+    afterEach(state) {
+      const zero: 0 = state.total;
+    }
+  })
+  // @ts-expect-error An inherited write can violate the hook's literal assumption.
+  .mirror(counter);
+createProjection('second')
+  .mirror(counter)
+  .hooks({
+    afterEach(state) {
+      state.total++;
+    }
+  })
+  // @ts-expect-error A second mirror retains the first mirror's state and hooks.
+  .mirror(createAggregate('other', { total: '' }).build());
 
 const mountedRow = createEntity<{ id: string; count: number }, 'row'>('row')
   .events({
@@ -94,10 +162,14 @@ createProjection('broad', () => ({})).from(broad, {
     void [actual, invented];
   }
 });
-const joined = createAggregate('joined', { amount: 0 }).events({
-  moved: (state, event: { payload: { destination: string } }) => { state.amount += event.payload.destination.length; },
-  ignored: () => {}
-}).build();
+const joined = createAggregate('joined', { amount: 0 })
+  .events({
+    moved: (state, event: { payload: { destination: string } }) => {
+      state.amount += event.payload.destination.length;
+    },
+    ignored: () => {}
+  })
+  .build();
 
 const publicRight = createProjection('right', () => ({}));
 publicRight.join(joined, { moved: () => {} }).joinRight(joined, {
