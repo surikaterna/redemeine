@@ -30,8 +30,13 @@ try {
   env.TESTING_PACKED_ROOT = join(cwd, 'node_modules/@redemeine/testing');
   execFileSync(process.execPath, ['--test', join(packages, 'testing/test/packed-boundary.mjs')], options);
   copyFileSync(new URL('./packed-depot.mts', import.meta.url), join(cwd, 'consumer.mts'));
-  execFileSync(join(cwd, 'node_modules/.bin/tsc'), ['--strict', '--module', 'NodeNext', '--target', 'ES2022', 'consumer.mts'], options);
+  copyFileSync(new URL('./packed-mirror.mts', import.meta.url), join(cwd, 'mirror.mts'));
+  const compiler = join(cwd, 'node_modules/.bin/tsc');
+  const flags = ['--strict', '--module', 'NodeNext', '--target', 'ES2022', '--types', 'node', '--noUncheckedIndexedAccess', '--exactOptionalPropertyTypes'];
+  execFileSync(compiler, [...flags, '--declaration', 'consumer.mts', 'mirror.mts'], options);
+  execFileSync(compiler, [...flags, '--noEmit', 'mirror.d.mts'], options);
   execFileSync(process.execPath, ['consumer.mjs'], options);
+  execFileSync(process.execPath, ['mirror.mjs'], options);
 } finally {
   rmSync(cwd, { force: true, recursive: true });
 }

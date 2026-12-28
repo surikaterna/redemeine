@@ -12,7 +12,7 @@ Scope: lock API and behavior expectations for implementation beads. This is a co
 2. **Raw envelope fallback allowed** only for boundary/replay/interoperability tests.
 3. **`testAggregate` uses Given/When/Then flow** with deterministic hydration from events.
 4. **`testSaga` invoke APIs are phase-safe** (compile-time token constraints + runtime guard errors).
-5. **`testProjection` asserts exact RFC6902 patches** in emitted order, plus final state.
+5. **`testProjection` returns state and ordered Immer patches** for assertions.
 6. **`createTestDepot` is a thin orchestration layer** over existing runtime components.
 7. **Failure semantics are explicit and stable** (named reasons for runtime fixture failures).
 8. **Downstream implementation beads must conform** to this document and acceptance matrix.
@@ -30,8 +30,6 @@ testAggregate(aggregate)
   .given(events)
   .when(command)
   .expectEvents(expected)
-  .expectNoEvents()
-  .expectError(matcher)
   .expectState(matcherOrState);
 ```
 
@@ -39,40 +37,38 @@ Contract expectations:
 - `given(...)` hydrates aggregate deterministically from prior events.
 - `when(...)` executes exactly one command attempt.
 - Event assertions compare emitted domain events from the `when` phase only.
-- `expectError(...)` asserts invariant/handler failures without swallowing unexpected errors.
+- Use `expectNoEvents()` for an empty result or `expectError(ErrorClass, message?)` for a failed command.
 - `expectState(...)` asserts post-command state snapshot.
 
 ### `testSaga`
 
 ```ts
-testSaga(saga)
-  .given(events)
-  .when(event)
-  .expectCommands(expected)
-  .invokeResponse(token, response)
-  .invokeError(token, error)
-  .expectFailure(reason);
+const flow = testSaga(saga).withState(initial);
+await flow.receiveEvent(event);
+flow.expectState(expected).expectIntents(intents);
+// For a queued request, simulate a response or use invokeError(errorToken, error).
+const result = await flow.invokeResponse(responseToken, response);
+if (!result.ok) expect(result.reason).toBe(expectedReason);
 ```
 
 Contract expectations:
+- This is a standalone fixture. Deliver each event explicitly and inspect the latest intents; the depot does not route them.
 - Tokens passed to `invokeResponse` / `invokeError` must be phase-valid (typed constraint).
 - Runtime dequeue for repeated token invocations is FIFO.
-- Runtime failures use explicit reasons (at minimum): `unknown_token`, `queue_empty`, `handler_failure`.
+- Invocation failures return `ok: false` with `unknown_token`, `queue_empty`, `token_not_defined` or `handler_not_registered`. An unmatched `receiveEvent` rejects.
 
 ### `testProjection`
 
 ```ts
-testProjection(projection)
-  .withState(initial)
-  .applyEvent(event)
-  .expectState(expectedOrMatcher)
-  .expectPatches(expectedRfc6902);
+const { state, patches } = testProjection(projection).withState(initial).applyEvent(event);
+expect(state).toEqual({ total: 50 });
+expect(patches).toEqual([{ op: 'replace', path: ['total'], value: 50 }]);
 ```
 
 Contract expectations:
-- Applies projection handler with the same semantics as projection runtime.
-- Returns/asserts exact RFC6902 patch operations and order.
-- Supports deterministic assertion of resulting projection state.
+- This handler-only fixture applies one matching primary or join handler and then `afterEach` on the same draft. It does not route by identity or subscriptions. Unmatched events leave state unchanged, skip the hook and return no patches.
+- Handlers and hooks must be synchronous, non-generator functions. A rejected callback does not commit draft changes.
+- Assert the returned state and ordered Immer patches directly. Paths are arrays of string or numeric segments, not JSON Pointer strings.
 
 ### `createTestDepot`
 
@@ -81,14 +77,14 @@ const depot = createTestDepot(options);
 
 await depot.dispatch(command);
 await depot.waitForIdle();
-const view = depot.query(projection, id);
+const view = await depot.projections.get(projection, id);
 ```
 
 Contract expectations:
 - In-memory command → event → projection flow is deterministic.
 - `waitForIdle()` drains scheduled work for predictable assertions.
-- Projection querying is available without external infrastructure.
-- v1 includes saga registration/routing hooks, but not full worker simulation.
+- The asynchronous lookup returns the projected state or `null` for a missing view.
+- Nonempty `sagas` registrations throw at construction. Use `testSaga` separately.
 
 ---
 
@@ -121,7 +117,7 @@ Fallback policy (allowed, explicit):
 | Bead | Required alignment to this contract |
 | --- | --- |
 | `redemeine-t8g.2` | Implements `testAggregate` fluent API + deterministic Given/When/Then behavior and error/event/state semantics. |
-| `redemeine-t8g.3` | Implements `testProjection` state + exact RFC6902 patch-order assertions. |
+| `redemeine-t8g.3` | Returns `testProjection` state and ordered Immer patches. |
 | `redemeine-t8g.4` | Implements phase-safe `testSaga` invoke typing + runtime reasoned failures/FIFO semantics. |
 | `redemeine-t8g.5` | Implements `createTestDepot` v1 dispatch/waitForIdle/query deterministic orchestration. |
 | `redemeine-t8g.8` | Ensures docs/recipes reflect typed-first defaults and raw-envelope fallback policy. |

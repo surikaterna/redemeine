@@ -2,6 +2,11 @@ import { describe, expect, it } from '@jest/globals';
 import type { ProjectionDefinition } from '@redemeine/projection';
 import { createTestDepot } from '../src/createTestDepot';
 
+it('rejects unsupported saga registrations instead of silently dropping them', () => {
+  expect(() => createTestDepot({ aggregates: [], sagas: [{ handlers: [] }] })).toThrow('createTestDepot does not route sagas. Use testSaga separately.');
+  expect(() => createTestDepot({ aggregates: [], sagas: [] })).not.toThrow();
+});
+
 type CounterState = {
   count: number;
 };

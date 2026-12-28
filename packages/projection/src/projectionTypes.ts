@@ -132,8 +132,7 @@ type AggregateHandlerEvent<TAggregate, K extends AggregateEventKeys<TAggregate>>
   HandlerEventTypeByKey<TAggregate, K>
 >;
 
-export type ProjectionCandidateSelector<TEvent = BaseProjectionEvent> =
-  (event: Readonly<TEvent>) => string | readonly string[] | null | undefined;
+export type ProjectionCandidateSelector<TEvent = BaseProjectionEvent> = (event: Readonly<TEvent>) => string | readonly string[] | null | undefined;
 
 export type ProjectionCandidateSelectors<TAggregate> = {
   [K in AggregateEventKeys<TAggregate>]?: ProjectionCandidateSelector<AggregateHandlerEvent<TAggregate, K>>;
@@ -179,23 +178,60 @@ export interface ProjectionCommitDefinition<TState = unknown> extends Omit<Proje
   deduplication: ProjectionDeduplicationStrategy;
 }
 
-type FluentProjectionBuilder<TState, TCommit extends boolean> =
-  TCommit extends true ? ProjectionCommitBuilder<TState> : ProjectionBuilder<TState>;
+type FluentProjectionBuilder<TState, TCommit extends boolean, TUnbound extends boolean = false, TInitial = TState> = TUnbound extends true
+  ? TCommit extends true
+    ? FactoryFreeCommitBuilder
+    : FactoryFreeBuilder
+  : TCommit extends true
+    ? ProjectionCommitBuilder<TState, TInitial>
+    : ProjectionBuilder<TState, false, TInitial>;
 
-export interface ProjectionBuilder<TState, TCommit extends boolean = false> {
+type MirrorTarget<TState, TAggregate, TUnbound extends boolean> = TUnbound extends true ? AggregateStateOf<TAggregate> : TState;
+
+// Compare each writable model variant with every overlapping view branch. Ignore
+// disjoint discriminants, but never let keyof a union hide a branch-only field.
+type AcceptsWrite<State, Variant> = State extends unknown
+  ? [State & Variant] extends [never]
+    ? never
+    : Variant extends Pick<State, keyof State & keyof Variant>
+      ? true
+      : false
+  : never;
+// A model variant with no matching view branch also represents an unsafe narrowing.
+type ModelWrites<State, Model> = Model extends unknown ? (AcceptsWrite<State, Model> extends never ? false : AcceptsWrite<State, Model>) : never;
+type MirrorBranches<State, Source> = Source extends unknown
+  ? [State] extends [AggregateStateOf<Source>]
+    ? ModelWrites<State, AggregateStateOf<Source>>
+    : false
+  : never;
+type CompatibleMirror<State, Source> = false extends MirrorBranches<State, Source> ? never : unknown;
+
+// A replacement factory must satisfy every possible source. Infer the intersection
+// across sources, keeping a single source's own model union intact.
+type MirrorInitial<Source> = (Source extends unknown ? (state: AggregateStateOf<Source>) => void : never) extends (state: infer State) => void ? State : never;
+
+declare const FACTORY_FREE: unique symbol;
+
+interface BuilderStage<TState, TCommit extends boolean, TUnbound extends boolean, TInitial = TState> {
+  // Generic methods alone are structurally compatible when both stages expose unknown.
+  readonly [FACTORY_FREE]?: TUnbound;
   onJoinInitialize<TSource extends { aggregateType: string }, TSeed>(
-    binding: JoinSeed<TSource, TSeed>, initialize: JoinSeedInitializer<TState, NoInfer<TSeed>>
-  ): FluentProjectionBuilder<TState, TCommit>;
-  initialState(fn: (id: string) => TState): FluentProjectionBuilder<TState, TCommit>;
-  identity(fn: (event: BaseProjectionEvent) => string | readonly string[]): FluentProjectionBuilder<TState, TCommit>;
+    binding: JoinSeed<TSource, TSeed>,
+    initialize: JoinSeedInitializer<TState, NoInfer<TSeed>>
+  ): FluentProjectionBuilder<TState, TCommit, TUnbound, TInitial>;
+  // Function property (not a bivariant method) so an alias cannot relax the factory requirement.
+  initialState: TUnbound extends true
+    ? <S>(fn: (id: string) => S) => FluentProjectionBuilder<S, TCommit>
+    : (fn: (id: string) => TState & TInitial) => FluentProjectionBuilder<TState, TCommit, false, TInitial>;
+  identity(fn: (event: BaseProjectionEvent) => string | readonly string[]): FluentProjectionBuilder<TState, TCommit, TUnbound, TInitial>;
   from<TAggregate extends ProjectionAggregateSource>(
     aggregate: TAggregate,
     handlers: InheritableHandlersForAggregate<TState, TAggregate>
-  ): FluentProjectionBuilder<TState, TCommit>;
+  ): FluentProjectionBuilder<TState, TCommit, TUnbound, TInitial>;
   join<TAggregate extends { aggregateType: string }>(
     aggregate: TAggregate,
     handlers: ProjectionHandlersForAggregate<TState, TAggregate>
-  ): FluentProjectionBuilder<TState, TCommit>;
+  ): FluentProjectionBuilder<TState, TCommit, TUnbound, TInitial>;
   /**
    * Opt in to membership sets for this projection. Requires the native source-commit
    * coordinator and a store that supports membership sets; an empty map still opts in.
@@ -224,17 +260,30 @@ export interface ProjectionBuilder<TState, TCommit extends boolean = false> {
   joinRight<TAggregate extends { aggregateType: string }>(
     aggregate: TAggregate,
     selectors: ProjectionCandidateSelectors<NoInfer<TAggregate>>
-  ): FluentProjectionBuilder<TState, TCommit>;
+  ): FluentProjectionBuilder<TState, TCommit, TUnbound, TInitial>;
   mirror<TAggregate extends MirrorableAggregateConstraint>(
-    aggregate: TAggregate,
-    handlers?: InheritableHandlersForAggregate<AggregateStateOf<TAggregate>, TAggregate>
-  ): FluentProjectionBuilder<AggregateStateOf<TAggregate>, TCommit>;
-  hooks(hooks: ProjectionHooks<TState>): FluentProjectionBuilder<TState, TCommit>;
-  deduplication(strategy: ProjectionDeduplicationStrategy): ProjectionCommitBuilder<TState>;
+    aggregate: TAggregate & (TUnbound extends true ? unknown : NoInfer<CompatibleMirror<TState, TAggregate>>),
+    handlers?: InheritableHandlersForAggregate<MirrorTarget<TState, TAggregate, TUnbound>, TAggregate>
+  ): FluentProjectionBuilder<MirrorTarget<TState, TAggregate, TUnbound>, TCommit, false, TUnbound extends true ? MirrorInitial<TAggregate> : TInitial>;
+  hooks(hooks: ProjectionHooks<TState>): FluentProjectionBuilder<TState, TCommit, TUnbound, TInitial>;
+  deduplication(strategy: ProjectionDeduplicationStrategy): FluentProjectionBuilder<TState, true, TUnbound, TInitial>;
+}
+
+/** Only the no-factory overload can infer a new state on its first binding. */
+export interface FactoryFreeBuilder extends BuilderStage<unknown, false, true> {
+  build(): ProjectionDefinition<unknown>;
+}
+
+export interface FactoryFreeCommitBuilder extends BuilderStage<unknown, true, true> {
+  build(): ProjectionCommitDefinition<unknown>;
+  buildCommitDefinition(): ProjectionCommitDefinition<unknown>;
+}
+
+export interface ProjectionBuilder<TState, TCommit extends boolean = false, TInitial = TState> extends BuilderStage<TState, TCommit, false, TInitial> {
   build(): TCommit extends true ? ProjectionCommitDefinition<TState> : ProjectionDefinition<TState>;
 }
 
-export interface ProjectionCommitBuilder<TState> extends ProjectionBuilder<TState, true> {
+export interface ProjectionCommitBuilder<TState, TInitial = TState> extends ProjectionBuilder<TState, true, TInitial> {
   /** Compatibility alias for build() after configuring deduplication. */
   buildCommitDefinition(): ProjectionCommitDefinition<TState>;
 }
