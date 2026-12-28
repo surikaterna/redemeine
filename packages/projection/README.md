@@ -177,7 +177,7 @@ const summary = base.initialState(() => ({ total: 0 }))
   .build();
 ```
 
-Let TypeScript infer `base` rather than annotating it as `ProjectionBuilder<unknown>`. Both `ProjectionBuilder<T>` and `ProjectionCommitBuilder<T>` describe **bound** state, including when `T` is `unknown`. Generic factory wrappers can still use those types:
+Let TypeScript infer `base` or use the exported `FactoryFreeBuilder` (`FactoryFreeCommitBuilder` after `.deduplication()`). Both `ProjectionBuilder<T>` and `ProjectionCommitBuilder<T>` describe **bound** state, including when `T` is `unknown`. Generic factory wrappers can still use those types:
 
 ```typescript
 function view<T>(factory: (id: string) => T): ProjectionBuilder<T> {
@@ -334,6 +334,8 @@ inherit.extend(fn)         // InheritExtended — delegates, then runs fn
 ### `.mirror(aggregate, handlers?)`
 
 Without a factory, the returned builder infers `AggregateStateOf<TAggregate>` and clones `aggregate.initialState` per document. With a factory, the builder keeps the view state, including extra fields used by hooks. Every view variant must satisfy every possible aggregate source and accept its writes to shared fields. For example, a view branch with `total: 0` cannot mirror a counter that can write any `number`.
+
+A single aggregate may have a union model, such as an empty or active order. A replacement factory can return either variant. If the **source itself** is a choice between aggregates, a replacement factory must work for all of them, even when supplied after `.mirror(source)`. Narrow the source first if you need different factories.
 
 ### `ProjectionDefinition<TState>`
 

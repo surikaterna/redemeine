@@ -48,6 +48,15 @@ wrapCounterCommit(() => ({ total: 0 }))
 
 const text = createAggregate('text', { title: '' }).build();
 function fromUnion(source: typeof counter | typeof text) {
+  const inferred = createProjection('late').mirror(source);
+  // @ts-expect-error A replacement factory must satisfy both possible sources.
+  inferred.initialState(() => ({ total: 0 }));
+  // @ts-expect-error Cannot erase the factory requirement by widening the handle.
+  const widened: ProjectionBuilder<{ total: number } | { title: string }> = inferred;
+  const committed = inferred.hooks({ afterEach() {} }).deduplication({ strategy: 'own_record' });
+  // @ts-expect-error Even after other configuration, a text-only factory omits total.
+  committed.initialState(() => ({ title: '' }));
+  committed.initialState(() => ({ total: 0, title: '' })).buildCommitDefinition();
   // @ts-expect-error The text source requires title.
   createProjection('missing-source-branch', () => ({ total: 0 })).mirror(source);
   createProjection('both', () => ({ total: 0, title: '', audit: '' }))
@@ -56,6 +65,26 @@ function fromUnion(source: typeof counter | typeof text) {
     .initialState('one')
     .audit.toUpperCase();
 }
+type Status = { status: 'empty' } | { status: 'active'; count: number };
+const statusFactory = (): Status => ({ status: 'empty' });
+const orders = createAggregate<Status, 'orders'>('orders', statusFactory()).build();
+// @ts-expect-error A model may leave the empty state.
+createProjection('only-empty', (): { status: 'empty' } => ({ status: 'empty' })).mirror(orders);
+createProjection('same', statusFactory).mirror(orders).build();
+createProjection('twice').mirror(orders).initialState(statusFactory).mirror(orders).build();
+createProjection('extra', (id): Status & { audit: string } => ({ ...statusFactory(), audit: id }))
+  .mirror(orders)
+  .build()
+  .initialState('x')
+  .audit.toUpperCase();
+const mixed = createAggregate<{ title: string } | { total: number }, 'mixed'>('mixed', { total: 0 }).build();
+const narrow = createProjection('narrow', (): { total: 0 } => ({ total: 0 })).hooks({
+  afterEach(state) {
+    const zero: 0 = state.total;
+  }
+});
+// @ts-expect-error A write to a branch-only field can invalidate the hook.
+narrow.mirror(mixed);
 type Locked = { locked: true; total: 0 } | { locked: false; total: number };
 const locked = createProjection('locked', (id): Locked => (id ? { locked: true, total: 0 } : { locked: false, total: 1 })).hooks({
   afterEach(state) {
