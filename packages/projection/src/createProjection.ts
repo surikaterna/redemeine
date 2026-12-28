@@ -255,11 +255,20 @@ function requireInheritedResult(result: unknown): void {
       // biome-ignore lint/suspicious/noThenProperty: Forward the captured continuation without re-reading the original.
       then: (resolve: () => void, reject: (reason: unknown) => void) => Reflect.apply(then, result, [resolve, reject])
     }).catch(() => undefined);
-  } else {
-    const tag = Object.prototype.toString.call(result);
-    if (tag !== '[object Generator]' && tag !== '[object AsyncGenerator]') return;
-  }
+  } else if (!isGeneratorResult(result)) return;
   throw new Error('Projection handler must be synchronous.');
+}
+
+// Tags are customizable. Inspect the generator protocol without starting or closing the iterator.
+function isGeneratorResult(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const iterator = value as Partial<Generator & AsyncGenerator>;
+  return (
+    typeof iterator.next === 'function' &&
+    typeof iterator.return === 'function' &&
+    typeof iterator.throw === 'function' &&
+    (typeof iterator[Symbol.iterator] === 'function' || typeof iterator[Symbol.asyncIterator] === 'function')
+  );
 }
 
 export function createProjection<TState>(name: string, initialState: (id: string) => TState): ProjectionBuilder<TState>;

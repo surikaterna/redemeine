@@ -38,7 +38,33 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-test.each(invalid)('inherit.extend stops before the extension on an inherited %s', async (_, applyToDraft) => {
+const inherited = [
+  ...invalid,
+  [
+    'tagged generator',
+    () =>
+      Object.defineProperty(
+        (function* () {
+          yield 1;
+        })(),
+        Symbol.toStringTag,
+        { value: 'Changes' }
+      )
+  ],
+  [
+    'tagged async generator',
+    () =>
+      Object.defineProperty(
+        (async function* () {
+          yield 1;
+        })(),
+        Symbol.toStringTag,
+        { value: 'Changes' }
+      )
+  ]
+] as const;
+
+test.each(inherited)('inherit.extend stops before the extension on an inherited %s', async (_, applyToDraft) => {
   const source = { aggregateType: 'Order', initialState: { count: 0 }, pure: { eventProjectors: { changed() {} } }, applyToDraft };
   const after = jest.fn<() => void>();
   const definition = createProjection('counts')

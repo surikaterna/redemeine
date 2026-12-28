@@ -21,7 +21,7 @@ function pack(name) {
 
 try {
   const tarballs = Object.fromEntries(names.map(pack));
-  const dependencies = { ...tarballs, zod: '4.4.3', typescript: '5.9.3', '@types/node': '24.13.2' };
+  const dependencies = { ...tarballs, zod: '4.4.3', typescript: '5.9.3', '@types/node': '24.13.2', esbuild: '0.27.7' };
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies, overrides: tarballs }));
   execFileSync('npm', ['install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund'], options);
   const tree = execFileSync('npm', ['ls', '--all', '--json'], { cwd, env, encoding: 'utf8' });
@@ -37,6 +37,8 @@ try {
   execFileSync(compiler, [...flags, '--noEmit', 'mirror.d.mts'], options);
   execFileSync(process.execPath, ['consumer.mjs'], options);
   execFileSync(process.execPath, ['mirror.mjs'], options);
+  copyFileSync(new URL('./packed-browser.mjs', import.meta.url), join(cwd, 'browser.mjs'));
+  execFileSync(process.execPath, ['--unhandled-rejections=strict', 'browser.mjs'], options);
 } finally {
   rmSync(cwd, { force: true, recursive: true });
 }
