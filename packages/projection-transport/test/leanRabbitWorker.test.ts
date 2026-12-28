@@ -58,7 +58,7 @@ describe('lean Rabbit admission', () => {
     ['mixed aggregate', { ...wire(), events: [wire().events[0], { ...wire().events[0], aggregateId: '43', version: 1 }] }, wire().id],
     ['invalid identity', { ...wire(), events: [{ ...wire().events[0], aggregateId: '\uD800' }] }, wire().id]
   ])('permanently rejects invalid %s before invoking the engine', async (_label, payload, messageId) => {
-    const { worker, channel, process } = workerFixture();
+    const { worker, channel, process, observeSettlement } = workerFixture();
     const message = {
       ...delivery(),
       content: Buffer.isBuffer(payload) ? payload : Buffer.from(JSON.stringify(payload)),
@@ -71,10 +71,27 @@ describe('lean Rabbit admission', () => {
     channel.deliver(message);
     await tick();
     expect(channel.nack.mock.calls).toEqual([[message, false, false]]);
+    const category = _label === 'byte limit' ? 'oversize' : _label.includes('partition') ? 'wrong_partition' : 'malformed';
+    expect(observeSettlement).toHaveBeenCalledWith(expect.objectContaining({ kind: 'permanent', category }));
     expect(channel.ack).not.toHaveBeenCalled();
     expect(process).not.toHaveBeenCalled();
     expect(worker.paused).toBeUndefined();
     await worker.stop();
+  });
+
+  it('never reports a permanent ingress rejection when NACK throws', async () => {
+    const { worker, channel, process, observeSettlement } = workerFixture();
+    channel.nack.mockImplementationOnce(() => {
+      throw new Error('secret broker failure');
+    });
+    await worker.resume(confirmed);
+    await worker.start(channel);
+    channel.deliver({ ...delivery(), content: Buffer.from('secret malformed body') });
+    await worker.stop();
+    expect(channel.nack).toHaveBeenCalledTimes(1);
+    expect(process).not.toHaveBeenCalled();
+    expect(worker.paused?.kind).toBe('settlement_uncertain');
+    expect(observeSettlement.mock.calls).toEqual([[{ kind: 'settlement_uncertain', deliveryTag: 1, reason: 'Rabbit settlement is uncertain.' }]]);
   });
 
   it('retries the entire partial turn without overtaking; ACKs only after the remaining definition completes', async () => {

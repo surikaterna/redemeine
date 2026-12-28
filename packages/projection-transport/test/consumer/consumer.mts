@@ -27,3 +27,10 @@ export function checkTypes() {
   void runGreenfieldProjectionRunner('views');
   return exit;
 }
+
+export function checkPauseHandoff(worker: LeanProjectionRabbitWorker) {
+  const confirm = async () => true;
+  void worker.resume(confirm, 'retry_exhausted');
+  // @ts-expect-error Combined retry handoff cannot omit its FIFO identity.
+  void worker.resume(confirm, { kind: 'retry_exhausted', recoveryRequired: true });
+}

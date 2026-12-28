@@ -32,10 +32,18 @@ export interface LeanProjectionRabbitChannel extends RabbitChannelCore {
 
 export type LeanProjectionRabbitCleanPauseKind = 'recovery' | 'terminal' | 'retry_exhausted' | 'settlement_uncertain';
 
+export type RetryHead = Readonly<Pick<ProjectionSourceCommit, 'streamId' | 'commitSequence' | 'commitId'>>;
+
+export type CleanPause =
+  | LeanProjectionRabbitCleanPauseKind
+  | { readonly kind: 'retry_exhausted' | 'recovery'; readonly recoveryRequired: true; readonly retryHead: RetryHead }
+  | { readonly kind: 'terminal' | 'settlement_uncertain'; readonly recoveryRequired: true; readonly retryHead?: RetryHead };
+
 export interface LeanProjectionRabbitPause {
   readonly kind: 'ownership_unconfirmed' | 'unresolved' | LeanProjectionRabbitCleanPauseKind;
   readonly reason: string;
   readonly recoveryRequired?: true;
+  readonly retryHead?: RetryHead;
 }
 
 export interface LeanRabbitDeliveryTiming {

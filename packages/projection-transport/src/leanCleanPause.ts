@@ -1,0 +1,42 @@
+import { isCanonicalProjectionUuid } from '@redemeine/projection-runtime-core';
+import type { CleanPause, LeanProjectionRabbitCleanPauseKind, RetryHead } from './leanRabbitContracts';
+
+export function isCleanGreenfieldPause(kind: unknown): kind is LeanProjectionRabbitCleanPauseKind {
+  return kind === 'recovery' || kind === 'terminal' || kind === 'retry_exhausted' || kind === 'settlement_uncertain';
+}
+
+function invalid(): never {
+  throw new Error('Invalid greenfield owner pause.');
+}
+
+// Take only own data fields. In particular, never retain an accessor or a caller-owned retry identity across confirmation.
+function fields(value: unknown, allowed: readonly string[]): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
+  if (allowed.some((key) => key in value && !Object.hasOwn(value, key))) invalid();
+  const result: Record<string, unknown> = Object.create(null);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string' || !allowed.includes(key)) invalid();
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !('value' in descriptor)) invalid();
+    result[key] = descriptor.value;
+  }
+  return result;
+}
+
+function snapshotHead(value: unknown): RetryHead {
+  const { streamId, commitId, commitSequence } = fields(value, ['streamId', 'commitId', 'commitSequence']);
+  if (!isCanonicalProjectionUuid(streamId) || !isCanonicalProjectionUuid(commitId)) invalid();
+  if (typeof commitSequence !== 'number' || !Number.isSafeInteger(commitSequence) || commitSequence < 0 || Object.is(commitSequence, -0)) invalid();
+  return Object.freeze({ streamId, commitSequence, commitId });
+}
+
+export function snapshotCleanPause(value: unknown): CleanPause {
+  if (isCleanGreenfieldPause(value)) return value;
+  const state = fields(value, ['kind', 'reason', 'recoveryRequired', 'retryHead']);
+  const { kind, recoveryRequired } = state;
+  if (!isCleanGreenfieldPause(kind) || recoveryRequired !== true) invalid();
+  if ('reason' in state && typeof state.reason !== 'string') invalid();
+  if ('retryHead' in state) return Object.freeze({ kind, recoveryRequired, retryHead: snapshotHead(state.retryHead) });
+  if (kind !== 'terminal' && kind !== 'settlement_uncertain') invalid();
+  return Object.freeze({ kind, recoveryRequired });
+}
