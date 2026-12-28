@@ -1,4 +1,5 @@
 import type { ProjectionCompleteCommitRangeRequest } from '@redemeine/projection-runtime-core';
+import { snapshotCleanPause } from './leanCleanPause';
 import { type DirectOptions, DirectWindow, dominantPause, openDirect } from './leanDirectWindow';
 import { dispatch } from './leanDispatch';
 import { decodeTurn, defaultRecoveryReadTimeoutMs, ingressLimits, RawIngress, type RawTurn, validateOptions } from './leanIngress';
@@ -49,7 +50,8 @@ export class LeanProjectionRabbitWorker {
   }
 
   /** The host must preserve operator pauses and prove old mutations cannot still publish, including after process loss. */
-  async resume(confirm: (pause: LeanProjectionRabbitPause) => Promise<boolean>, inheritedPause?: CleanPause): Promise<void> {
+  async resume(confirm: (pause: LeanProjectionRabbitPause) => Promise<boolean>, inherited?: CleanPause): Promise<void> {
+    const inheritedPause = inherited === undefined ? undefined : snapshotCleanPause(inherited);
     await this.runControl(async () => {
       if (this.session) throw new Error('Stop and close the old Rabbit channel before resuming.');
       const pause = this.pause;
@@ -62,7 +64,7 @@ export class LeanProjectionRabbitWorker {
         const state = typeof inheritedPause === 'string' ? { kind: inheritedPause } : inheritedPause;
         this.setPause({ ...state, reason: 'Prior owner handed off offline; explicitly resolve this pause before live admission.' });
       } else if (pause.recoveryRequired) {
-        this.awaitRecovery();
+        this.setPause(this.recoveryPause());
       } else this.pause = undefined;
     });
   }
@@ -128,7 +130,7 @@ export class LeanProjectionRabbitWorker {
       await closeRabbit?.();
       if (this.pause !== armed) this.requireUnpaused();
       if (this.stopping) throw new Error('Recovery read cancelled by owner stop.');
-      this.awaitRecovery();
+      this.setPause(this.recoveryPause());
       const { recoveryReader, recoveryReadTimeoutMs = defaultRecoveryReadTimeoutMs } = this.options;
       const fetch = new AbortController();
       this.recoveryFetch = fetch;
@@ -153,11 +155,7 @@ export class LeanProjectionRabbitWorker {
 
   private recoveryPause(): LeanProjectionRabbitPause {
     const retryHead = this.pause?.retryHead;
-    return { kind: 'recovery', reason: 'Requested recovery interval has not completed.', ...(retryHead && { retryHead }) };
-  }
-
-  private awaitRecovery() {
-    this.setPause(this.recoveryPause());
+    return { kind: 'recovery', reason: 'Requested recovery interval has not completed.', ...(retryHead && { recoveryRequired: true, retryHead }) };
   }
 
   private failRecovery(outcome: Exclude<LeanProjectionDispatchOutcome, { status: 'completed' }>): never {

@@ -2,22 +2,19 @@ import { constants } from 'node:fs';
 import { open, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isCanonicalProjectionUuid } from '@redemeine/projection-runtime-core';
-import type { CleanPause, LeanProjectionRabbitCleanPauseKind, LeanProjectionRabbitPause } from './leanRabbitContracts';
+import { isCleanGreenfieldPause, snapshotCleanPause } from './leanCleanPause';
+import type { CleanPause, LeanProjectionRabbitPause } from './leanRabbitContracts';
 
 const filename = 'projection-owner.active';
 const pauseFilename = 'projection-owner.paused';
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-
-export function isCleanGreenfieldPause(kind: unknown): kind is LeanProjectionRabbitCleanPauseKind {
-  return kind === 'recovery' || kind === 'terminal' || kind === 'retry_exhausted' || kind === 'settlement_uncertain';
-}
 
 export function cleanPause(pause: LeanProjectionRabbitPause | undefined): CleanPause | undefined {
   if (!pause) return undefined;
   const { kind, recoveryRequired, retryHead } = pause;
   if (!isCleanGreenfieldPause(kind)) throw new Error('Uncertain owner cannot hand off.');
   if (!retryHead && !recoveryRequired) return kind;
-  return { kind, recoveryRequired: true, ...(retryHead && { retryHead }) };
+  return snapshotCleanPause({ kind, recoveryRequired: true, ...(retryHead && { retryHead }) });
 }
 
 function parsePause(value: string): CleanPause {

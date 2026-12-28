@@ -3,8 +3,9 @@ import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-st
 import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitRegistration } from '@redemeine/projection-worker-core';
 import { connect } from 'amqplib';
 import { type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, MongoClient } from 'mongodb';
-import { acquireGreenfieldOwner, cleanPause, isCleanGreenfieldPause } from './greenfieldOwnerFile';
+import { acquireGreenfieldOwner, cleanPause } from './greenfieldOwnerFile';
 import { LeanAmqpSession } from './leanAmqpSession';
+import { isCleanGreenfieldPause } from './leanCleanPause';
 import { type DirectOptions, openDirect } from './leanDirectWindow';
 import { ingressLimits } from './leanIngress';
 import type { LeanProjectionRabbitWorkerOptions } from './leanRabbitContracts';

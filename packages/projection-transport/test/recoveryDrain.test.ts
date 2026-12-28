@@ -216,3 +216,54 @@ it.each([UNRESOLVED, RETRYABLE, terminal])('standalone drain seals recovery befo
   await worker.start(new Channel());
   await worker.stop();
 });
+
+it('captures a standalone retry handoff before yielding, without trusting the original object or its aliases', async () => {
+  const source = { kind: 'retry_exhausted', recoveryRequired: true, retryHead: { ...head } } as const;
+  const readCompleteRange = jest.fn(async (request: ProjectionCompleteCommitRangeRequest) => range(request));
+  const { worker, process, channel } = workerFixture({ recoveryReader: { capability, readCompleteRange } });
+  const confirmation = Promise.withResolvers<boolean>();
+  const pending = worker.resume(() => confirmation.promise, source);
+  Object.assign(source, { kind: 'terminal' });
+  Object.assign(source.retryHead, { commitSequence: 2, commitId: normalized(2).commitId });
+  confirmation.resolve(true);
+  await pending;
+  expect(worker.paused).toMatchObject({ kind: 'retry_exhausted', recoveryRequired: true, retryHead: head });
+  expect(worker.paused?.retryHead).not.toBe(source.retryHead);
+  expect(Object.isFrozen(worker.paused?.retryHead)).toBe(true);
+  await worker.resume(confirmed);
+  Object.assign(source.retryHead, { streamId: OTHER_SOURCE });
+  await expect(worker.recover({ ...interval, afterSequence: 1 })).rejects.toThrow('exact retry head');
+  expect(process).not.toHaveBeenCalled();
+  await expect(worker.resume(confirmed)).rejects.toThrow('No completed');
+  await expect(worker.start(channel)).rejects.toThrow('recovery');
+  await worker.recover(interval);
+  await worker.resume(confirmed);
+  await worker.start(channel);
+  await worker.stop();
+});
+
+const combined = { kind: 'retry_exhausted', recoveryRequired: true };
+it.each([
+  null,
+  false,
+  '',
+  'unresolved',
+  combined,
+  { ...combined, kind: 'recovery' },
+  { ...combined, retryHead: undefined },
+  { ...combined, retryHead: head, recoveryRequired: false },
+  { ...combined, retryHead: head, kind: 'unresolved' },
+  { ...combined, retryHead: head, unexpected: true },
+  { ...combined, retryHead: { ...head, streamId: 'invalid' } },
+  { ...combined, retryHead: { ...head, commitId: 'invalid' } },
+  ...[-1, 0.5, '1', 2 ** 53].map((commitSequence) => ({ ...combined, retryHead: { ...head, commitSequence } })),
+  Object.defineProperty({ ...combined }, 'retryHead', { get: () => head }),
+  Object.assign(Object.create({ retryHead: head }), { kind: 'terminal', recoveryRequired: true })
+])('fails closed before confirmation on invalid standalone handoff %#', async (bad) => {
+  const { worker, channel } = workerFixture();
+  const confirm = jest.fn(confirmed);
+  await expect(worker.resume(confirm, bad as never)).rejects.toThrow('Invalid greenfield owner pause');
+  expect(confirm).not.toHaveBeenCalled();
+  expect(worker.paused?.kind).toBe('ownership_unconfirmed');
+  await expect(worker.start(channel)).rejects.toThrow('ownership_unconfirmed');
+});

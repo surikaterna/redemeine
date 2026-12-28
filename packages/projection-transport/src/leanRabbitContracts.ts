@@ -36,11 +36,8 @@ export type RetryHead = Readonly<Pick<ProjectionSourceCommit, 'streamId' | 'comm
 
 export type CleanPause =
   | LeanProjectionRabbitCleanPauseKind
-  | {
-      readonly kind: LeanProjectionRabbitCleanPauseKind;
-      readonly recoveryRequired: true;
-      readonly retryHead?: RetryHead;
-    };
+  | { readonly kind: 'retry_exhausted' | 'recovery'; readonly recoveryRequired: true; readonly retryHead: RetryHead }
+  | { readonly kind: 'terminal' | 'settlement_uncertain'; readonly recoveryRequired: true; readonly retryHead?: RetryHead };
 
 export interface LeanProjectionRabbitPause {
   readonly kind: 'ownership_unconfirmed' | 'unresolved' | LeanProjectionRabbitCleanPauseKind;
