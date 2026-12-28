@@ -55,7 +55,6 @@ const inherited = Object.create(
 ) as Handlers;
 inherited[bare] = handler(bare);
 const nullPrototype = Object.assign(Object.create(null), handlers([withoutPrefix])) as Handlers;
-const nonCallable = { ...handlers([bare]), [wire]: true } as unknown as Handlers;
 
 const edgeCases = [
   { title: 'all aliases', type: wire, table: handlers([...precedence].reverse()), winner: wire },
@@ -73,7 +72,6 @@ const edgeCases = [
   { title: 'null prototype', type: wire, table: nullPrototype, winner: withoutPrefix },
   { title: 'inherited getter', type: wire, table: inherited, winner: bare },
   { title: 'inherited callable', type: wire, table: Object.assign(Object.create(handlers([wire])), handlers([bare])), winner: bare },
-  { title: 'non-callable exact key', type: wire, table: nonCallable, winner: bare },
   ...['toString', 'constructor', '__proto__'].flatMap((key) => [
     { title: `inherited ${key}`, type: `Order.${key}.event`, table: {}, winner: '-' },
     { title: `own ${key}`, type: `Order.${key}.event`, table: handlers([key]), winner: key }
@@ -100,24 +98,29 @@ test.each([...qualifiedCases, ...edgeCases])('$title through fixture and coordin
   await assertDispatch('coordinator', type, table, winner);
 });
 
+test.each([true, undefined])('fixture skips a non-callable exact key (%p), registered projections reject it', async (value) => {
+  let reads = 0;
+  const table = Object.defineProperty(handlers([bare]), wire, {
+    get() {
+      reads++;
+      return value;
+    }
+  });
+  await assertDispatch('fixture', wire, table, bare);
+  expect(reads).toBe(1);
+  const projection = { ...definition, fromStream: { aggregate: order, handlers: table } };
+  await expect(applyTurns(projection, 'one')).rejects.toThrow(/Order\.changed\.event must be a non-generator function/);
+  expect(reads).toBe(2);
+  expect(() => createTestDepot({ aggregates: [], projections: [projection] })).toThrow(/Order\.changed\.event must be a non-generator function/);
+  expect(reads).toBe(3);
+});
+
 test.each(['fixture', 'coordinator'] as const)('%s reads each candidate once and invokes the validated alias', async (consumer) => {
   const reads: string[] = [];
   let winningReads = 0;
   const table: Handlers = Object.defineProperties(
     {},
     {
-      [wire]: {
-        get() {
-          reads.push(wire);
-          return undefined;
-        }
-      },
-      [bare]: {
-        get() {
-          reads.push(bare);
-          return true;
-        }
-      },
       [withoutSuffix]: {
         get() {
           expect(this).toBe(table);
@@ -139,7 +142,7 @@ test.each(['fixture', 'coordinator'] as const)('%s reads each candidate once and
   );
   await assertDispatch(consumer, wire, table, 'first callable 1');
   // Registration snapshots every own callback once; the fixture resolves lazily.
-  expect(reads).toEqual(consumer === 'fixture' ? [wire, bare, withoutSuffix] : precedence);
+  expect(reads).toEqual(consumer === 'fixture' ? [withoutSuffix] : [withoutSuffix, withoutPrefix]);
 });
 
 test.each(['fixture', 'coordinator'] as const)('%s keeps the callable from an own getter that removes itself', async (consumer) => {
@@ -174,10 +177,11 @@ test.each([
     let reads = 0;
     const table: Handlers = Object.defineProperty({}, alias, {
       get() {
-        return ++reads === 1 ? undefined : handler('duplicate read');
+        if (++reads !== 1) return handler('duplicate read');
+        return consumer === 'fixture' ? undefined : handler('captured');
       }
     });
-    await assertDispatch(consumer, type, table, '-', 'event');
+    await assertDispatch(consumer, type, table, consumer === 'fixture' ? '-' : 'captured', 'event');
     expect(reads).toBe(1);
   }
 });

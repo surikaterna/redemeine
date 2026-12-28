@@ -10,17 +10,43 @@ type Stream = { streamId: string; sequence: number; version: number };
 const generation = 'test';
 
 function registration<T>(projection: ProjectionDefinition<T>) {
-  if (projection.subscriptions?.length) {
-    throw new Error(`createTestDepot: projection "${projection.name}" cannot preconfigure subscriptions; subscribe from a handler.`);
+  // Read registration fields explicitly: object spread alone drops non-enumerable callbacks.
+  const {
+    name,
+    subscriptions,
+    joinInitializers,
+    hooks,
+    fromStream,
+    joinStreams,
+    identity,
+    initialState,
+    deduplication = { strategy: 'in_document' as const },
+    ...rest
+  } = projection;
+  if (subscriptions?.length) {
+    throw new Error(`createTestDepot: projection "${name}" cannot preconfigure subscriptions; subscribe from a handler.`);
   }
-  if (projection.joinInitializers?.length) {
-    throw new Error(`createTestDepot: projection "${projection.name}" requires join seed readers, which the depot does not provide.`);
+  if (joinInitializers?.length) {
+    throw new Error(`createTestDepot: projection "${name}" requires join seed readers, which the depot does not provide.`);
   }
-  const { deduplication = { strategy: 'in_document' as const } } = projection;
   if (deduplication?.strategy !== 'in_document' && deduplication?.strategy !== 'own_record') {
-    throw new Error(`createTestDepot: projection "${projection.name}" requires in_document or own_record deduplication.`);
+    throw new Error(`createTestDepot: projection "${name}" requires in_document or own_record deduplication.`);
   }
-  return { generation, definition: { ...projection, deduplication } };
+  return {
+    generation,
+    definition: {
+      ...rest,
+      name,
+      subscriptions,
+      fromStream,
+      identity,
+      initialState,
+      deduplication,
+      ...(hooks !== undefined && { hooks }),
+      ...(joinInitializers !== undefined && { joinInitializers }),
+      ...(joinStreams !== undefined && { joinStreams })
+    }
+  };
 }
 
 function sourceCommit(stream: Stream, aggregateType: string, aggregateId: string, events: Events) {

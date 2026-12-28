@@ -5,7 +5,9 @@ export function isProjectionCallback(value: unknown): boolean {
   if (typeof value !== 'function' || types.isGeneratorFunction(value)) return false;
   // Bound generators retain their tag but not V8's generator-function flag.
   const tag = Object.prototype.toString.call(value);
-  return tag !== '[object GeneratorFunction]' && tag !== '[object AsyncGeneratorFunction]' && !/^class[\s{/]/.test(Function.prototype.toString.call(value));
+  if (tag === '[object GeneratorFunction]' || tag === '[object AsyncGeneratorFunction]') return false;
+  // A method named `class` can have whitespace or comments before `(`, but unlike a class it has no prototype.
+  return !Object.hasOwn(value, 'prototype') || !/^class[\s{/]/.test(Function.prototype.toString.call(value));
 }
 
 function requireCallback(value: unknown, key: string): void {
