@@ -83,6 +83,10 @@ it('retains clean pause across handoff and never trusts it over an active epoch'
 
 it.each([
   'unresolved',
+  'v3:unresolved:11111111-1111-4111-8111-111111111111:0:22222222-2222-4222-8222-222222222222:redelivery',
+  'v3:recovery:11111111-1111-4111-8111-111111111111:0:22222222-2222-4222-8222-222222222222:redelivery',
+  'v3:redelivery:11111111-1111-4111-8111-111111111111:00:22222222-2222-4222-8222-222222222222:redelivery',
+  'v3:redelivery::::redelivery',
   'v1:unresolved::::recovery',
   'v1:retry_exhausted::::recovery',
   'v1:recovery:bad:1:bad:recovery',

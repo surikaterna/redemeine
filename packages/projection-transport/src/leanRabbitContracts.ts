@@ -42,6 +42,7 @@ export type RetryInterval = Readonly<{ firstSequence: number; throughSequence: n
 
 export type CleanPause =
   | LeanProjectionRabbitCleanPauseKind
+  | { readonly kind: 'redelivery'; readonly retryHead: RetryHead; readonly paused?: Exclude<LeanProjectionRabbitCleanPauseKind, 'recovery'> }
   | { readonly kind: 'recovery'; readonly recoveryRequired: true; readonly retryHead: RetryHead; readonly retryInterval?: RetryInterval }
   | { readonly kind: 'retry_exhausted'; readonly recoveryRequired: true; readonly retryHead: RetryHead }
   | { readonly kind: 'terminal' | 'settlement_uncertain'; readonly recoveryRequired: true; readonly retryHead?: RetryHead };

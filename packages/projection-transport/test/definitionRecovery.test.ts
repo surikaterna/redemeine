@@ -233,33 +233,118 @@ test.each(cases)('nested $failed $outcome.status first: $abortFirst, handoff: $h
   }
 });
 
-test('without an armed recovery the broker redelivers the unsettled pair after proof', async () => {
+async function proveUnarmed(directory: string, width: 1 | 2, reverse: boolean, failed: string) {
+  const { open, readCompleteRange } = fixture(directory, names, { definitionWidth: width });
+  const failure = width === 1 ? serialWrites(0) : pairedWrites(failed, RETRYABLE);
+  const owner = await open();
+  const channel = broker();
+  await owner.start();
+  channel.deliver(delivery(0));
+  await tick();
+  const stop = owner.stop();
+  if ('gate' in failure) failure.gate.resolve();
+  else await failure.release(reverse);
+  await stop;
+  expect(channel.ack).not.toHaveBeenCalled();
+  expect(channel.nack).not.toHaveBeenCalled();
+  expect(owner.paused).toMatchObject({ kind: 'unresolved', retryHead: { commitSequence: 0, commitId: normalized(0).commitId } });
+  if (width === 2) await expect(owner.resolvePendingCommit()).rejects.toThrow('not established');
+  await owner.resolvePendingCommit();
+  expect(owner.paused).toBeUndefined();
+  expect(failure.writes).toHaveBeenCalledTimes(width);
+  expect(readCompleteRange).not.toHaveBeenCalled();
+  const views = () => names.map((projectionName) => failure.rows.readView({ projectionName, projectionGeneration: 'v1' }, '42'));
+  return { owner, open, readCompleteRange, writes: failure.writes, views };
+}
+
+const unarmed = [
+  { width: 1, reverse: false, failed: 'right' },
+  ...names.flatMap((failed) => [false, true].map((reverse) => ({ width: 2 as const, reverse, failed })))
+] as const;
+const routes = unarmed.flatMap((scenario) =>
+  [false, true].flatMap((handoff) => ['exact', 'broker', 'refuse'].map((route) => ({ ...scenario, handoff, route })))
+);
+
+test.each(routes)('unarmed $width $failed reverse:$reverse handoff:$handoff $route', async ({ width, reverse, failed, handoff, route }) => {
   const directory = await mkdtemp(join(tmpdir(), 'definition-redelivery-'));
   try {
-    const { open, readCompleteRange } = fixture(directory);
-    const { release, writes, rows } = pairedWrites('left', RETRYABLE);
-    const owner = await open();
-    const channel = broker();
-    await owner.start();
-    channel.deliver(delivery(0));
-    await tick();
-    const stop = owner.stop();
-    await release(true);
-    await stop;
-    expect(channel.ack).not.toHaveBeenCalled();
-    expect(channel.nack).not.toHaveBeenCalled();
-    await expect(owner.resolvePendingCommit()).rejects.toThrow('not established');
-    await owner.resolvePendingCommit();
-    expect(owner.paused).toBeUndefined();
+    const { owner, open, readCompleteRange, writes, views } = await proveUnarmed(directory, width, reverse, failed);
+    if (handoff) await owner.shutdown();
+    const successor = handoff ? await open() : owner;
+    expect(successor.paused).toBeUndefined();
+    if (route === 'refuse') {
+      await expect(successor.recover(later)).rejects.toThrow('exact retry head');
+      readCompleteRange.mockResolvedValueOnce(range(exact, true));
+      await expect(successor.recover(exact)).rejects.toThrow('exact retry head');
+      expect(writes).toHaveBeenCalledTimes(width);
+      expect(views()).toEqual(failed === 'left' ? [null, { count: 1 }] : [{ count: 1 }, null]);
+    }
+    if (route !== 'broker') {
+      await successor.recover(exact);
+      expect(views()).toEqual([{ count: 1 }, { count: 1 }]);
+      await successor.recover(later);
+      await successor.resumeRecovered();
+    }
     const next = broker();
-    await owner.start();
-    next.deliver(delivery(0));
+    await successor.start();
+    const retry = delivery(0);
+    next.deliver({ ...retry, fields: { ...retry.fields, redelivered: true } });
     await tick();
     expect(next.ack).toHaveBeenCalledTimes(1);
+    if (route === 'broker') {
+      expect(readCompleteRange).not.toHaveBeenCalled();
+      expect(views()).toEqual([{ count: 1 }, { count: 1 }]);
+      next.deliver(delivery(1, 2));
+      await tick();
+      expect(next.ack).toHaveBeenCalledTimes(2);
+      expect(views()).toEqual([{ count: 2 }, { count: 2 }]);
+      await successor.stop();
+      await successor.recover(later);
+      await successor.resumeRecovered();
+    }
+    expect(views()).toEqual([{ count: 2 }, { count: 2 }]);
+    expect(writes).toHaveBeenCalledTimes(width + 3);
+    await successor.shutdown();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([RETRYABLE, UNRESOLVED])('empty sessions, wrong live head and repeated $status preserve the head through handoff', async (failure) => {
+  const directory = await mkdtemp(join(tmpdir(), 'repeated-redelivery-'));
+  try {
+    const { owner, open, writes, views } = await proveUnarmed(directory, 2, true, 'left');
+    broker();
+    await owner.start();
+    await owner.stop();
+    const wrong = broker();
+    await owner.start();
+    wrong.deliver(delivery(1));
+    await tick();
+    await owner.stop();
+    expect(wrong.ack).not.toHaveBeenCalled();
+    expect(wrong.nack).not.toHaveBeenCalled();
+    expect(writes).toHaveBeenCalledTimes(2);
+    await owner.resumeDelivery();
+    const next = broker();
+    await owner.start();
+    writes.mockResolvedValueOnce(failure);
+    next.deliver(delivery(0));
+    await tick();
+    await owner.stop();
+    expect(next.ack).not.toHaveBeenCalled();
+    if (failure.status === 'unresolved') await owner.resolvePendingCommit();
     await owner.shutdown();
-    expect(readCompleteRange).not.toHaveBeenCalled();
+    const successor = await open();
+    if (failure.status === 'retryable') {
+      expect(successor.paused?.kind).toBe('retry_exhausted');
+      await successor.resumeDelivery();
+    }
+    await expect(successor.recover(later)).rejects.toThrow('exact retry head');
     expect(writes).toHaveBeenCalledTimes(3);
-    for (const projectionName of names) expect(rows.readView({ projectionName, projectionGeneration: 'v1' }, '42')).toEqual({ count: 1 });
+    await successor.recover(both);
+    expect(views()).toEqual([{ count: 2 }, { count: 2 }]);
+    await successor.shutdown();
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

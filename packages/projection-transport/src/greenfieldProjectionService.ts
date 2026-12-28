@@ -166,7 +166,7 @@ class Service implements GreenfieldProjectionService {
       } finally {
         await this.#client.close();
       }
-      await this.#release(cleanPause(this.paused));
+      await this.#release(cleanPause(this.paused, this.#worker.pendingRedelivery));
     }));
   }
 

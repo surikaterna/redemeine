@@ -2,7 +2,7 @@ import type { ProjectionCompleteCommitRangeRequest } from '@redemeine/projection
 import { snapshotCleanPause } from './leanCleanPause';
 import { type DirectOptions, DirectWindow, dominantPause, openDirect } from './leanDirectWindow';
 import { dispatch } from './leanDispatch';
-import { decodeTurn, defaultRecoveryReadTimeoutMs, ingressLimits, RawIngress, type RawTurn, validateOptions } from './leanIngress';
+import { decodeTurn, defaultRecoveryReadTimeoutMs, ingressLimits, type RawTurn, validateOptions } from './leanIngress';
 import type {
   LeanProjectionDispatchOutcome,
   LeanProjectionRabbitChannel,
@@ -12,20 +12,10 @@ import type {
   LeanProjectionRabbitWorkerOptions
 } from './leanRabbitContracts';
 import { readLeanRecoveryInterval } from './leanRabbitRecovery';
-import { recoveryPause, requireRecoveryIdentities, retryIdentity } from './leanRecoveryObligations';
+import { openSession, type Session } from './leanRabbitSession';
+import { matchesHead, recoveryPause, requireRecoveryIdentities, retryIdentity } from './leanRecoveryObligations';
 import { notify, settlementObserver } from './leanSettlement';
 import type { RabbitDelivery, RabbitRejectionCategory } from './rabbitContracts';
-
-interface Session {
-  window?: DirectWindow;
-  readonly ingress: RawIngress;
-  readonly channel: LeanProjectionRabbitChannel;
-  readonly onClose: () => void;
-  readonly seen: WeakSet<RabbitDelivery>;
-  accepting: boolean;
-  closed: boolean;
-  closing: boolean;
-}
 
 /** One local owner for a queue and its engine namespaces. No automatic reconnect. */
 export class LeanProjectionRabbitWorker {
@@ -36,6 +26,7 @@ export class LeanProjectionRabbitWorker {
   private stopping: Promise<void> | undefined;
   private recoveryFetch: AbortController | undefined;
   private completedRecovery = false;
+  private redelivery: RetryHead | undefined;
   private pause: LeanProjectionRabbitPause | undefined = {
     kind: 'ownership_unconfirmed',
     reason: 'Confirm exclusive ownership and prior owner resolution before admission.'
@@ -50,6 +41,11 @@ export class LeanProjectionRabbitWorker {
     return this.pause && { ...this.pause };
   }
 
+  /** After proof, normal admission is open but this delivery still constrains recovery and handoff. */
+  get pendingRedelivery(): RetryHead | undefined {
+    return this.redelivery;
+  }
+
   /** The host must preserve operator pauses and prove old mutations cannot still publish, including after process loss. */
   async resume(confirm: (pause: LeanProjectionRabbitPause) => Promise<boolean>, inherited?: CleanPause): Promise<void> {
     const inheritedPause = inherited === undefined ? undefined : snapshotCleanPause(inherited);
@@ -61,12 +57,19 @@ export class LeanProjectionRabbitWorker {
       if ((await confirm({ ...pause })) !== true) throw new Error('Owner resolution was not established.');
       if (pause.kind === 'recovery' && !this.completedRecovery) throw new Error('No completed recovery interval.');
       this.completedRecovery = false;
-      if (inheritedPause) {
+      if (typeof inheritedPause === 'object' && inheritedPause.kind === 'redelivery') {
+        this.redelivery = inheritedPause.retryHead;
+        this.pause = undefined;
+        if (inheritedPause.paused) this.setPause({ kind: inheritedPause.paused, reason: 'Prior owner paused during redelivery.' });
+      } else if (inheritedPause) {
         const state = typeof inheritedPause === 'string' ? { kind: inheritedPause } : inheritedPause;
         this.setPause({ ...state, reason: 'Prior owner handed off offline; explicitly resolve this pause before live admission.' });
       } else if (pause.recoveryRequired) {
         this.setPause(recoveryPause(this.pause));
-      } else this.pause = undefined;
+      } else {
+        this.redelivery = pause.retryHead ?? this.redelivery;
+        this.pause = undefined;
+      }
     });
   }
 
@@ -74,7 +77,7 @@ export class LeanProjectionRabbitWorker {
     this.requireIdleControl();
     this.requireUnpaused();
     if (this.session) throw new Error('Close the previous Rabbit session before starting.');
-    const session = this.openSession(channel);
+    const session = openSession(channel, this.limits, this.options);
     this.session = session;
     await this.runControl(async () => {
       try {
@@ -124,14 +127,18 @@ export class LeanProjectionRabbitWorker {
     this.completedRecovery = false;
     this.closeAdmission();
     // Arm before yielding: a live failure may replace the visible pause but not the obligation.
+    const pending = this.redelivery;
     this.pause = this.pause?.kind === 'terminal' ? { ...this.pause, recoveryRequired: true } : recoveryPause(this.pause);
+    if (pending) this.pause = { ...this.pause, retryHead: pending, recoveryRequired: true };
     const armed = this.pause;
     await this.runControl(async () => {
       await this.disconnect();
       await closeRabbit?.();
       if (this.pause !== armed) this.requireUnpaused();
       if (this.stopping) throw new Error('Recovery read cancelled by owner stop.');
-      this.setPause(recoveryPause(this.pause));
+      // A matching live delivery may have completed while disconnect was draining.
+      this.setPause(recoveryPause(pending && !this.redelivery ? undefined : this.pause));
+      this.redelivery = undefined;
       const { recoveryReader, recoveryReadTimeoutMs = defaultRecoveryReadTimeoutMs } = this.options;
       const fetch = new AbortController();
       this.recoveryFetch = fetch;
@@ -166,8 +173,9 @@ export class LeanProjectionRabbitWorker {
   private setPause(pause: LeanProjectionRabbitPause, retry?: RetryHead, atFront = false): void {
     if (this.session && (this.pause?.kind === 'recovery' || this.pause?.recoveryRequired)) {
       pause = { ...pause, recoveryRequired: true };
-      if (retry) pause = { ...pause, retryHead: retryIdentity(retry) };
-    }
+      const head = this.redelivery ?? retry;
+      if (head) pause = { ...pause, retryHead: retryIdentity(head) };
+    } else if (pause.kind === 'unresolved' && retry) pause = { ...pause, retryHead: retryIdentity(retry) };
     if (this.session?.window && this.pause && this.pause.kind !== 'recovery') pause = dominantPause(this.pause, pause, atFront);
     this.closeAdmission();
     this.pause = pause;
@@ -189,26 +197,6 @@ export class LeanProjectionRabbitWorker {
     }
   }
 
-  private openSession(channel: LeanProjectionRabbitChannel): Session {
-    const session: Session = {
-      ingress: new RawIngress(this.limits),
-      channel,
-      seen: new WeakSet(),
-      accepting: false,
-      closed: false,
-      closing: false,
-      onClose: () => {
-        if (session.closed) return;
-        session.accepting = false;
-        session.ingress.clear();
-        session.closed = true;
-        if (!session.closing) notify(this.options.observeRabbitLoss, { kind: 'rabbit_lost' });
-      }
-    };
-    channel.once('close', session.onClose);
-    return session;
-  }
-
   private async consume(session: Session): Promise<void> {
     if (session.closed) throw new Error('Rabbit channel already closed before setup.');
     if (this.stopping) throw new Error('Rabbit owner is stopping.');
@@ -224,7 +212,7 @@ export class LeanProjectionRabbitWorker {
       ...(deadLetterRoutingKey !== undefined ? { deadLetterRoutingKey } : {})
     });
     await channel.prefetch(this.limits.credit);
-    if (this.limits.deliveryWidth === 2) await this.openWindow(session);
+    if (this.limits.deliveryWidth === 2 && !this.redelivery) await this.openWindow(session);
     if (this.stopping || session.closed) throw new Error('Rabbit session stopped before consume.');
     session.accepting = true;
     // The local close event cannot prove the broker has requeued the prior consumer's unacked turn.
@@ -312,9 +300,15 @@ export class LeanProjectionRabbitWorker {
 
   private async deliver(session: Session, turn: RawTurn): Promise<void> {
     const decoded = decodeTurn(turn, this.options);
+    if (this.redelivery && (decoded.status === 'malformed' || !matchesHead(this.redelivery, decoded.commit))) {
+      return this.setPause({ kind: 'retry_exhausted', reason: 'Expected the exact retry head before later deliveries.' });
+    }
     if (decoded.status === 'malformed') return void this.settle(session, turn, 'permanent', decoded.reason, decoded.category);
     const outcome = await dispatch(this.options, () => this.options.coordinator.process(decoded.commit));
-    if (outcome.status === 'completed') return void this.settle(session, turn, 'ack');
+    if (outcome.status === 'completed') {
+      this.redelivery = undefined;
+      return void this.settle(session, turn, 'ack');
+    }
     if (outcome.status === 'retryable') return this.setPause({ kind: 'retry_exhausted', reason: outcome.reason }, decoded.commit);
     this.setPause({ kind: outcome.status, reason: outcome.reason }, outcome.replayRequired ? decoded.commit : undefined);
     if (outcome.status === 'terminal') this.settle(session, turn, 'permanent', outcome.reason);

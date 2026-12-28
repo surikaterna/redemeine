@@ -46,8 +46,17 @@ function snapshotInterval(value: unknown, head: RetryHead): RetryInterval {
 
 export function snapshotCleanPause(value: unknown): CleanPause {
   if (isCleanGreenfieldPause(value)) return value;
-  const state = fields(value, ['kind', 'reason', 'recoveryRequired', 'retryHead', 'retryInterval']);
+  const state = fields(value, ['kind', 'reason', 'recoveryRequired', 'retryHead', 'retryInterval', 'paused']);
   const { kind, recoveryRequired } = state;
+  if (kind === 'redelivery') {
+    if ('reason' in state || 'recoveryRequired' in state || 'retryInterval' in state) invalid();
+    const retryHead = snapshotHead(state.retryHead);
+    if (!('paused' in state)) return Object.freeze({ kind, retryHead });
+    const { paused } = state;
+    if (!isCleanGreenfieldPause(paused) || paused === 'recovery') invalid();
+    return Object.freeze({ kind, retryHead, paused });
+  }
+  if ('paused' in state) invalid();
   if (!isCleanGreenfieldPause(kind) || recoveryRequired !== true) invalid();
   if ('reason' in state && typeof state.reason !== 'string') invalid();
   if ('retryInterval' in state) {

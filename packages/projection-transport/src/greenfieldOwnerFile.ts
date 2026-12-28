@@ -9,7 +9,10 @@ const filename = 'projection-owner.active';
 const pauseFilename = 'projection-owner.paused';
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 
-export function cleanPause(pause: LeanProjectionRabbitPause | undefined): CleanPause | undefined {
+export function cleanPause(pause: LeanProjectionRabbitPause | undefined, redelivery?: RetryHead): CleanPause | undefined {
+  if (redelivery && !pause?.recoveryRequired && pause?.kind !== 'recovery') {
+    return snapshotCleanPause({ kind: 'redelivery', retryHead: redelivery, ...(pause && { paused: pause.kind }) });
+  }
   if (!pause) return undefined;
   const { kind, recoveryRequired, retryHead, retryInterval } = pause;
   if (!isCleanGreenfieldPause(kind)) throw new Error('Uncertain owner cannot hand off.');
@@ -53,19 +56,23 @@ function parsePause(value: string): CleanPause {
   if (isCleanGreenfieldPause(value)) return value;
   if (value.startsWith('v2:')) return parseIntervalMarker(value);
   const [version, kind, streamId, sequence, commitId, end, ...extra] = value.split(':');
-  if (version === 'v1' && isCleanGreenfieldPause(kind) && end === 'recovery' && !extra.length) {
-    if (streamId === '' && sequence === '' && commitId === '' && (kind === 'terminal' || kind === 'settlement_uncertain')) {
-      return { kind, recoveryRequired: true };
-    }
-    const commitSequence = Number(sequence);
-    if (
-      isCanonicalProjectionUuid(streamId) &&
-      isCanonicalProjectionUuid(commitId) &&
-      Number.isSafeInteger(commitSequence) &&
-      commitSequence >= 0 &&
-      String(commitSequence) === sequence
-    ) {
-      return { kind, recoveryRequired: true, retryHead: Object.freeze({ streamId, commitSequence, commitId }) };
+  const recovery = version === 'v1' && end === 'recovery' && isCleanGreenfieldPause(kind) && !extra.length;
+  if (recovery && streamId === '' && sequence === '' && commitId === '' && (kind === 'terminal' || kind === 'settlement_uncertain')) {
+    return { kind, recoveryRequired: true };
+  }
+  const commitSequence = Number(sequence);
+  if (
+    isCanonicalProjectionUuid(streamId) &&
+    isCanonicalProjectionUuid(commitId) &&
+    Number.isSafeInteger(commitSequence) &&
+    commitSequence >= 0 &&
+    String(commitSequence) === sequence
+  ) {
+    const retryHead = Object.freeze({ streamId, commitSequence, commitId });
+    if (recovery) return { kind, recoveryRequired: true, retryHead };
+    if (version === 'v3' && end === 'redelivery' && !extra.length) {
+      if (kind === 'redelivery') return { kind, retryHead };
+      if (isCleanGreenfieldPause(kind) && kind !== 'recovery') return { kind: 'redelivery', retryHead, paused: kind };
     }
   }
   throw new Error('Invalid greenfield owner pause file.');
@@ -73,6 +80,12 @@ function parsePause(value: string): CleanPause {
 
 function encodePause(pause: CleanPause) {
   if (isCleanGreenfieldPause(pause)) return pause;
+  if (pause.kind === 'redelivery') {
+    const { streamId, commitSequence, commitId } = pause.retryHead;
+    const value = ['v3', pause.paused ?? pause.kind, streamId, commitSequence, commitId, 'redelivery'].join(':');
+    parsePause(value);
+    return value;
+  }
   if (pause.recoveryRequired !== true) throw new Error('Invalid greenfield owner pause file.');
   if (pause.kind === 'recovery' && pause.retryInterval) {
     const value = intervalMarker(pause.retryHead, pause.retryInterval);

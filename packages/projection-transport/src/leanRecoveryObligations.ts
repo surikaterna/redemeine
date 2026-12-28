@@ -17,12 +17,13 @@ function identifyInterval(commits: readonly RetryHead[]): RetryInterval {
   });
 }
 
+export function matchesHead(head: RetryHead, commit: RetryHead): boolean {
+  return commit.streamId === head.streamId && commit.commitSequence === head.commitSequence && commit.commitId === head.commitId;
+}
+
 export function requireRecoveryIdentities(pause: LeanProjectionRabbitPause | undefined, commits: readonly RetryHead[]): void {
   const { retryHead, retryInterval } = pause ?? {};
-  if (
-    retryHead &&
-    !commits.some((c) => c.streamId === retryHead.streamId && c.commitSequence === retryHead.commitSequence && c.commitId === retryHead.commitId)
-  ) {
+  if (retryHead && !commits.some((commit) => matchesHead(retryHead, commit))) {
     throw new Error('Recovery must include the exact retry head.');
   }
   if (!retryInterval) return;
