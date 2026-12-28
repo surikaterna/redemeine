@@ -17,7 +17,7 @@ import type { ProjectionCommitRegistryInput } from './commitRegistrationContract
 import { assertJoinSeedBindings } from './joinSeedReaders';
 import { sourceEventToProjectionEvent } from './projectionCallbackEvent';
 import { requireSynchronousResult } from './projectionCommitCallbacks';
-import { snapshotCallbacks } from './snapshotCallbacks';
+import { snapshotCallbacks, snapshotDefinition } from './snapshotCallbacks';
 
 export interface GreenfieldDefinition<T> extends ProjectionCommitRegistryInput<T> {
   readonly takeOwned?: import('./greenfieldReducer').TakeOwnedGreenfieldCapture | undefined;
@@ -39,7 +39,8 @@ export function requireGreenfieldId(value: unknown): asserts value is string {
 }
 
 function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>, capable: boolean): GreenfieldDefinition<T> {
-  const { definition, generation, projectionChanges } = input;
+  const { generation, projectionChanges } = input;
+  const definition = snapshotDefinition(input.definition);
   assertJoinSeedBindings(definition, input.joinSeedReaders ?? [], capable);
   assertGreenfieldJoinCapabilities(definition);
   requireGreenfieldId(definition.name);
@@ -65,14 +66,7 @@ function normalizeDefinition<T>(input: ProjectionCommitRegistryInput<T>, capable
     joins,
     primary,
     progressPlacement,
-    definition: {
-      ...definition,
-      fromStream: { aggregate: definition.fromStream.aggregate, handlers: snapshotCallbacks(definition.fromStream.handlers) },
-      ...(definition.joinInitializers && {
-        joinInitializers: Object.freeze(definition.joinInitializers.map((init) => Object.freeze({ ...init })))
-      }),
-      ...(definition.hooks && { hooks: { ...definition.hooks } })
-    }
+    definition
   };
 }
 
@@ -81,9 +75,8 @@ function snapshotJoin<T>(join: JoinStreamDefinition<T>, type: string): JoinStrea
   const handlers = snapshotCallbacks(join.handlers);
   if (selectors === undefined) return { aggregate, handlers };
   const message = `Greenfield .joinRight(${type}) requires matching handlers.`;
-  if (!selectors || typeof selectors !== 'object' || Array.isArray(selectors)) throw new Error(message);
   const candidateSelectors = snapshotCallbacks(selectors);
-  if (Object.entries(candidateSelectors).some(([key, value]) => typeof value !== 'function' || !Object.hasOwn(handlers, key))) {
+  if (Object.keys(candidateSelectors).some((key) => !Object.hasOwn(handlers, key))) {
     throw new Error(message);
   }
   return { aggregate, handlers, candidateSelectors };
