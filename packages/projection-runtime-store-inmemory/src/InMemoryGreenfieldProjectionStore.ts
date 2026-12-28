@@ -17,10 +17,10 @@ import {
   projectionGreenfieldCursorKey,
   projectionGreenfieldMemberKey,
   projectionUuidToBase64Url22,
-  validateJoinMembershipSeeds,
-  validateJoinTargetSet
+  validateJoinMembershipSeeds
 } from '@redemeine/projection-runtime-core';
 import { randomUUID } from 'node:crypto';
+import { type InMemoryProjectionRegistration, register, validatePlan, VersionConflict } from './planValidation';
 
 type View = { state: ProjectionJsonValue; version: ProjectionGreenfieldViewVersion; sourceProgress: Readonly<Record<string, number>> };
 type MemberRow = { kind: 'members' } & ProjectionGreenfieldMembers;
@@ -29,6 +29,8 @@ type State = { views: Map<string, View>; engine: Map<string, MemberRow | CursorR
 type Stage = 'view' | 'cursor' | 'members' | 'changes';
 
 export interface InMemoryGreenfieldProjectionStoreOptions {
+  /** When supplied, restrict scopes, membership and history to the coordinator's registrations. */
+  readonly projections?: readonly InMemoryProjectionRegistration[];
   readonly views?: readonly (ProjectionGreenfieldScope & {
     targetDocumentId: string;
     state: ProjectionJsonValue;
@@ -78,19 +80,17 @@ function editedMemberRows(state: State, scope: ProjectionGreenfieldScope, bindin
   return rows;
 }
 
-function versionMatches(current: View | undefined, expected: ProjectionGreenfieldViewVersion | null): boolean {
-  if (!expected) return current === undefined;
-  return current?.version.revision === expected.revision && current.version.incarnation === expected.incarnation;
-}
-
 /** Atomic, copy-on-write reference for the greenfield port. Seed data is installed only at construction. */
 export class InMemoryGreenfieldProjectionStore implements ProjectionGreenfieldCommitStore {
   readonly joinSeedCapability = 'atomic-v1';
   private state: State = { views: new Map(), engine: new Map(), history: new Map() };
   private readonly beforeStage: InMemoryGreenfieldProjectionStoreOptions['beforeStage'];
+  private readonly registration: ReturnType<typeof register>;
+  private readonly observations = new WeakMap<ProjectionGreenfieldViewVersion, { key: string; marker: string | undefined }>();
 
   constructor(options: InMemoryGreenfieldProjectionStoreOptions = {}) {
     this.beforeStage = options.beforeStage;
+    this.registration = register(options.projections);
     for (const entry of options.views ?? [])
       this.state.views.set(viewKey(entry, entry.targetDocumentId), {
         state: structuredClone(entry.state),
@@ -107,29 +107,55 @@ export class InMemoryGreenfieldProjectionStore implements ProjectionGreenfieldCo
     request: ProjectionGreenfieldSnapshotRequest,
     callback: (snapshot: ProjectionGreenfieldSnapshot) => Promise<T>
   ): Promise<T> {
+    const registration = this.registration(request);
+    if (registration?.directOnly && request.routedMemberships.length) throw new ProjectionGreenfieldSnapshotError('Joined route in direct-only scope.');
+    if (request.progressPlacement !== 'in_document' && request.progressPlacement !== 'own_record') {
+      throw new ProjectionGreenfieldSnapshotError('Unknown progress placement.');
+    }
+    const sourceKey = projectionUuidToBase64Url22(request.sourceId);
+    const marker = request.progressPlacement === 'in_document' ? sourceKey : undefined;
     const state = this.state;
     const memberships = memberRows(state, request, request.routedMemberships);
     const ids = new Set(request.targetDocumentIds);
     for (const { targetDocumentIds } of memberships.values()) for (const id of targetDocumentIds) ids.add(id);
     const targets = new Map([...ids].map((id) => [id, getTarget(state, request, id)]));
-    return callback({ targets, memberships, loadMemberships: async (bindings) => editedMemberRows(state, request, bindings) });
+    const observed = [];
+    for (const [id, target] of targets) {
+      if (target) observed.push({ version: Object.freeze(target.version), key: viewKey(request, id) });
+    }
+    let open = true;
+    try {
+      const result = await callback({
+        targets,
+        memberships,
+        loadMemberships: async (bindings) => {
+          if (!open || registration?.directOnly) throw new ProjectionGreenfieldSnapshotError('Membership reads require an open joined snapshot.');
+          return editedMemberRows(state, request, bindings);
+        }
+      });
+      for (const { version, key } of observed) this.observations.set(version, { key, marker });
+      return result;
+    } finally {
+      open = false;
+    }
   }
 
   async commitProjectionSourceCommit(plan: ProjectionGreenfieldCommitPlan): Promise<ProjectionGreenfieldWriteOutcome> {
     const current = this.state;
-    if (plan.views.some((view) => !versionMatches(current.views.get(viewKey(plan, view.targetDocumentId)), view.expectedVersion))) {
-      return { status: 'retryable', reason: 'Projection view version conflict.' };
-    }
-    if (plan.history && current.history.has(plan.history._id)) {
-      return { status: 'terminal', reason: 'Projection history application identity collision.' };
-    }
     try {
-      for (const write of plan.members) {
-        validateJoinTargetSet(write.targetDocumentIds);
-        validateJoinMembershipSeeds(write);
-      }
+      validatePlan(plan, this.registration(plan), (id, expected) => {
+        const key = viewKey(plan, id);
+        const view = current.views.get(key);
+        if (expected === null) return !view;
+        const proof = this.observations.get(expected);
+        const marker = plan.progressPlacement === 'in_document' ? plan.sourceProgressKey : undefined;
+        return (
+          proof?.key === key && proof.marker === marker && view?.version.revision === expected.revision && view.version.incarnation === expected.incarnation
+        );
+      });
+      if (plan.history && current.history.has(plan.history._id)) throw new Error('Projection history application identity collision.');
     } catch (error) {
-      return { status: 'terminal', reason: error instanceof Error ? error.message : 'Invalid membership write.' };
+      return { status: error instanceof VersionConflict ? 'retryable' : 'terminal', reason: error instanceof Error ? error.message : 'Invalid commit plan.' };
     }
     const next = {
       views: new Map(current.views),
@@ -178,7 +204,7 @@ export class InMemoryGreenfieldProjectionStore implements ProjectionGreenfieldCo
       const sourceProgress = state.views.get(key)?.sourceProgress ?? {};
       state.views.set(key, {
         state: structuredClone(view.state),
-        version: { ...nextVersion },
+        version: { revision: nextVersion.revision, incarnation: nextVersion.incarnation },
         sourceProgress: plan.progressPlacement === 'in_document' ? { ...sourceProgress, [plan.sourceProgressKey]: plan.commitSequence } : sourceProgress
       });
       if (plan.progressPlacement === 'own_record') {
