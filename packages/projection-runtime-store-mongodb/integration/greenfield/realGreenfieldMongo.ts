@@ -15,6 +15,7 @@ import { directCausalCases } from './directCausal';
 import { readProofFailure, replicationFault, retryOriginalUpdate } from './durability';
 import { finalizedStateCases } from './finalizedState';
 import { placements } from './fixture';
+import { inheritedFields } from './inheritedFields';
 import { atomicFailure, bindingCases, sailingCases } from './joined';
 import { largeFieldOrderReceipts, primitiveNoopReceipts } from './orderReceipts';
 import { initialRollbackIdCleanup, partialPauseCleanup } from './topologyCleanup';
@@ -39,6 +40,8 @@ try {
   await concernOnlyRollback(monitored, database('concern_only'));
   console.log(`Mongo ${version}: ordered overflow rollback with and without concern, concern-only retryable`);
   await inheritedDecoding(uri, database('inherited_options'));
+  await inheritedFields(monitored);
+  console.log(`Mongo ${version}: inherited JSON keys, standalone and hosted history replay against memory`);
   for (const retry of [false, true]) await ambiguousOverflow(monitored, database('overflow_fault'), retry);
   for (const delta of [-1, 0, 1]) await bulkStatementBoundary(monitored, database('bulk_bytes'), delta);
   console.log(`Mongo ${version}: exact retained-document and per-statement BSON size boundaries`);

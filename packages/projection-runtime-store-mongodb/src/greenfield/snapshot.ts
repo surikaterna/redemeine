@@ -1,18 +1,18 @@
 import {
   certifyGreenfieldViewState,
-  requestsGreenfieldViewEdits,
   isPortableProjectionChangeJson,
   isProjectionGreenfieldIdentifier,
   isProjectionGreenfieldSequence,
   type ProjectionGreenfieldMemberBinding,
   type ProjectionGreenfieldMembers,
   type ProjectionGreenfieldSnapshot,
-  type ProjectionGreenfieldSnapshotRequest,
   ProjectionGreenfieldSnapshotError,
+  type ProjectionGreenfieldSnapshotRequest,
   type ProjectionGreenfieldTarget,
   projectionGreenfieldCursorKey,
   projectionGreenfieldMemberKey,
   projectionUuidToBase64Url22,
+  requestsGreenfieldViewEdits,
   validateJoinMembershipSeeds,
   validateJoinTargetSet
 } from '@redemeine/projection-runtime-core';
@@ -33,7 +33,8 @@ function rows(collection: Collection<GreenfieldRow>, ids: readonly string[], opt
         ...(projection && { projection }),
         // Client BSON defaults cannot change the portable state or cursor representation.
         raw: false,
-        fieldsAsRaw: {},
+        // BSON looks up array names by property access; inherited keys would select raw documents.
+        fieldsAsRaw: Object.create(null),
         promoteValues: true,
         promoteLongs: true,
         useBigInt64: false,
