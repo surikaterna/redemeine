@@ -14,9 +14,11 @@ interface DirectContext {
 export type DirectOptions = { [openDirect]?: () => Promise<DirectContext | undefined> };
 
 export function dominantPause(current: LeanProjectionRabbitPause, next: LeanProjectionRabbitPause) {
-  if (current.kind !== 'unresolved' && next.kind !== 'unresolved') return next.kind === 'terminal' ? next : current;
-  const recovery = current.kind === 'terminal' || next.kind === 'terminal' || current.recoveryRequired;
-  return { ...(current.kind === 'unresolved' ? current : next), ...(recovery && { recoveryRequired: true as const }) };
+  const unresolved = current.kind === 'unresolved' || next.kind === 'unresolved';
+  const dominant = unresolved ? (current.kind === 'unresolved' ? current : next) : next.kind === 'terminal' ? next : current;
+  const recovery = current.recoveryRequired || next.recoveryRequired || (unresolved && (current.kind === 'terminal' || next.kind === 'terminal'));
+  const retryHead = current.retryHead ?? next.retryHead;
+  return { ...dominant, ...(recovery && { recoveryRequired: true as const }), ...(retryHead && { retryHead }) };
 }
 
 type Result = LeanProjectionDispatchOutcome | { status: 'malformed' | 'routing_failed'; reason: string } | { status: 'skipped' };
@@ -26,7 +28,7 @@ interface Host {
   accepting(): boolean;
   decode(turn: RawTurn): DecodeTapewormCommitResult;
   dispatch(attempt: Attempt): Promise<LeanProjectionDispatchOutcome>;
-  pause(pause: LeanProjectionRabbitPause): void;
+  pause(pause: LeanProjectionRabbitPause, commit?: ProjectionSourceCommit): void;
   settle(turn: RawTurn, kind: 'ack' | 'permanent', reason?: string): boolean;
 }
 
@@ -85,14 +87,14 @@ export class DirectWindow {
         return failure ? Promise.resolve(failure) : prepared.attempt();
       });
       // A fenced read is not poison: never reject it permanently on peer uncertainty.
-      this.finish(entry, this.context.unresolved() ?? outcome);
+      this.finish(entry, this.context.unresolved() ?? outcome, decoded.commit);
     });
   }
 
-  private finish(entry: Entry, result: Result) {
+  private finish(entry: Entry, result: Result, commit?: ProjectionSourceCommit) {
     entry.result = result;
     if (result.status === 'retryable' || result.status === 'terminal' || result.status === 'unresolved') {
-      this.host.pause({ kind: result.status === 'retryable' ? 'retry_exhausted' : result.status, reason: result.reason });
+      this.host.pause({ kind: result.status === 'retryable' ? 'retry_exhausted' : result.status, reason: result.reason }, commit);
     }
     while (this.entries[0]?.result) {
       const { turn, result: head } = this.entries[0];

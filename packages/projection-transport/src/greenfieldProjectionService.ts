@@ -3,7 +3,7 @@ import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-st
 import { createGreenfieldProjectionCommitCoordinator, type GreenfieldProjectionCommitRegistration } from '@redemeine/projection-worker-core';
 import { connect } from 'amqplib';
 import { type CommandFailedEvent, type CommandStartedEvent, type CommandSucceededEvent, MongoClient } from 'mongodb';
-import { acquireGreenfieldOwner, isCleanGreenfieldPause } from './greenfieldOwnerFile';
+import { acquireGreenfieldOwner, cleanPause, isCleanGreenfieldPause } from './greenfieldOwnerFile';
 import { LeanAmqpSession } from './leanAmqpSession';
 import { type DirectOptions, openDirect } from './leanDirectWindow';
 import { ingressLimits } from './leanIngress';
@@ -135,10 +135,9 @@ class Service implements GreenfieldProjectionService {
     const interval = { ...request };
     return this.control(async () => {
       this.recovered = false;
-      await this.disconnect();
-      await this.#worker.recover(interval, this.stopSignal.signal);
+      await this.#worker.recover(interval, this.stopSignal.signal, () => this.closeRabbit());
       this.recovered = true;
-    });
+    }, true);
   }
 
   resumeRecovered() {
@@ -166,7 +165,7 @@ class Service implements GreenfieldProjectionService {
       } finally {
         await this.#client.close();
       }
-      await this.#release(kind);
+      await this.#release(cleanPause(this.paused));
     }));
   }
 
@@ -184,9 +183,9 @@ class Service implements GreenfieldProjectionService {
     delete this.rabbit;
   }
 
-  private async control(operation: () => Promise<void>) {
+  private async control(operation: () => Promise<void>, armBeforeStop = false) {
     if (this.active || this.stopping || this.shuttingDown) throw new Error('Greenfield projection owner is busy or shutting down.');
-    const work = Promise.resolve().then(operation);
+    const work = armBeforeStop ? operation() : Promise.resolve().then(operation);
     this.active = work;
     try {
       await work;

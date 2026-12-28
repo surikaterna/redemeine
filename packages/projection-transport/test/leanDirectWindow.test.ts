@@ -80,6 +80,24 @@ test.each(['unresolved', 'settlement_uncertain', 'retry_exhausted'])('a buffered
   expect(f.run).toHaveBeenCalledTimes(1);
 });
 
+test('a dominant unresolved drain retains the exhausted head and the offline obligation', async () => {
+  const f = await windowFixture();
+  const first = gate();
+  const second = gate();
+  f.run.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  f.send();
+  await tick();
+  const recovery = f.worker.recover({ sourceId: 'unused', afterSequence: null, throughSequence: 1, maxBytes: 100, maxCommits: 2 });
+  first.resolve(RETRYABLE);
+  await tick();
+  second.resolve(UNRESOLVED);
+  await expect(recovery).rejects.toThrow('unresolved');
+  expect(f.worker.paused).toMatchObject({ kind: 'unresolved', reason: UNRESOLVED.reason, recoveryRequired: true, retryHead: { commitSequence: 0 } });
+  await f.worker.resume(confirmed);
+  expect(f.worker.paused).toMatchObject({ kind: 'recovery', retryHead: { commitSequence: 0 } });
+  expect(f.observeSettlement).not.toHaveBeenCalled();
+});
+
 test('credit and contexts bound the ordered frontier even with a completed follower', async () => {
   expect(() => workerFixture({ ...qualificationIngress({ ...limits, credit: 1 }), maxAttempts: 1 })).toThrow('ingress limits');
   const f = await windowFixture();

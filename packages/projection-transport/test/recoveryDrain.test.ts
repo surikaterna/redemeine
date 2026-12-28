@@ -1,0 +1,218 @@
+import { EventEmitter } from 'node:events';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, jest } from '@jest/globals';
+import type { ProjectionCompleteCommitRangeRequest, ProjectionGreenfieldWriteOutcome } from '@redemeine/projection-runtime-core';
+import { MongoGreenfieldProjectionStore } from '@redemeine/projection-runtime-store-mongodb';
+import { type ChannelModel, connect } from 'amqplib';
+import { type GreenfieldProjectionService, openGreenfieldProjectionService } from '../src/greenfield';
+import { Channel, confirmed, delivery, normalized, OTHER_SOURCE, PARTITION, RETRYABLE, SOURCE, UNRESOLVED, workerFixture } from './leanRabbitFixture';
+
+jest.mock('amqplib', () => ({ connect: jest.fn() }));
+const interval = { sourceId: SOURCE, afterSequence: null, throughSequence: 2, maxCommits: 3, maxBytes: 300 };
+const head = { streamId: SOURCE, commitSequence: 1, commitId: normalized(1).commitId };
+const capability = { completeCommitBoundaries: true, unslicedCommitEvents: true } as const;
+const terminal = { status: 'terminal', reason: 'definition failed' } as const;
+const store = MongoGreenfieldProjectionStore.prototype;
+let directory: string;
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'projection-drain-'));
+});
+afterEach(async () => {
+  jest.mocked(connect).mockReset();
+  jest.restoreAllMocks();
+  await rm(directory, { recursive: true, force: true });
+});
+
+function range(request: ProjectionCompleteCommitRangeRequest, substitute = false) {
+  const commits = [0, 1, 2]
+    .filter((n) => n > (request.afterSequence ?? -1))
+    .map((n) => ({
+      commit: { ...normalized(n), streamId: request.sourceId, ...(substitute && n === 1 && { commitId: OTHER_SOURCE }) },
+      encodedByteLength: 100
+    }));
+  return { status: 'complete' as const, commits, continuationAfterSequence: 2, hasMore: false, encodedByteLength: commits.length * 100 };
+}
+
+function rabbit() {
+  const channel = new Channel();
+  const model = Object.assign(new EventEmitter(), { createChannel: async () => channel, close: async () => {} });
+  jest.mocked(connect).mockResolvedValueOnce(model as unknown as ChannelModel);
+  return channel;
+}
+
+async function hosted() {
+  const channel = rabbit();
+  const entered = Promise.withResolvers<void>();
+  const mutation = Promise.withResolvers<ProjectionGreenfieldWriteOutcome>();
+  jest.spyOn(store, 'loadProjectionSourceCommitSnapshot').mockResolvedValue({});
+  const write = jest
+    .spyOn(store, 'commitProjectionSourceCommit')
+    .mockResolvedValue({ status: 'committed' })
+    .mockImplementationOnce(() => {
+      entered.resolve();
+      return mutation.promise;
+    });
+  const readCompleteRange = jest.fn(async (request: ProjectionCompleteCommitRangeRequest) => range(request));
+  const observeSettlement = jest.fn();
+  const open = () =>
+    openGreenfieldProjectionService({
+      ownerDirectory: directory,
+      rabbitUrl: 'amqp://unused',
+      mongoUri: 'mongodb://127.0.0.1:1/?replicaSet=greenfield',
+      database: 'projection',
+      queue: 'projection',
+      partitionId: PARTITION,
+      deadLetterExchange: 'errors',
+      maxMessageBytes: 1024,
+      recoveryReader: { capability, readCompleteRange },
+      observeSettlement,
+      definitions: [
+        {
+          viewCollection: 'orders',
+          generation: 'v1',
+          definition: {
+            name: 'orders',
+            initialState: () => ({ count: 0 }),
+            identity: () => '42',
+            subscriptions: [],
+            deduplication: { strategy: 'in_document' },
+            fromStream: {
+              aggregate: { aggregateType: 'Order' },
+              handlers: {
+                Updated: (state) => {
+                  state.count++;
+                }
+              }
+            }
+          }
+        }
+      ]
+    });
+  const service = await open();
+  await service.start();
+  channel.deliver(delivery(1));
+  await entered.promise;
+  const failed = expect(service.recover(interval)).rejects.toThrow('paused');
+  return { channel, service, open, mutation, failed, write, readCompleteRange, observeSettlement };
+}
+
+async function finish(service: GreenfieldProjectionService) {
+  await expect(service.start()).rejects.toThrow('resolve');
+  await expect(service.resumeRecovered()).rejects.toThrow('No completed');
+  await service.recover(interval);
+  await expect(service.start()).rejects.toThrow('resolve');
+  await service.resumeRecovered();
+  const live = rabbit();
+  await service.start();
+  expect(live.consume).toHaveBeenCalledTimes(1);
+  await service.shutdown();
+  expect(await readdir(directory)).toEqual([]);
+}
+
+it('retains the live uncertainty through failed proof; original proof exposes only recovery', async () => {
+  const f = await hosted();
+  f.mutation.resolve(UNRESOLVED);
+  await f.failed;
+  expect(f.readCompleteRange).not.toHaveBeenCalled();
+  const resolve = jest.spyOn(store, 'resolvePendingCommit').mockResolvedValueOnce(UNRESOLVED).mockResolvedValueOnce({ status: 'committed' });
+  await expect(f.service.resolvePendingCommit()).rejects.toThrow('not established');
+  expect(f.service.paused).toMatchObject({ kind: 'unresolved', recoveryRequired: true, reason: UNRESOLVED.reason });
+  await expect(f.service.recover(interval)).rejects.toThrow('unresolved');
+  await f.service.resolvePendingCommit();
+  expect(resolve).toHaveBeenCalledTimes(2);
+  expect(f.service.paused?.kind).toBe('recovery');
+  expect(f.write).toHaveBeenCalledTimes(1);
+  expect(f.observeSettlement).not.toHaveBeenCalled();
+  await finish(f.service);
+});
+
+it('cannot transfer unresolved live work even on shutdown during drain', async () => {
+  const f = await hosted();
+  const shutdown = expect(f.service.shutdown()).rejects.toThrow('owner remains held');
+  f.mutation.resolve(UNRESOLVED);
+  await Promise.all([shutdown, f.failed]);
+  expect(f.service.paused).toMatchObject({ kind: 'unresolved', recoveryRequired: true });
+  await expect(f.open()).rejects.toThrow('active or unclean');
+  expect(f.readCompleteRange).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('retains a bounded retry head through stop and explicit delivery resume (handoff: %s)', async (handoff) => {
+  const f = await hosted();
+  const stopped = f.service.stop();
+  f.mutation.resolve(RETRYABLE);
+  await Promise.all([stopped, f.failed]);
+  expect(f.readCompleteRange).not.toHaveBeenCalled();
+  expect(f.observeSettlement).not.toHaveBeenCalled();
+  let owner = f.service;
+  if (handoff) {
+    await owner.shutdown();
+    const marker = await readFile(join(directory, 'projection-owner.paused'), 'utf8');
+    expect(marker).not.toContain(RETRYABLE.reason);
+    owner = await f.open();
+  }
+  expect(owner.paused).toMatchObject({ kind: 'retry_exhausted', recoveryRequired: true, retryHead: head });
+  await expect(owner.recover(interval)).rejects.toThrow('retry_exhausted');
+  await owner.resumeDelivery();
+  if (handoff) {
+    await owner.shutdown();
+    owner = await f.open();
+  }
+  expect(owner.paused).toMatchObject({ kind: 'recovery', retryHead: head });
+  await expect(owner.recover({ ...interval, afterSequence: 1 })).rejects.toThrow('exact retry head');
+  await expect(owner.recover({ ...interval, sourceId: OTHER_SOURCE })).rejects.toThrow('exact retry head');
+  f.readCompleteRange.mockResolvedValueOnce(range(interval, true));
+  await expect(owner.recover(interval)).rejects.toThrow('exact retry head');
+  expect(f.write).toHaveBeenCalledTimes(1);
+  f.write.mockResolvedValueOnce(UNRESOLVED);
+  await expect(owner.recover(interval)).rejects.toThrow('original attempt');
+  jest.spyOn(store, 'resolvePendingCommit').mockResolvedValueOnce({ status: 'committed' });
+  await owner.resolvePendingCommit();
+  await expect(owner.recover({ ...interval, afterSequence: 1 })).rejects.toThrow('exact retry head');
+  expect(f.write).toHaveBeenCalledTimes(2);
+  await finish(owner);
+  expect(f.write).toHaveBeenCalledTimes(5);
+});
+
+it.each(['ack', 'nack'] as const)('hands off the dominant pause after one throwing %s, before any read', async (method) => {
+  const f = await hosted();
+  f.channel[method].mockImplementationOnce(() => {
+    throw new Error('uncertain');
+  });
+  f.mutation.resolve(method === 'ack' ? { status: 'committed' } : terminal);
+  await f.failed;
+  expect(f.readCompleteRange).not.toHaveBeenCalled();
+  const kind = method === 'ack' ? 'settlement_uncertain' : 'terminal';
+  expect(f.service.paused).toMatchObject({ kind, recoveryRequired: true });
+  if (method === 'nack') expect(f.service.paused?.reason).toBe(terminal.reason);
+  await f.service.shutdown();
+  const successor = await f.open();
+  expect(successor.paused).toMatchObject({ kind, recoveryRequired: true });
+  if (method === 'ack') await successor.resumeDelivery();
+  else await expect(successor.resumeDelivery()).rejects.toThrow('not established');
+  await finish(successor);
+  expect(f.channel[method]).toHaveBeenCalledTimes(1);
+  expect(f.observeSettlement).toHaveBeenCalledTimes(1);
+});
+
+it.each([UNRESOLVED, RETRYABLE, terminal])('standalone drain seals recovery before a live $status', async (outcome) => {
+  const readCompleteRange = jest.fn(async () => range(interval));
+  const { worker, channel, process } = workerFixture({ recoveryReader: { capability, readCompleteRange } });
+  await worker.resume(confirmed);
+  await worker.start(channel);
+  process.mockResolvedValueOnce(outcome);
+  channel.deliver(delivery(1));
+  await expect(worker.recover(interval)).rejects.toThrow('paused');
+  expect(worker.paused).toMatchObject({ reason: outcome.reason, recoveryRequired: true });
+  expect(readCompleteRange).not.toHaveBeenCalled();
+  await expect(worker.resume(async () => false)).rejects.toThrow('not established');
+  await worker.resume(confirmed);
+  await expect(worker.resume(confirmed)).rejects.toThrow('No completed');
+  await expect(worker.start(channel)).rejects.toThrow('recovery');
+  await worker.recover(interval);
+  await worker.resume(confirmed);
+  await worker.start(new Channel());
+  await worker.stop();
+});
