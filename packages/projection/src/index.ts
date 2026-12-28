@@ -1,4 +1,5 @@
 export type { Checkpoint, ProjectionEvent, EventBatch, Cursor } from './types';
+export type { FactoryFreeBuilder, FactoryFreeCommitBuilder } from './projectionTypes';
 export type {
   ProjectionInDocumentDeduplication,
   ProjectionOwnRecordDeduplication,

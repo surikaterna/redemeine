@@ -19,6 +19,7 @@ type SagaRegistrationLike = {
 
 export interface CreateTestDepotOptions {
   readonly aggregates: readonly AggregateDefinitionLike[];
+  /** @deprecated Nonempty registrations throw. Exercise sagas separately with testSaga. */
   readonly sagas?: readonly SagaRegistrationLike[];
   /** Hosted routing skips unmatched primary events: no view creation and no afterEach. */
   readonly projections?: readonly ProjectionDefinition<any>[];
@@ -121,6 +122,7 @@ function createCommandProcessor(aggregates: readonly AggregateDefinitionLike[], 
 }
 
 export function createTestDepot(options: CreateTestDepotOptions): TestDepot {
+  if (options.sagas?.length) throw new Error('createTestDepot does not route sagas. Use testSaga separately.');
   const projections = new DepotProjections(options.projections ?? []);
   const processCommand = createCommandProcessor(options.aggregates, projections);
   const queue: Array<{ command: CommandEnvelope; resolve(): void; reject(error: unknown): void }> = [];

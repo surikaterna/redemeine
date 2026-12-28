@@ -2,6 +2,19 @@ import { expect, jest, test } from '@jest/globals';
 import { createGreenfieldProjectionCommitCoordinator } from '../src';
 import { direct, fixture, Order, register, sailingSource } from './greenfieldFixture';
 
+test.each([1, 2])('proof leaves replay pending only for an unstarted direct tail (%i registrations)', async (count) => {
+  const registration = register('in_document', false);
+  const definitions = [registration, { ...registration, generation: 'later' }].slice(0, count);
+  const f = fixture('in_document', registration);
+  f.write.mockResolvedValue({ status: 'unresolved', reason: 'missing proof' });
+  const coordinator = createGreenfieldProjectionCommitCoordinator({ definitions, store: f.store });
+  const input = direct(0, 'A');
+  for (const outcome of [await coordinator.prepareDirect!(input).process(f.store), await coordinator.process(input)]) {
+    expect(outcome.status).toBe('unresolved');
+    expect('replayRequired' in outcome && outcome.replayRequired).toBe(count === 2);
+  }
+});
+
 test('prepares every definition and owns identity results across partial retry', async () => {
   const registration = register('in_document', false);
   const ids = ['C', 'B'];

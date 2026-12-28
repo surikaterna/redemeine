@@ -10,18 +10,24 @@ import { awaitEvidence, type Fixture, majority, ORDER, PARTITION, type Row, SAIL
 import { type MongoWire, mongoWire } from './mongoWire';
 import { type RabbitWire, rabbitAckProxy, rabbitStartup } from './rabbitAckProxy';
 
-async function runner(
-  f: Fixture,
-  mongoUri: string,
-  rabbitUrl = f.options.rabbitUrl,
-  database = f.db.databaseName,
-  entry = '../../examples/greenfield/main.ts'
-) {
+async function reservePort() {
   const portReservation = createServer().listen(0, '127.0.0.1');
   await once(portReservation, 'listening');
   const address = portReservation.address();
   assert(address && typeof address !== 'string');
   await new Promise<void>((resolve) => portReservation.close(() => resolve()));
+  return address.port;
+}
+
+async function runner(
+  f: Fixture,
+  mongoUri: string,
+  rabbitUrl = f.options.rabbitUrl,
+  database = f.db.databaseName,
+  entry = '../../examples/greenfield/main.ts',
+  maxBytes?: number
+) {
+  const port = await reservePort();
   const child = spawn(process.execPath, [fileURLToPath(new URL(entry, import.meta.url))], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
@@ -33,7 +39,8 @@ async function runner(
       REDEMEINE_PARTITION_ID: PARTITION,
       REDEMEINE_DEAD_LETTER_EXCHANGE: f.options.deadLetterExchange,
       REDEMEINE_DEAD_LETTER_ROUTING_KEY: f.dead,
-      REDEMEINE_HEALTH_PORT: String(address.port)
+      REDEMEINE_HEALTH_PORT: String(port),
+      ...(maxBytes && { REDEMEINE_MAX_MESSAGE_BYTES: String(maxBytes) })
     }
   });
   let logs = '';
@@ -51,13 +58,54 @@ async function runner(
       return logs;
     },
     async health(path: '/live' | '/ready' = '/ready') {
-      return fetch(`http://127.0.0.1:${address.port}${path}`, { signal: AbortSignal.timeout(1000) });
+      return fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(1000) });
     },
     async close() {
       child.kill('SIGKILL');
       await exit;
     }
   };
+}
+
+export async function runnerIngressRejections(f: Fixture) {
+  const { mongo, rabbit } = f.measured!;
+  const limit = f.options.maxMessageBytes;
+  const owner = await runner(f, mongo.uri, rabbit.url, undefined, undefined, limit);
+  try {
+    await ready(owner);
+    await f.deadLetterQueue();
+    const wrong = wire(0, 'amended', { sailingIds: [], token: 'payload-secret' });
+    wrong.body = Buffer.from(JSON.stringify({ ...JSON.parse(wrong.body.toString()), partitionId: 'private-partition' }));
+    const cases = [
+      ['malformed', { id: 'deadbeef-1111-4111-8111-111111111111', body: Buffer.from('{secret-body') }],
+      ['oversize', { id: 'deadbeef-2222-4222-8222-222222222222', body: Buffer.alloc(limit + 1, 'secret') }],
+      ['wrong_partition', wrong]
+    ] as const;
+    let expected = '';
+    for (const [category, message] of cases) {
+      await f.publish(message);
+      const dead = await awaitEvidence(async () => (await f.rabbit.get(f.dead, { noAck: true })) || undefined, 'runner dead letter');
+      assert.equal(dead.properties.messageId, message.id);
+      assert.deepEqual(dead.content, message.body);
+      expected += `projection-runner: rejected (${category})\n`;
+      await awaitEvidence(() => owner.logs.length >= expected.length || undefined, 'runner rejection diagnostic');
+      assert.equal(owner.logs, expected);
+      await ready(owner);
+    }
+    assert.deepEqual(rabbit.methods, [...rabbitStartup, '60.120', '60.120', '60.120']);
+    assert.equal(mongo.connections, 0);
+    assert.deepEqual(await f.db.listCollections().toArray(), []);
+    await publishAndAck(f, rabbit, wire(0, 'amended', { sailingIds: [] }), 1);
+    assert.equal((await f.db.collection<Row>('order_summaries').findOne({ _id: ORDER.aggregateId }, majority))?.state.amendments, 1);
+    await ready(owner);
+    owner.child.kill('SIGTERM');
+    assert.deepEqual(await owner.exit, [0, null], owner.logs);
+    assert.equal(owner.logs, `${expected}projection-runner: signal\n`);
+    for (const queue of [f.queue, f.dead]) assert.equal((await f.rabbit.checkQueue(queue)).messageCount, 0);
+    await f.mark(false);
+  } finally {
+    await owner.close();
+  }
 }
 
 export async function runnerOwnedAdmission(f: Fixture) {

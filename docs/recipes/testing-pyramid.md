@@ -10,18 +10,18 @@ Use this page as a quick map for **which fixture to use first**, with a typed-fi
    - Validate one aggregate command path with Given/When/Then semantics.
    - Assert emitted events, errors, and resulting state.
 2. **`testSaga`**
-   - Validate saga routing and intent emission.
-   - Assert emitted commands and invoke async responses/errors with phase-safe tokens.
+   - Deliver events to a standalone saga and assert state and emitted intents.
+   - Simulate responses or errors for queued requests with phase-safe tokens.
 3. **`testProjection`**
-   - Validate projection event handling and deterministic read-model output.
-   - Assert final state and exact RFC6902 patch order.
+   - Exercise one synchronous handler without identity or subscription routing. Unmatched events skip `afterEach`.
+   - Assert returned state and ordered Immer patches (array paths, not JSON Pointer strings).
 4. **Mirage (`createMirage`)**
    - Useful for lightweight aggregate behavior tests against real aggregate surfaces.
    - Good for domain-focused tests when you do not need full fixture orchestration.
 5. **`createTestDepot` v1** (broadest in-memory integration)
    - Deterministic in-memory command → event → projection flow.
    - Includes `dispatch`, `waitForIdle`, and projection query surface.
-   - **v1 scope is incremental**: supports saga registration/routing hooks, but does **not** claim full worker/runtime simulation parity.
+   - Nonempty `sagas` registrations throw. Use `testSaga` separately.
 
 ---
 
@@ -49,26 +49,24 @@ testAggregate(orderAggregate)
   ]);
 ```
 
-```ts
-import { testSaga } from '@redemeine/testing';
-
-const flow = testSaga(paymentSaga)
-  .given([paymentAggregate.eventCreators.paymentRequested({ amount: 125 })])
-  .when(paymentAggregate.eventCreators.paymentRequested({ amount: 125 }))
-  .expectCommands([
-    billingAggregate.commandCreators.chargeCard({ amount: 125 })
-  ]);
-
-// token type/phase safety is part of the v1 contract
-```
+The following examples share an invoice event. The saga counts invoices without emitting intents, and the projection adds the amount to `total`. Supply the stream fields that a domain event creator does not know.
 
 ```ts
-import { testProjection } from '@redemeine/testing';
+import { testProjection, testSaga } from '@redemeine/testing';
 
-testProjection(invoiceProjection)
-  .withState({ total: 0 })
-  .applyEvent(invoiceAggregate.eventCreators.created({ amount: 50 }))
-  .expectState({ total: 50 });
+const payload = { amount: 50 };
+const { type } = invoiceAggregate.eventCreators.created(payload);
+const event = {
+  type, payload, aggregateType: invoiceAggregate.aggregateType,
+  aggregateId: 'invoice-1', sequence: 1, timestamp: '2026-01-01T00:00:00Z'
+};
+const flow = testSaga(invoiceSaga);
+await flow.receiveEvent(event);
+flow.expectState({ seen: 1 }).expectIntents([]);
+
+const { state, patches } = testProjection(invoiceProjection).withState({ total: 0 }).applyEvent(event);
+expect(state.total).toBe(50);
+expect(patches).toEqual([{ op: 'replace', path: ['total'], value: 50 }]);
 ```
 
 ```ts
@@ -79,9 +77,9 @@ const depot = createTestDepot({
   projections: [invoiceProjection]
 });
 
-await depot.dispatch(invoiceAggregate.commandCreators.create({ amount: 50 }));
+await depot.dispatch(invoiceAggregate.commandCreators.create({ id: 'invoice-1', amount: 50 }));
 await depot.waitForIdle();
-expect(depot.query(invoiceProjection, 'invoice-1')).toMatchObject({ total: 50 });
+expect(await depot.projections.get(invoiceProjection, 'invoice-1')).toMatchObject({ total: 50 });
 ```
 
 ---
@@ -100,14 +98,17 @@ Keep these tests explicit so typed-first remains the normal contributor path.
 ### Raw-envelope example (boundary/interop)
 
 ```ts
-testProjection(invoiceProjection)
+const imported = testProjection(invoiceProjection)
   .withState({ total: 0 })
   .applyEvent({
     type: 'invoice.created.event',
+    aggregateType: 'invoice',
     aggregateId: 'invoice-1',
+    sequence: 1,
+    timestamp: '2026-01-01T00:00:00Z',
     payload: { amount: 50, source: 'legacy-import' }
-  })
-  .expectState({ total: 50 });
+  });
+expect(imported.state).toEqual({ total: 50 });
 ```
 
 ---

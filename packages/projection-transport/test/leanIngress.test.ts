@@ -1,11 +1,25 @@
 import { describe, expect, it } from '@jest/globals';
 import { qualificationIngress } from '../src/leanIngress';
-import { Channel, COMPLETED, confirmed, delivery, RETRYABLE, SOURCE, tick, UNRESOLVED, workerFixture } from './leanRabbitFixture';
+import { Channel, COMPLETED, confirmed, delivery, normalized, RETRYABLE, SOURCE, tick, UNRESOLVED, workerFixture } from './leanRabbitFixture';
 
 const limits = { credit: 3, brokerBodyBytes: 2048, budgetBytes: 6144 };
 
 async function burst() {
-  const fixture = workerFixture({ ...qualificationIngress(limits), maxAttempts: 2, retryBackoffMs: 1 });
+  const fixture = workerFixture({
+    ...qualificationIngress(limits),
+    maxAttempts: 2,
+    retryBackoffMs: 1,
+    recoveryReader: {
+      capability: { completeCommitBoundaries: true, unslicedCommitEvents: true },
+      readCompleteRange: async () => ({
+        status: 'complete',
+        commits: [{ commit: normalized(1), encodedByteLength: 100 }],
+        continuationAfterSequence: 1,
+        hasMore: false,
+        encodedByteLength: 100
+      })
+    }
+  });
   const { worker, channel } = fixture;
   await worker.resume(confirmed);
   await worker.start(channel);
@@ -62,6 +76,11 @@ describe('session raw credit', () => {
     expect(process).toHaveBeenCalledTimes(1);
     expect(channel.ack.mock.calls).toEqual(signal === 'loss' ? [] : [[messages[0]]]);
     if (['count', 'bytes', 'loss'].includes(signal)) expect(worker.paused?.kind).toBe('settlement_uncertain');
+    if (recovery) {
+      await expect(worker.resume(confirmed)).rejects.toThrow('No completed recovery');
+      await worker.recover({ sourceId: SOURCE, afterSequence: 0, throughSequence: 1, maxBytes: 1024, maxCommits: 1 });
+      expect(process.mock.lastCall).toStrictEqual([normalized(1)]);
+    }
     await worker.resume(confirmed);
     const next = new Channel();
     await worker.start(next);
@@ -69,7 +88,7 @@ describe('session raw credit', () => {
     next.deliver(delivery(2));
     await tick();
     expect(next.ack.mock.calls).toEqual([[delivery(2)]]);
-    expect(process).toHaveBeenCalledTimes(2);
+    expect(process).toHaveBeenCalledTimes(recovery ? 3 : 2);
     await worker.stop();
   });
 

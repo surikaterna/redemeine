@@ -13,7 +13,7 @@ type Failure = Extract<DefinitionOutcome, { reason: string }>;
  * The host must also prove physical independence and grant exclusive use of each context. */
 export interface DirectDelivery {
   readonly keys: readonly string[];
-  process(store: ProjectionGreenfieldCommitStore): Promise<Failure | { status: 'completed' }>;
+  process(store: ProjectionGreenfieldCommitStore): Promise<(Failure & { replayRequired?: true }) | { status: 'completed' }>;
 }
 
 export function directPreparation(registry: readonly GreenfieldDefinition<unknown>[]) {
@@ -43,8 +43,9 @@ export function directPreparation(registry: readonly GreenfieldDefinition<unknow
     return {
       keys: Object.freeze(keys),
       async process(store) {
-        for (const { entry, routing } of prepared) {
+        for (const [index, { entry, routing }] of prepared.entries()) {
           const outcome = await executeDefinition(entry, store, commit, routing);
+          if (outcome?.status === 'unresolved' && index + 1 < prepared.length) return { ...outcome, replayRequired: true };
           if (outcome && 'reason' in outcome) return outcome;
         }
         return { status: 'completed' };

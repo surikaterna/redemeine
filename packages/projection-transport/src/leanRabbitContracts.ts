@@ -4,7 +4,12 @@ import type { RabbitChannelCore, RabbitDelivery, RabbitSettlementEvent } from '.
 /** Structural seam with the lean coordinator. Only completed authorizes ACK. */
 export type LeanProjectionDispatchOutcome =
   | { readonly status: 'completed' }
-  | { readonly status: 'retryable' | 'terminal' | 'unresolved'; readonly reason: string };
+  | {
+      readonly status: 'retryable' | 'terminal' | 'unresolved';
+      readonly reason: string;
+      /** A sibling may still need this delivery after the dominant uncertainty is resolved. */
+      readonly replayRequired?: true;
+    };
 
 export interface LeanProjectionDispatch {
   /** Receives an immutable normalized commit; shared payload references are read-only. */
@@ -32,10 +37,23 @@ export interface LeanProjectionRabbitChannel extends RabbitChannelCore {
 
 export type LeanProjectionRabbitCleanPauseKind = 'recovery' | 'terminal' | 'retry_exhausted' | 'settlement_uncertain';
 
+export type RetryHead = Readonly<Pick<ProjectionSourceCommit, 'streamId' | 'commitSequence' | 'commitId'>>;
+export type RetryInterval = Readonly<{ firstSequence: number; throughSequence: number; digest: string }>;
+
+export type CleanPause =
+  | LeanProjectionRabbitCleanPauseKind
+  | { readonly kind: 'redelivery'; readonly retryHead: RetryHead; readonly paused?: Exclude<LeanProjectionRabbitCleanPauseKind, 'recovery'> }
+  | { readonly kind: 'recovery'; readonly recoveryRequired: true; readonly retryHead: RetryHead; readonly retryInterval?: RetryInterval }
+  | { readonly kind: 'retry_exhausted'; readonly recoveryRequired: true; readonly retryHead: RetryHead }
+  | { readonly kind: 'terminal' | 'settlement_uncertain'; readonly recoveryRequired: true; readonly retryHead?: RetryHead };
+
 export interface LeanProjectionRabbitPause {
   readonly kind: 'ownership_unconfirmed' | 'unresolved' | LeanProjectionRabbitCleanPauseKind;
   readonly reason: string;
   readonly recoveryRequired?: true;
+  readonly retryHead?: RetryHead;
+  /** Interrupted validated interval. Preserve with the head on owner handoff. */
+  readonly retryInterval?: RetryInterval;
 }
 
 export interface LeanRabbitDeliveryTiming {

@@ -159,3 +159,26 @@ test('structural sources without mapped events retain root defaults and explicit
   apply(projection, state, 'changed', {});
   expect(state.total).toBe(11);
 });
+
+test('a configured hook observes inherited writes on the extended factory state', () => {
+  const source = createAggregate('store', { total: 0 })
+    .events({
+      bumped(state) {
+        state.total++;
+      }
+    })
+    .build();
+  const projection = createProjection('extended', (id) => ({ total: 10, audit: id }))
+    .hooks({
+      afterEach(state) {
+        state.audit += `:${state.total}`;
+      }
+    })
+    .mirror(source)
+    .build();
+  const state = projection.initialState('s');
+  const event = { type: source.types.events.bumped!, aggregateType: 'store', aggregateId: 's', sequence: 1, timestamp: '', payload: {} };
+  apply(projection, state, event.type, event.payload);
+  projection.hooks!.afterEach!(state, event);
+  expect(state).toEqual({ total: 11, audit: 's:11' });
+});

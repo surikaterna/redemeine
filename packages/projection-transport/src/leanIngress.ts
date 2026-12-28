@@ -62,13 +62,13 @@ export function decodeTurn(turn: RawTurn, options: LeanProjectionRabbitWorkerOpt
   turn.started = options.observeDeliveryTiming ? performance.now() : 0;
   const { message } = turn;
   if (message.content.byteLength > options.maxMessageBytes) {
-    return { status: 'malformed', reason: 'Rabbit message exceeds maxMessageBytes.' };
+    return { status: 'malformed', category: 'oversize', reason: 'Rabbit message exceeds maxMessageBytes.' };
   }
   try {
     const wire: unknown = JSON.parse(utf8.decode(message.content));
     return decodeOwnedTapewormProjectionCommit(wire, message.properties.messageId, options.partitionId);
   } catch {
-    return { status: 'malformed', reason: 'Rabbit message is not valid UTF-8 JSON.' };
+    return { status: 'malformed', category: 'malformed', reason: 'Rabbit message is not valid UTF-8 JSON.' };
   }
 }
 

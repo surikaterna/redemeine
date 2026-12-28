@@ -45,7 +45,9 @@ Values below are environment variables on the launched process. Set URI secrets 
 
 Use a portable MongoDB database name. The runner rejects empty names, control characters, spaces, and any of `/ \ . " $ * < > : | ?` before acquiring the owner epoch or opening Rabbit. Non-ASCII names can be used within the byte limit. This check is local; it does not check whether the database exists or is reachable.
 
-Set the supervisor's termination grace period above the drain deadline. Do not automatically restart a failed runner on nonzero exit; treat it as requiring an operator decision. Keep driver/runtime diagnostic tracing disabled in production; the runner refuses `MONGODB_LOG_*` settings. Runner messages are limited to fixed outcome codes, setting names, and known pause kinds, not input values, exception text, broker metadata, or payloads.
+Set the supervisor's termination grace period above the drain deadline. Do not automatically restart a failed runner on nonzero exit; treat it as requiring an operator decision. Keep driver/runtime diagnostic tracing disabled in production; the runner refuses `MONGODB_LOG_*` settings. Runner messages use fixed outcome codes, setting names, known pause kinds and rejection categories, not input values, exception text, broker metadata, or payloads.
+
+After an individual non-requeue NACK returns for invalid ingress, stderr reports `projection-runner: rejected (malformed)`, `projection-runner: rejected (oversize)` or `projection-runner: rejected (wrong_partition)`. These lines do not confirm broker receipt or DLX routing. Monitor the dead-letter queue independently. Rejection does not dispatch, withdraw readiness or stop the runner. A throwing NACK emits no rejection line; the existing settlement uncertainty or dominant processing pause controls shutdown.
 
 ## Readiness, signals and exits
 

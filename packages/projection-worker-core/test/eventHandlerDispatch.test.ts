@@ -88,9 +88,7 @@ test('greenfield invokes only the winning own selector and handler', async () =>
   });
   const lower = jest.fn(() => 'wrong');
   let reads = 0;
-  // An untyped definition can contain non-callable entries; they must not mask a callable alias.
   const handlers = {
-    'Order.changed.event': true,
     'Order.changed': visit('suffix-only'),
     'changed.event': visit('prefix-only'),
     get changed() {
@@ -100,7 +98,10 @@ test('greenfield invokes only the winning own selector and handler', async () =>
         draft.visits.push(`bare ${read}`);
       };
     }
-  } as unknown as Record<string, ProjectionHandler<State>>;
+  };
+  // An invalid exact match now fails registration rather than silently selecting an alias.
+  const invalid = Object.defineProperty({ changed: visit('bare') }, 'Order.changed.event', { value: true });
+  expect(() => nativeFixture({ ...definition, joinStreams: [{ aggregate: order, handlers: invalid }] })).toThrow(/non-generator/);
   const runtime = nativeFixture({
     ...definition,
     joinStreams: [{ aggregate: order, handlers, candidateSelectors: { changed: chosen, 'changed.event': lower } }]

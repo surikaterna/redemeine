@@ -1,5 +1,5 @@
 import { createAggregate, createEntity } from '@redemeine/aggregate';
-import { createProjection, inherit } from '../src';
+import { createProjection, inherit, type ProjectionBuilder, type ProjectionCommitBuilder } from '../src';
 
 const exact = {
   aggregateType: 'order',
@@ -10,6 +10,161 @@ const override = { ...exact, types: { events: { itemAdded: 'external.v2' as cons
 const broad = createAggregate('order', {})
   .events({ itemAdded: () => {} })
   .build();
+
+const counter = createAggregate('counter', { total: 0 })
+  .events({ counted() {} })
+  .build();
+const unbound = createProjection('unbound');
+unbound.mirror(counter).build().initialState('one').total.toFixed();
+function wrap<T>(init: () => T): ProjectionBuilder<T> {
+  return createProjection('generic', init);
+}
+function wrapCommit<T>(init: () => T): ProjectionCommitBuilder<T> {
+  return createProjection('generic', init).deduplication({ strategy: 'own_record' });
+}
+function wrapCounter<T extends { total: number }>(init: () => T): ProjectionBuilder<T> {
+  return createProjection('counter', init);
+}
+function wrapCounterCommit<T extends { total: number }>(init: () => T): ProjectionCommitBuilder<T> {
+  return createProjection('counter', init).deduplication({ strategy: 'own_record' });
+}
+const unknownFactory: ProjectionBuilder<unknown> = wrap<unknown>(() => ({}));
+// @ts-expect-error A bound builder cannot be relabeled as the factory-free stage.
+const unsafeRebound: typeof unbound = unknownFactory;
+// @ts-expect-error Bound unknown does not enable factory-free inference.
+unknownFactory.mirror(counter);
+// @ts-expect-error Same for an explicitly unknown commit builder.
+wrapCommit<unknown>(() => ({})).mirror(counter);
+wrapCounter(() => ({ total: 0, audit: '' }))
+  .mirror(counter)
+  .build()
+  .initialState('one')
+  .audit.toUpperCase();
+wrapCounterCommit(() => ({ total: 0 }))
+  .mirror(counter)
+  .buildCommitDefinition()
+  .initialState('one')
+  .total.toFixed();
+
+const text = createAggregate('text', { title: '' }).build();
+function fromUnion(source: typeof counter | typeof text) {
+  const inferred = createProjection('late').mirror(source);
+  // @ts-expect-error A replacement factory must satisfy both possible sources.
+  inferred.initialState(() => ({ total: 0 }));
+  // @ts-expect-error Cannot erase the factory requirement by widening the handle.
+  const widened: ProjectionBuilder<{ total: number } | { title: string }> = inferred;
+  const committed = inferred.hooks({ afterEach() {} }).deduplication({ strategy: 'own_record' });
+  // @ts-expect-error Even after other configuration, a text-only factory omits total.
+  committed.initialState(() => ({ title: '' }));
+  committed.initialState(() => ({ total: 0, title: '' })).buildCommitDefinition();
+  // @ts-expect-error The text source requires title.
+  createProjection('missing-source-branch', () => ({ total: 0 })).mirror(source);
+  createProjection('both', () => ({ total: 0, title: '', audit: '' }))
+    .mirror(source)
+    .build()
+    .initialState('one')
+    .audit.toUpperCase();
+}
+type Status = { status: 'empty' } | { status: 'active'; count: number };
+const statusFactory = (): Status => ({ status: 'empty' });
+const orders = createAggregate<Status, 'orders'>('orders', statusFactory()).build();
+// @ts-expect-error A model may leave the empty state.
+createProjection('only-empty', (): { status: 'empty' } => ({ status: 'empty' })).mirror(orders);
+createProjection('same', statusFactory).mirror(orders).build();
+createProjection('twice').mirror(orders).initialState(statusFactory).mirror(orders).build();
+createProjection('extra', (id): Status & { audit: string } => ({ ...statusFactory(), audit: id }))
+  .mirror(orders)
+  .build()
+  .initialState('x')
+  .audit.toUpperCase();
+const mixed = createAggregate<{ title: string } | { total: number }, 'mixed'>('mixed', { total: 0 }).build();
+const narrow = createProjection('narrow', (): { total: 0 } => ({ total: 0 })).hooks({
+  afterEach(state) {
+    const zero: 0 = state.total;
+  }
+});
+// @ts-expect-error A write to a branch-only field can invalidate the hook.
+narrow.mirror(mixed);
+type Locked = { locked: true; total: 0 } | { locked: false; total: number };
+const locked = createProjection('locked', (id): Locked => (id ? { locked: true, total: 0 } : { locked: false, total: 1 })).hooks({
+  afterEach(state) {
+    if (state.locked) {
+      const only: 0 = state.total;
+    }
+  }
+});
+// @ts-expect-error An inherited write would invalidate the locked branch.
+locked.mirror(counter);
+type Logged = { logged: true; total: number; audit: string } | { logged: false; total: number };
+createProjection('logged', (id): Logged => (id ? { logged: true, total: 0, audit: id } : { logged: false, total: 1 }))
+  .mirror(counter)
+  .hooks({
+    afterEach(state) {
+      if (state.logged) state.audit = state.total.toFixed();
+    }
+  });
+createProjection('untyped-hook')
+  .hooks({
+    // @ts-expect-error A hook before state inference must accept unknown.
+    afterEach(state: { unrelated: string }) {
+      state.unrelated.toLowerCase();
+    }
+  })
+  .mirror(counter);
+const extended = createProjection('extended', () => ({ total: 0, audit: '' }))
+  .hooks({
+    afterEach(state) {
+      state.audit = state.total.toFixed();
+    }
+  })
+  .deduplication({ strategy: 'own_record' })
+  .mirror(counter, {
+    counted(state) {
+      state.audit = 'counted';
+    }
+  })
+  .buildCommitDefinition();
+extended.initialState('one').audit.toUpperCase();
+createProjection('explicit')
+  .initialState(() => ({ total: 0, audit: '' }))
+  .mirror(counter)
+  .build()
+  .initialState('one')
+  .audit.toUpperCase();
+createProjection('implicit')
+  .identity(() => 'one')
+  .deduplication({ strategy: 'own_record' })
+  .mirror(counter)
+  .build()
+  .initialState('one')
+  .total.toFixed();
+// @ts-expect-error A supplied factory cannot be replaced by aggregate inference.
+createProjection('missing', () => ({ audit: '' })).mirror(counter);
+// @ts-expect-error Unknown factory output is not an absent factory.
+createProjection('unknown', (): unknown => ({})).mirror(counter);
+createProjection('wrong')
+  .initialState(() => ({ total: '' }))
+  // @ts-expect-error A fluent factory also binds the state.
+  .mirror(counter);
+// @ts-expect-error A mixed factory must be compatible on every branch.
+createProjection('union', (id) => (id ? { total: 1 } : { total: '' })).mirror(counter);
+createProjection('narrow', () => ({ total: 0 as const }))
+  .hooks({
+    afterEach(state) {
+      const zero: 0 = state.total;
+    }
+  })
+  // @ts-expect-error An inherited write can violate the hook's literal assumption.
+  .mirror(counter);
+createProjection('second')
+  .mirror(counter)
+  .hooks({
+    afterEach(state) {
+      state.total++;
+    }
+  })
+  // @ts-expect-error A second mirror retains the first mirror's state and hooks.
+  .mirror(createAggregate('other', { total: '' }).build());
 
 const mountedRow = createEntity<{ id: string; count: number }, 'row'>('row')
   .events({
@@ -94,10 +249,14 @@ createProjection('broad', () => ({})).from(broad, {
     void [actual, invented];
   }
 });
-const joined = createAggregate('joined', { amount: 0 }).events({
-  moved: (state, event: { payload: { destination: string } }) => { state.amount += event.payload.destination.length; },
-  ignored: () => {}
-}).build();
+const joined = createAggregate('joined', { amount: 0 })
+  .events({
+    moved: (state, event: { payload: { destination: string } }) => {
+      state.amount += event.payload.destination.length;
+    },
+    ignored: () => {}
+  })
+  .build();
 
 const publicRight = createProjection('right', () => ({}));
 publicRight.join(joined, { moved: () => {} }).joinRight(joined, {

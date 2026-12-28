@@ -21,7 +21,7 @@ function pack(name) {
 
 try {
   const tarballs = Object.fromEntries(names.map(pack));
-  const dependencies = { ...tarballs, zod: '4.4.3', typescript: '5.9.3', '@types/node': '24.13.2' };
+  const dependencies = { ...tarballs, zod: '4.4.3', typescript: '5.9.3', '@types/node': '24.13.2', esbuild: '0.27.7' };
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies, overrides: tarballs }));
   execFileSync('npm', ['install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund'], options);
   const tree = execFileSync('npm', ['ls', '--all', '--json'], { cwd, env, encoding: 'utf8' });
@@ -30,8 +30,15 @@ try {
   env.TESTING_PACKED_ROOT = join(cwd, 'node_modules/@redemeine/testing');
   execFileSync(process.execPath, ['--test', join(packages, 'testing/test/packed-boundary.mjs')], options);
   copyFileSync(new URL('./packed-depot.mts', import.meta.url), join(cwd, 'consumer.mts'));
-  execFileSync(join(cwd, 'node_modules/.bin/tsc'), ['--strict', '--module', 'NodeNext', '--target', 'ES2022', 'consumer.mts'], options);
+  copyFileSync(new URL('./packed-mirror.mts', import.meta.url), join(cwd, 'mirror.mts'));
+  const compiler = join(cwd, 'node_modules/.bin/tsc');
+  const flags = ['--strict', '--module', 'NodeNext', '--target', 'ES2022', '--types', 'node', '--noUncheckedIndexedAccess', '--exactOptionalPropertyTypes'];
+  execFileSync(compiler, [...flags, '--declaration', 'consumer.mts', 'mirror.mts'], options);
+  execFileSync(compiler, [...flags, '--noEmit', 'mirror.d.mts'], options);
   execFileSync(process.execPath, ['consumer.mjs'], options);
+  execFileSync(process.execPath, ['mirror.mjs'], options);
+  copyFileSync(new URL('./packed-browser.mjs', import.meta.url), join(cwd, 'browser.mjs'));
+  execFileSync(process.execPath, ['--unhandled-rejections=strict', 'browser.mjs'], options);
 } finally {
   rmSync(cwd, { force: true, recursive: true });
 }
