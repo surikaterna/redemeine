@@ -11,7 +11,8 @@ import type {
   LeanProjectionRabbitWorkerOptions
 } from './leanRabbitContracts';
 import { readLeanRecoveryInterval } from './leanRabbitRecovery';
-import type { RabbitDelivery, RabbitSettlementEvent } from './rabbitContracts';
+import { notify, settlementObserver } from './leanSettlement';
+import type { RabbitDelivery, RabbitRejectionCategory } from './rabbitContracts';
 
 interface Session {
   window?: DirectWindow;
@@ -22,14 +23,6 @@ interface Session {
   accepting: boolean;
   closed: boolean;
   closing: boolean;
-}
-
-function notify<T>(observer: ((event: T) => void | Promise<void>) | undefined, event: T): void {
-  // Observers run outside ownership and cannot change settlement.
-  if (observer)
-    void Promise.resolve()
-      .then(() => observer(event))
-      .catch(() => undefined);
 }
 
 /** One local owner for a queue and its engine namespaces. No automatic reconnect. */
@@ -260,7 +253,7 @@ export class LeanProjectionRabbitWorker {
         decode: (turn) => decodeTurn(turn, this.options),
         dispatch: (attempt) => dispatch(this.options, attempt),
         pause: (pause, commit) => this.setPause(pause, commit),
-        settle: (turn, kind, reason) => this.settle(session, turn, kind, reason)
+        settle: (turn, kind, reason, category) => this.settle(session, turn, kind, reason, category)
       },
       context
     );
@@ -330,30 +323,17 @@ export class LeanProjectionRabbitWorker {
 
   private async deliver(session: Session, turn: RawTurn): Promise<void> {
     const decoded = decodeTurn(turn, this.options);
-    if (decoded.status === 'malformed') return void this.settle(session, turn, 'permanent', decoded.reason);
+    if (decoded.status === 'malformed') return void this.settle(session, turn, 'permanent', decoded.reason, decoded.category);
     const outcome = await dispatch(this.options, () => this.options.coordinator.process(decoded.commit));
     if (outcome.status === 'completed') return void this.settle(session, turn, 'ack');
     this.setPause({ kind: outcome.status === 'retryable' ? 'retry_exhausted' : outcome.status, reason: outcome.reason }, decoded.commit);
     if (outcome.status === 'terminal') this.settle(session, turn, 'permanent', outcome.reason);
   }
 
-  private settle(session: Session, { message, received, started }: RawTurn, kind: 'ack' | 'permanent', reason?: string): boolean {
-    const { deliveryTag, redelivered } = message.fields;
-    const { observeSettlement, observeDeliveryTiming } = this.options;
-    const timing = observeDeliveryTiming && {
-      received,
-      started,
-      settlementCall: performance.now(),
-      bodyBytes: message.content.byteLength,
-      redelivered,
-      peakRawBytes: session.ingress.peakBytes,
-      peakRawCount: session.ingress.peakCount,
-      ...(message.properties.messageId !== undefined && { messageId: message.properties.messageId })
-    };
-    const observe = (event: RabbitSettlementEvent) => {
-      notify(observeSettlement, event);
-      if (timing) notify(observeDeliveryTiming, { ...timing, event });
-    };
+  private settle(session: Session, turn: RawTurn, kind: 'ack' | 'permanent', reason?: string, category?: RabbitRejectionCategory): boolean {
+    const { message } = turn;
+    const { deliveryTag } = message.fields;
+    const observe = settlementObserver(this.options, session.ingress, turn);
     try {
       if (session.closed) throw new Error('Rabbit channel closed before settlement.');
       if (kind === 'ack') session.channel.ack(message);
@@ -363,8 +343,7 @@ export class LeanProjectionRabbitWorker {
       observe({ kind: kind === 'ack' ? 'ack_uncertain' : 'settlement_uncertain', deliveryTag, reason: 'Rabbit settlement is uncertain.' });
       return false;
     }
-    const event: RabbitSettlementEvent = { kind, deliveryTag, ...(reason !== undefined ? { reason } : {}) };
-    observe(event);
+    observe({ kind, deliveryTag, ...(reason !== undefined && { reason }), ...(category && { category }) });
     return true;
   }
 }

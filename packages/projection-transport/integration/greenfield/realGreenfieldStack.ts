@@ -16,7 +16,14 @@ import { joinedContexts } from './joinedContexts';
 import { joinedRedelivery, requireJoinedRedeliveryEvidence } from './joinedRedelivery';
 import { joinedLatePublication, joinedProcessDeath, latePublication, processDeath } from './mongoFaults';
 import { mongoWire } from './mongoWire';
-import { runnerDeliveryAndDrain, runnerOwnedAdmission, runnerPause, runnerPeerLoss, runnerRejectsInvalidDatabase } from './productionRunner';
+import {
+  runnerDeliveryAndDrain,
+  runnerIngressRejections,
+  runnerOwnedAdmission,
+  runnerPause,
+  runnerPeerLoss,
+  runnerRejectsInvalidDatabase
+} from './productionRunner';
 import { refusesQueue, unsupportedQueues } from './queueTopology';
 import { rabbitAckProxy } from './rabbitAckProxy';
 import { cleanPausedRecovery, exceptionalRecovery } from './recovery';
@@ -100,6 +107,7 @@ async function main() {
     await run('overflow_concern', (f) => overflowWithConcern(f, mongo, 'direct'));
     await run('overflow_concern_join', (f) => overflowWithConcern(f, mongo, 'plain'));
     await withWire('runner_invalid_db', runnerRejectsInvalidDatabase);
+    await withWire('runner_ingress_rejections', runnerIngressRejections);
     await withWire('runner_owned_admission', runnerOwnedAdmission);
     const maxLengthRunnerDatabase = `green_runner-${'å'.repeat(25)}`; // 63 UTF-8 bytes.
     await run('runner_delivery', (f) => runnerDeliveryAndDrain(f, mongo), maxLengthRunnerDatabase);
@@ -170,6 +178,7 @@ async function main() {
             ...routing.map(({ label }) => `delivery:${label}`),
             'pristineStartup',
             'runnerRejectsInvalidDatabase',
+            'runnerIngressRejections',
             'runnerDeliveryAndDrain',
             'runnerOwnedAdmission',
             'runnerPeerLoss',

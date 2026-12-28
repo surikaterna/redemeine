@@ -1,4 +1,5 @@
 import { type GreenfieldProjectionService, type GreenfieldProjectionServiceOptions, openGreenfieldProjectionService } from './greenfieldProjectionService';
+import type { RabbitSettlementEvent } from './rabbitContracts';
 import { InvalidRunnerSetting, readRunnerConfig } from './runner/config';
 import { type RunnerPhase, runnerHealth } from './runner/health';
 import { validateRunnerDefinitions } from './runner/registrations';
@@ -22,6 +23,13 @@ const exitCodes = {
 function outcome(reason: ExitReason, field?: string) {
   process.stderr.write(`projection-runner: ${reason}${field ? ` (${field})` : ''}\n`);
   return exitCodes[reason];
+}
+
+function observeSettlement({ kind, category }: RabbitSettlementEvent) {
+  if (kind !== 'permanent') return;
+  if (category === 'malformed') process.stderr.write('projection-runner: rejected (malformed)\n');
+  if (category === 'oversize') process.stderr.write('projection-runner: rejected (oversize)\n');
+  if (category === 'wrong_partition') process.stderr.write('projection-runner: rejected (wrong_partition)\n');
 }
 
 function deadline(ms: number, reason: 'startup_timeout' | 'drain_timeout') {
@@ -81,6 +89,7 @@ class Runner {
     this.service = await openGreenfieldProjectionService<T>({
       ...this.config.serviceOptions,
       definitions,
+      observeSettlement,
       observePause: () => this.stop('paused'),
       onConsumerCancelled: () => this.stop('consumer_cancelled'),
       observeRabbitLoss: () => this.stop('channel_lost')

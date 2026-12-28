@@ -1,5 +1,5 @@
 export { adaptLeanRabbitChannel } from './leanAmqpChannel';
-export type { RabbitDelivery, RabbitSettlementEvent, RabbitSettlementKind } from './rabbitContracts';
+export type { RabbitDelivery, RabbitRejectionCategory, RabbitSettlementEvent, RabbitSettlementKind } from './rabbitContracts';
 export {
   type LeanProjectionDispatch,
   type LeanProjectionDispatchOutcome,

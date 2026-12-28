@@ -19,9 +19,12 @@ export interface RabbitChannelCore {
 }
 
 export type RabbitSettlementKind = 'ack' | 'ack_uncertain' | 'retry' | 'permanent' | 'settlement_uncertain';
+export type RabbitRejectionCategory = 'malformed' | 'oversize' | 'wrong_partition';
 
 export interface RabbitSettlementEvent {
   readonly kind: RabbitSettlementKind;
   readonly deliveryTag: number;
   readonly reason?: string;
+  /** Ingress rejects only, after the individual non-requeue NACK call returns. */
+  readonly category?: RabbitRejectionCategory;
 }

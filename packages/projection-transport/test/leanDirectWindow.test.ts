@@ -61,6 +61,7 @@ test('a buffered routing failure waits through the head retry and prevents young
   await f.worker.stop();
   expect(f.channel.ack.mock.calls).toEqual([[f.messages[0]]]);
   expect(f.channel.nack.mock.calls).toEqual([[f.messages[1], false, false]]);
+  expect(f.observeSettlement.mock.calls[1]?.[0]).not.toHaveProperty('category');
   expect(f.worker.paused?.kind).toBe('terminal');
   expect(f.prepare).toHaveBeenCalledTimes(2);
 });
@@ -251,6 +252,7 @@ test('malformed follower is individually rejected only after an earlier ACK', as
   held.resolve(COMPLETED);
   await tick();
   expect(f.channel.nack.mock.calls).toEqual([[f.messages[1], false, false]]);
+  expect(f.observeSettlement).toHaveBeenNthCalledWith(2, expect.objectContaining({ kind: 'permanent', category: 'malformed' }));
   expect(f.channel.nack.mock.invocationCallOrder[0]).toBeGreaterThan(f.channel.ack.mock.invocationCallOrder[0]!);
   expect(f.channel.ack.mock.calls).toEqual([[f.messages[0]], [f.messages[2]], [f.messages[3]]]);
   await f.worker.stop();

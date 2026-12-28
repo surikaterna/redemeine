@@ -2,6 +2,7 @@ import type { ProjectionSourceCommit } from '@redemeine/projection-runtime-core'
 import { createProjectionLaneScheduler } from '@redemeine/projection-worker-core';
 import type { RawIngress, RawTurn } from './leanIngress';
 import type { LeanProjectionDispatchOutcome, LeanProjectionRabbitPause } from './leanRabbitContracts';
+import type { RabbitRejectionCategory } from './rabbitContracts';
 import type { DecodeTapewormCommitResult } from './tapewormDecoder';
 
 type Attempt = () => Promise<LeanProjectionDispatchOutcome>;
@@ -21,7 +22,11 @@ export function dominantPause(current: LeanProjectionRabbitPause, next: LeanProj
   return { ...dominant, ...(recovery && { recoveryRequired: true as const }), ...(retryHead && { retryHead }) };
 }
 
-type Result = LeanProjectionDispatchOutcome | { status: 'malformed' | 'routing_failed'; reason: string } | { status: 'skipped' };
+type Result =
+  | LeanProjectionDispatchOutcome
+  | Extract<DecodeTapewormCommitResult, { status: 'malformed' }>
+  | { status: 'routing_failed'; reason: string }
+  | { status: 'skipped' };
 type Entry = { turn: RawTurn; slot: number; result?: Result; pending?: Promise<void> };
 interface Host {
   ingress: RawIngress;
@@ -29,7 +34,7 @@ interface Host {
   decode(turn: RawTurn): DecodeTapewormCommitResult;
   dispatch(attempt: Attempt): Promise<LeanProjectionDispatchOutcome>;
   pause(pause: LeanProjectionRabbitPause, commit?: ProjectionSourceCommit): void;
-  settle(turn: RawTurn, kind: 'ack' | 'permanent', reason?: string): boolean;
+  settle(turn: RawTurn, kind: 'ack' | 'permanent', reason?: string, category?: RabbitRejectionCategory): boolean;
 }
 
 /** One session, two slots. A completed follower still owns its slot until the
@@ -106,7 +111,7 @@ export class DirectWindow {
 
   private settle(turn: RawTurn, result: Result) {
     if (result.status === 'completed') return this.host.settle(turn, 'ack');
-    if (result.status === 'malformed') return this.host.settle(turn, 'permanent', result.reason);
+    if (result.status === 'malformed') return this.host.settle(turn, 'permanent', result.reason, result.category);
     if (result.status === 'routing_failed') this.host.pause({ kind: 'terminal', reason: result.reason });
     if (result.status === 'terminal' || result.status === 'routing_failed') this.host.settle(turn, 'permanent', result.reason);
     return false;
